@@ -1,5 +1,9 @@
+mod dxf_svg;
 mod io;
+mod mesh_io;
 mod model;
+mod ops_v014;
+mod params;
 
 use std::env;
 use std::fs;
@@ -15,6 +19,9 @@ use model::{AppState, PALETTE, PartBase, PartOp, PathSegDto, ProfileSeg, Project
 const EMBED_INDEX: &str = include_str!("../web/index.html");
 const EMBED_STYLE: &str = include_str!("../web/style.css");
 const EMBED_APP: &str = include_str!("../web/app.js");
+const EMBED_ICONS: &str = include_str!("../web/icons.js");
+const EMBED_TOOLBAR: &str = include_str!("../web/toolbar.js");
+const EMBED_V014: &str = include_str!("../web/v014.js");
 const EMBED_THREE: &str = include_str!("../web/vendor/three.module.min.js");
 const EMBED_ORBIT: &str = include_str!("../web/vendor/OrbitControls.js");
 
@@ -57,7 +64,7 @@ fn parse_args() -> Config {
                 }
             }
             "--help" | "-h" => {
-                println!("ChipCAD v0.1.3");
+                println!("ChipCAD v0.1.4");
                 println!("Usage: chipcad [--port <PORT>] [--no-open] [--web-dir <DIR>]");
                 std::process::exit(0);
             }
@@ -159,6 +166,9 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         "/" | "/index.html" => ("index.html", "text/html; charset=utf-8", EMBED_INDEX),
         "/style.css" => ("style.css", "text/css; charset=utf-8", EMBED_STYLE),
         "/app.js" => ("app.js", "application/javascript; charset=utf-8", EMBED_APP),
+        "/icons.js" => ("icons.js", "application/javascript; charset=utf-8", EMBED_ICONS),
+        "/toolbar.js" => ("toolbar.js", "application/javascript; charset=utf-8", EMBED_TOOLBAR),
+        "/v014.js" => ("v014.js", "application/javascript; charset=utf-8", EMBED_V014),
         "/vendor/three.module.min.js" => (
             "vendor/three.module.min.js",
             "application/javascript; charset=utf-8",
@@ -385,6 +395,241 @@ struct ImportStepJsonReq {
     data: String,
 }
 
+
+#[derive(Deserialize)]
+struct RevolveReq {
+    shape: SketchShape,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    axis_origin: [f64; 2],
+    axis_dir: [f64; 2],
+    #[serde(default = "default_360")]
+    angle_deg: f64,
+    name: Option<String>,
+}
+fn default_360() -> f64 { 360.0 }
+
+#[derive(Deserialize)]
+struct LoftReq {
+    sections: Vec<ops_v014::LoftSectionDto>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ShellReq {
+    #[serde(default)]
+    open_face_points: Vec<[f64; 3]>,
+    thickness: f64,
+}
+
+#[derive(Deserialize)]
+struct HoleWizardReq {
+    hole_type: String,
+    face_point: [f64; 3],
+    normal: [f64; 3],
+    diameter: f64,
+    #[serde(default)]
+    depth: f64,
+    #[serde(default)]
+    through: bool,
+    #[serde(default)]
+    cbore_dia: f64,
+    #[serde(default)]
+    cbore_depth: f64,
+    #[serde(default)]
+    csink_dia: f64,
+    #[serde(default = "default_90")]
+    csink_angle: f64,
+    thread_spec: Option<String>,
+}
+fn default_90() -> f64 { 90.0 }
+
+#[derive(Deserialize)]
+struct DraftReq {
+    face_points: Vec<[f64; 3]>,
+    neutral_origin: [f64; 3],
+    pull_dir: [f64; 3],
+    angle_deg: f64,
+}
+
+#[derive(Deserialize)]
+struct FaceEditReq {
+    mode: String,
+    face_point: [f64; 3],
+    #[serde(default)]
+    face_index: usize,
+    normal: [f64; 3],
+    #[serde(default)]
+    distance: f64,
+    #[serde(default)]
+    translate: [f64; 3],
+}
+
+#[derive(Deserialize)]
+struct RibEmbossReq {
+    mode: String,
+    shape: SketchShape,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    depth: f64,
+}
+
+#[derive(Deserialize)]
+struct ThreadReq {
+    face_point: [f64; 3],
+    axis: [f64; 3],
+    diameter: f64,
+    pitch: f64,
+    length: f64,
+    #[serde(default)]
+    internal: bool,
+    #[serde(default)]
+    modeled: bool,
+    #[serde(default)]
+    designation: String,
+}
+
+#[derive(Deserialize)]
+struct SplitReq {
+    plane_origin: [f64; 3],
+    plane_normal: [f64; 3],
+}
+
+#[derive(Deserialize)]
+struct BooleanCombineReq {
+    target_id: String,
+    tool_ids: Vec<String>,
+    op: String,
+    #[serde(default)]
+    keep_tools: bool,
+}
+
+#[derive(Deserialize)]
+struct MirrorReq {
+    part_ids: Vec<String>,
+    plane_origin: [f64; 3],
+    plane_normal: [f64; 3],
+    #[serde(default = "default_true")]
+    keep_original: bool,
+}
+fn default_true() -> bool { true }
+
+#[derive(Deserialize)]
+struct PatternReq {
+    part_id: String,
+    mode: String,
+    #[serde(default = "default_one")]
+    count_x: usize,
+    #[serde(default)]
+    spacing_x: f64,
+    #[serde(default = "default_one")]
+    count_y: usize,
+    #[serde(default)]
+    spacing_y: f64,
+    #[serde(default = "default_one")]
+    count_z: usize,
+    #[serde(default)]
+    spacing_z: f64,
+    #[serde(default)]
+    axis_origin: [f64; 3],
+    #[serde(default = "default_z_axis")]
+    axis_dir: [f64; 3],
+    #[serde(default = "default_360")]
+    total_angle_deg: f64,
+    #[serde(default)]
+    path_points: Vec<[f64; 3]>,
+}
+fn default_one() -> usize { 1 }
+fn default_z_axis() -> [f64; 3] { [0.0, 0.0, 1.0] }
+
+#[derive(Deserialize)]
+struct AlignReq {
+    source_id: String,
+    source_point: [f64; 3],
+    source_normal: [f64; 3],
+    target_point: [f64; 3],
+    target_normal: [f64; 3],
+    #[serde(default)]
+    flip: bool,
+}
+
+#[derive(Deserialize)]
+struct WoodworkJointReq {
+    joint_type: String,
+    part_a_id: String,
+    part_b_id: Option<String>,
+    #[serde(default = "default_bit_dia")]
+    bit_diameter: f64,
+    #[serde(default = "default_teeth")]
+    tooth_count: usize,
+    #[serde(default = "default_depth")]
+    tooth_depth: f64,
+    #[serde(default)]
+    clearance: f64,
+    #[serde(default = "default_x_str")]
+    edge_axis: String,
+    #[serde(default)]
+    corner_points: Vec<[f64; 3]>,
+}
+fn default_bit_dia() -> f64 { 6.35 }
+fn default_teeth() -> usize { 5 }
+fn default_depth() -> f64 { 19.05 }
+fn default_x_str() -> String { "x".into() }
+
+#[derive(Deserialize)]
+struct Text3DReq {
+    text: String,
+    #[serde(default = "default_text_h")]
+    height: f64,
+    #[serde(default = "default_text_d")]
+    depth: f64,
+    #[serde(default)]
+    origin: [f64; 3],
+    #[serde(default = "default_x_axis")]
+    u_axis: [f64; 3],
+    #[serde(default = "default_y_axis")]
+    v_axis: [f64; 3],
+    #[serde(default = "default_z_axis")]
+    normal: [f64; 3],
+}
+fn default_text_h() -> f64 { 20.0 }
+fn default_text_d() -> f64 { 4.0 }
+fn default_x_axis() -> [f64; 3] { [1.0, 0.0, 0.0] }
+fn default_y_axis() -> [f64; 3] { [0.0, 1.0, 0.0] }
+
+#[derive(Deserialize)]
+struct MassReq {
+    #[serde(default)]
+    part_ids: Vec<String>,
+    #[serde(default = "default_density")]
+    density_g_cm3: f64,
+    #[serde(default = "default_true")]
+    check_interference: bool,
+}
+fn default_density() -> f64 { 0.70 }
+
+#[derive(Deserialize)]
+struct TextImportReq {
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct MeshImportReq {
+    name: String,
+    data_base64: String,
+}
+
+#[derive(Deserialize)]
+struct ParamEvalReq {
+    expr: String,
+    #[serde(default)]
+    vars: std::collections::HashMap<String, f64>,
+}
+
 fn handle_request(
     req: &mut Request,
     state: &Arc<Mutex<AppState>>,
@@ -405,7 +650,7 @@ fn handle_request(
 
     match (method, path) {
         (Method::Get, "/api/health") => {
-            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.3" }))
+            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.4" }))
         }
 
         (Method::Post, "/api/scene/meta") => {
@@ -672,6 +917,242 @@ fn handle_request(
             json_ok(&st.state_dto())
         }
 
+
+        (Method::Post, "/api/sketch/revolve") => {
+            let body: RevolveReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.sketch_revolve(
+                body.shape,
+                body.plane_origin,
+                body.u_axis,
+                body.v_axis,
+                body.normal,
+                body.axis_origin,
+                body.axis_dir,
+                body.angle_deg,
+                body.name,
+            ) {
+                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/sketch/loft") => {
+            let body: LoftReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.sketch_loft(body.sections, body.name) {
+                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/parts/boolean") => {
+            let body: BooleanCombineReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.boolean_combine(&body.target_id, &body.tool_ids, &body.op, body.keep_tools) {
+                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/parts/mirror") => {
+            let body: MirrorReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.mirror_parts(&body.part_ids, body.plane_origin, body.plane_normal, body.keep_original) {
+                Ok(ids) => json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/parts/pattern") => {
+            let body: PatternReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.pattern_3d(
+                &body.part_id,
+                &body.mode,
+                body.count_x,
+                body.spacing_x,
+                body.count_y,
+                body.spacing_y,
+                body.count_z,
+                body.spacing_z,
+                body.axis_origin,
+                body.axis_dir,
+                body.total_angle_deg,
+                &body.path_points,
+            ) {
+                Ok(ids) => json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/parts/align") => {
+            let body: AlignReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.align_parts(
+                &body.source_id,
+                body.source_point,
+                body.source_normal,
+                body.target_point,
+                body.target_normal,
+                body.flip,
+            ) {
+                Ok(()) => json_ok(&st.state_dto()),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/parts/woodwork-joint") => {
+            let body: WoodworkJointReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.woodwork_joint(
+                &body.joint_type,
+                &body.part_a_id,
+                body.part_b_id.as_deref(),
+                body.bit_diameter,
+                body.tooth_count,
+                body.tooth_depth,
+                body.clearance,
+                &body.edge_axis,
+                &body.corner_points,
+            ) {
+                Ok(ids) => json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/parts/text3d") => {
+            let body: Text3DReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.add_text_3d(
+                body.text,
+                body.height,
+                body.depth,
+                body.origin,
+                body.u_axis,
+                body.v_axis,
+                body.normal,
+            ) {
+                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/measure/mass") => {
+            let body: MassReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let st = state.lock().unwrap();
+            let ids_opt = if body.part_ids.is_empty() { None } else { Some(body.part_ids.as_slice()) };
+            json_ok(&st.mass_properties(ids_opt, body.density_g_cm3, body.check_interference))
+        }
+
+        (Method::Post, "/api/import/dxf") => {
+            let body: TextImportReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            match dxf_svg::parse_dxf(&body.data) {
+                Ok(sketches) => json_ok(&serde_json::json!({ "sketches": sketches })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/import/svg") => {
+            let body: TextImportReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            match dxf_svg::parse_svg(&body.data) {
+                Ok(sketches) => json_ok(&serde_json::json!({ "sketches": sketches })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/import/mesh") => {
+            let body: MeshImportReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            use base64::Engine as _;
+            let bytes = match base64::engine::general_purpose::STANDARD.decode(&body.data_base64) {
+                Ok(b) => b,
+                Err(e) => return json_err(400, format!("Invalid base64: {e}")),
+            };
+            let mut st = state.lock().unwrap();
+            match st.import_mesh_bytes(&bytes, &body.name) {
+                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Get, "/api/export/dxf") => {
+            let part_id = query_param(query, "part");
+            let view = query_param(query, "view").unwrap_or_else(|| "top".into());
+            let st = state.lock().unwrap();
+            let segs = st.export_2d_segments(part_id.as_deref(), &view);
+            let dxf = dxf_svg::export_dxf_segments(&segs);
+            let label = st.project.name.clone();
+            Response::from_data(dxf.into_bytes())
+                .with_status_code(StatusCode(200))
+                .with_header(header("Content-Type", "application/dxf"))
+                .with_header(header("Content-Disposition", &format!("attachment; filename=\"{label}.dxf\"")))
+        }
+
+        (Method::Get, "/api/export/svg") => {
+            let part_id = query_param(query, "part");
+            let view = query_param(query, "view").unwrap_or_else(|| "top".into());
+            let st = state.lock().unwrap();
+            let segs = st.export_2d_segments(part_id.as_deref(), &view);
+            let label = st.project.name.clone();
+            let svg = dxf_svg::export_svg_segments(&segs, &label);
+            Response::from_data(svg.into_bytes())
+                .with_status_code(StatusCode(200))
+                .with_header(header("Content-Type", "image/svg+xml"))
+                .with_header(header("Content-Disposition", &format!("attachment; filename=\"{label}.svg\"")))
+        }
+
+        (Method::Get, "/api/drawing/views") => {
+            let st = state.lock().unwrap();
+            json_ok(&st.shop_drawing_views())
+        }
+
+        (Method::Post, "/api/params/eval") => {
+            let body: ParamEvalReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            match params::eval_expr(&body.expr, &body.vars) {
+                Ok(val) => json_ok(&serde_json::json!({ "value": val })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
         // Dynamic routes: /api/parts/:id/...
         (m, p) if p.starts_with("/api/parts/") => {
             let rest = &p["/api/parts/".len()..];
@@ -881,6 +1362,131 @@ fn handle_request(
                     }
                 }
 
+
+                (Method::Post, [part_id, "shell"]) => {
+                    let body: ShellReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.shell_part(part_id, body.open_face_points, body.thickness) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Post, [part_id, "hole-wizard"]) => {
+                    let body: HoleWizardReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.hole_wizard(
+                        part_id,
+                        body.hole_type,
+                        body.face_point,
+                        body.normal,
+                        body.diameter,
+                        body.depth,
+                        body.through,
+                        body.cbore_dia,
+                        body.cbore_depth,
+                        body.csink_dia,
+                        body.csink_angle,
+                        body.thread_spec,
+                    ) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Post, [part_id, "draft"]) => {
+                    let body: DraftReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.draft_part(part_id, body.face_points, body.neutral_origin, body.pull_dir, body.angle_deg) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Post, [part_id, "face-edit"]) => {
+                    let body: FaceEditReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.direct_face_edit(
+                        part_id,
+                        body.mode,
+                        body.face_point,
+                        body.face_index,
+                        body.normal,
+                        body.distance,
+                        body.translate,
+                    ) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Post, [part_id, "rib-emboss"]) => {
+                    let body: RibEmbossReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.rib_emboss(
+                        part_id,
+                        body.mode,
+                        body.shape,
+                        body.plane_origin,
+                        body.u_axis,
+                        body.v_axis,
+                        body.normal,
+                        body.depth,
+                    ) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Post, [part_id, "thread"]) => {
+                    let body: ThreadReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.thread_part(
+                        part_id,
+                        body.face_point,
+                        body.axis,
+                        body.diameter,
+                        body.pitch,
+                        body.length,
+                        body.internal,
+                        body.modeled,
+                        body.designation,
+                    ) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Post, [part_id, "split"]) => {
+                    let body: SplitReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.split_body(part_id, body.plane_origin, body.plane_normal) {
+                        Ok(ids) => json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() })),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
                 (Method::Post, [part_id, "scale"]) => {
                     let body: ScaleReq = match read_json(req) {
                         Ok(v) => v,
@@ -967,7 +1573,7 @@ fn handle_request(
                                 *through = v;
                             }
                         }
-                        PartOp::Transform { .. } | PartOp::Scale { .. } => {}
+                        PartOp::Transform { .. } | PartOp::Scale { .. } | PartOp::Shell { .. } | PartOp::HoleWizard { .. } | PartOp::Draft { .. } | PartOp::DirectFaceEdit { .. } | PartOp::Mirror { .. } | PartOp::Thread { .. } | PartOp::RibEmboss { .. } => {}
                         PartOp::Fillet { radius, .. } => {
                             if let Some(v) = body.radius {
                                 *radius = v;
@@ -1017,7 +1623,7 @@ fn main() {
     });
 
     let state = Arc::new(Mutex::new(AppState::new()));
-    println!("ChipCAD v0.1.1 listening on {url}");
+    println!("ChipCAD v0.1.4 listening on {url}");
     if let Some(dir) = &cfg.web_dir {
         println!("Serving frontend from {}", dir.display());
     }

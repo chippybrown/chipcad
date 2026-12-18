@@ -1,0 +1,1760 @@
+// ChipCAD v0.1.4 — All 31 Advanced Tools, HUDs, Parameters, Assemblies & 2D Shop Drawings
+
+let bridge = null;
+let v014Hud = null;
+let drawingModal = null;
+let constructionGroup = null;
+let comMarkerGroup = null;
+let labelGroup = null;
+
+// Persistent v0.1.4 scene metadata (saved via scene_meta in .chipcad.json)
+let v014Meta = {
+  parameters: [
+    { name: 'thickness', expr: '19.05mm', value: 19.05 },
+    { name: 'width', expr: '600mm', value: 600 },
+    { name: 'depth', expr: '300mm', value: 300 },
+  ],
+  configurations: [
+    { name: 'Standard', overrides: { width: '600mm', depth: '300mm' } },
+    { name: 'Wide', overrides: { width: '900mm', depth: '300mm' } },
+    { name: 'Deep', overrides: { width: '600mm', depth: '500mm' } },
+  ],
+  activeConfig: 'Standard',
+  constructionGeom: [],
+  assemblies: [],
+  mates: [],
+  labels2d: [],
+  constraints: [],
+};
+
+// Runtime interactive states
+let loftQueue = [];
+let alignState = { step: 0, srcPartId: null, srcPt: null, srcN: null };
+let lastMoveCopyInfo = null; // For SketchUp 3x / *3 / /3 VCB arrays
+let lastRotCopyInfo = null;
+let protractorPts = [];
+
+const HOLE_PRESETS = {
+  'M3': { dia: 3.4, cbDia: 6.0, cbDepth: 3.2, csDia: 6.4, csAng: 90, pitch: 0.5 },
+  'M4': { dia: 4.5, cbDia: 7.6, cbDepth: 4.2, csDia: 8.4, csAng: 90, pitch: 0.7 },
+  'M5': { dia: 5.5, cbDia: 9.2, cbDepth: 5.2, csDia: 10.4, csAng: 90, pitch: 0.8 },
+  'M6': { dia: 6.6, cbDia: 11.0, cbDepth: 6.2, csDia: 12.6, csAng: 90, pitch: 1.0 },
+  'M8': { dia: 9.0, cbDia: 14.0, cbDepth: 8.2, csDia: 17.0, csAng: 90, pitch: 1.25 },
+  'M10': { dia: 11.0, cbDia: 17.0, cbDepth: 10.2, csDia: 21.0, csAng: 90, pitch: 1.5 },
+  'M12': { dia: 13.5, cbDia: 20.0, cbDepth: 12.2, csDia: 25.0, csAng: 90, pitch: 1.75 },
+  '#6': { dia: 3.8, cbDia: 7.1, cbDepth: 3.5, csDia: 7.4, csAng: 82, pitch: 0.79 },
+  '#8': { dia: 4.5, cbDia: 8.4, cbDepth: 4.2, csDia: 8.9, csAng: 82, pitch: 0.79 },
+  '#10': { dia: 5.1, cbDia: 9.5, cbDepth: 4.8, csDia: 10.2, csAng: 82, pitch: 1.06 },
+  '1/4"': { dia: 6.8, cbDia: 11.1, cbDepth: 6.4, csDia: 13.2, csAng: 82, pitch: 1.27 },
+  '3/8"': { dia: 10.1, cbDia: 15.9, cbDepth: 9.5, csDia: 19.5, csAng: 82, pitch: 1.59 },
+  '1/2"': { dia: 13.5, cbDia: 20.6, cbDepth: 12.7, csDia: 25.4, csAng: 82, pitch: 1.95 },
+};
+
+const MATERIAL_DENSITIES = [
+  { label: 'Plywood (0.65 g/cm³)', d: 0.65 },
+  { label: 'Red Oak (0.75 g/cm³)', d: 0.75 },
+  { label: 'Pine / Fir (0.50 g/cm³)', d: 0.50 },
+  { label: 'Walnut (0.64 g/cm³)', d: 0.64 },
+  { label: 'MDF (0.76 g/cm³)', d: 0.76 },
+  { label: 'Aluminum 6061 (2.70 g/cm³)', d: 2.70 },
+  { label: 'Mild Steel (7.85 g/cm³)', d: 7.85 },
+  { label: 'PLA Plastic (1.24 g/cm³)', d: 1.24 },
+  { label: 'PETG Plastic (1.27 g/cm³)', d: 1.27 },
+  { label: 'HDPE / Polypipe (0.95 g/cm³)', d: 0.95 },
+];
+
+export function initV014(chipCadBridge) {
+  bridge = chipCadBridge;
+  const THREE = bridge.THREE;
+  constructionGroup = new THREE.Group();
+  constructionGroup.name = 'v014-construction';
+  bridge.scene.add(constructionGroup);
+
+  comMarkerGroup = new THREE.Group();
+  comMarkerGroup.name = 'v014-com';
+  bridge.scene.add(comMarkerGroup);
+
+  labelGroup = document.createElement('div');
+  labelGroup.id = 'v014-2d-labels';
+  labelGroup.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:8;overflow:hidden;';
+  document.getElementById('viewport-wrap')?.appendChild(labelGroup);
+
+  v014Hud = document.createElement('div');
+  v014Hud.id = 'hud-v014';
+  v014Hud.className = 'float-hud v014-hud hidden';
+  document.getElementById('viewport-wrap')?.appendChild(v014Hud);
+
+  drawingModal = document.createElement('div');
+  drawingModal.id = 'v014-drawing-modal';
+  drawingModal.className = 'v014-modal hidden';
+  document.body.appendChild(drawingModal);
+
+  // Continuously keep 2D callout labels projected on screen
+  const tickLabels = () => {
+    sync2DLabels();
+    requestAnimationFrame(tickLabels);
+  };
+  requestAnimationFrame(tickLabels);
+
+  return {
+    onSetTool: handleSetTool,
+    onViewportClick: handleViewportClick,
+    onVcb: handleVcb,
+    onStateApplied: handleStateApplied,
+    evalParamSync: evalParamExpressionSync,
+    recordMoveCopy: (info) => { lastMoveCopyInfo = info; lastRotCopyInfo = null; },
+    recordRotCopy: (info) => { lastRotCopyInfo = info; lastMoveCopyInfo = null; },
+    getMeta: () => v014Meta,
+    loadMeta: (m) => {
+      if (m && typeof m === 'object') {
+        v014Meta = { ...v014Meta, ...m };
+        recomputeParams();
+        renderConstructionGeom();
+      }
+    },
+  };
+}
+
+function saveV014Meta() {
+  bridge?.saveV014Meta?.(v014Meta);
+}
+
+function recomputeParams() {
+  const vars = {};
+  for (const p of v014Meta.parameters || []) {
+    const val = evalParamExpressionSync(p.expr, vars);
+    if (Number.isFinite(val)) {
+      p.value = val;
+      vars[p.name] = val;
+    }
+  }
+}
+
+export function evalParamExpressionSync(expr, extraVars = null) {
+  let s = String(expr || '').trim();
+  if (!s) return NaN;
+  const vars = extraVars || {};
+  if (!extraVars) {
+    for (const p of v014Meta.parameters || []) {
+      if (p.name && Number.isFinite(p.value)) vars[p.name] = p.value;
+    }
+  }
+  // Replace unit suffixes
+  s = s.replace(/(\d+(?:\.\d+)?)\s*"/g, '($1*25.4)');
+  s = s.replace(/(\d+(?:\.\d+)?)\s*in\b/gi, '($1*25.4)');
+  s = s.replace(/(\d+(?:\.\d+)?)\s*ft\b/gi, '($1*304.8)');
+  s = s.replace(/(\d+(?:\.\d+)?)\s*cm\b/gi, '($1*10)');
+  s = s.replace(/(\d+(?:\.\d+)?)\s*mm\b/gi, '($1)');
+  // Replace variable names (longest first)
+  const names = Object.keys(vars).sort((a, b) => b.length - a.length);
+  for (const name of names) {
+    const re = new RegExp(`\\b${name.replace(/[.*+?^$()|[\]\\]/g, '\\$&')}\\b`, 'g');
+    s = s.replace(re, `(${vars[name]})`);
+  }
+  s = s.replace(/\bpi\b/gi, String(Math.PI));
+  if (!/^[0-9.+\-*/()\s^]+$/.test(s)) return NaN;
+  s = s.replace(/\^/g, '**');
+  try {
+    const val = Function(`"use strict"; return (${s});`)();
+    return Number.isFinite(val) ? val : NaN;
+  } catch {
+    return NaN;
+  }
+}
+
+function partOptionsHtml(selectedId = null, includeNone = false) {
+  const parts = bridge.getState()?.parts || [];
+  let html = includeNone ? '<option value="">(None)</option>' : '';
+  for (const p of parts) {
+    const sel = p.id === selectedId ? ' selected' : '';
+    html += `<option value="${p.id}"${sel}>${escapeHtml(p.name)}</option>`;
+  }
+  return html;
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function showHud(title, bodyHtml, onBind) {
+  v014Hud.innerHTML = `
+    <div class="hud-title">
+      <span>${title}</span>
+      <button class="hud-close" id="v014-hud-close" title="Close">×</button>
+    </div>
+    <div class="v014-hud-body">${bodyHtml}</div>
+  `;
+  v014Hud.classList.remove('hidden');
+  document.getElementById('v014-hud-close').onclick = () => {
+    v014Hud.classList.add('hidden');
+    bridge.setTool('select');
+  };
+  if (onBind) onBind(v014Hud);
+}
+
+function hideHud() {
+  v014Hud?.classList.add('hidden');
+}
+
+function getLatestSketch() {
+  return bridge.getActiveSketch() || bridge.getLatestDrawnSketch();
+}
+
+function getActivePartId() {
+  return bridge.getSelectedPartId() || bridge.getState()?.parts?.[0]?.id || null;
+}
+
+function getActiveFaceOrTop(partId) {
+  const pick = bridge.getLastFacePick();
+  if (pick && pick.partId === partId) return pick;
+  const part = bridge.getState()?.parts?.find(p => p.id === partId);
+  if (!part) return null;
+  const top = part.faces?.find(f => f.normal && f.normal[2] > 0.9) || part.faces?.[0];
+  if (top) {
+    return { partId, faceIndex: top.index, point: top.centroid, normal: top.normal || [0, 0, 1] };
+  }
+  const mx = (part.bbox_min[0] + part.bbox_max[0]) * 0.5;
+  const my = (part.bbox_min[1] + part.bbox_max[1]) * 0.5;
+  return { partId, faceIndex: 0, point: [mx, my, part.bbox_max[2]], normal: [0, 0, 1] };
+}
+
+function buildSketchShapeDto(sk) {
+  if (!sk) return null;
+  if (sk.kind === 'rect') {
+    return { kind: 'rect', u_min: Math.min(sk.u0, sk.u1), u_max: Math.max(sk.u0, sk.u1), v_min: Math.min(sk.v0, sk.v1), v_max: Math.max(sk.v0, sk.v1) };
+  }
+  if (sk.kind === 'circle') {
+    return { kind: 'circle', u: sk.u0, v: sk.v0, radius: sk.r };
+  }
+  if (sk.kind === 'polygon' && Array.isArray(sk.points)) {
+    return { kind: 'polygon', points: sk.points };
+  }
+  if (sk.kind === 'profile' && Array.isArray(sk.segments)) {
+    return { kind: 'profile', segments: sk.segments };
+  }
+  return null;
+}
+
+// ============================================================================
+// TOOL ACTIVATION DISPATCHER (ALL 31 NEW TOOLS)
+// ============================================================================
+function handleSetTool(tool) {
+  hideHud();
+  drawingModal?.classList.add('hidden');
+  alignState = { step: 0, srcPartId: null, srcPt: null, srcN: null };
+  protractorPts = [];
+
+  const V014_TOOLS = new Set([
+    'slot', 'ellipse', 'rounded_rect', 'construction_toggle', 'sketch_fillet',
+    'mirror_2d', 'sketch_pattern', 'constraints', 'project_intersect',
+    'revolve', 'loft', 'shell', 'hole_wizard', 'woodwork_joints',
+    'boolean_combine', 'split_body', 'rib_emboss', 'draft', 'thread',
+    'mirror_3d', 'pattern_3d', 'direct_face', 'align', 'assemblies',
+    'protractor', 'text_tool', 'construction_geom', 'mass_props',
+    'dxf_svg', 'mesh_slicer', 'parameters', 'drawings',
+  ]);
+  if (!V014_TOOLS.has(tool)) return false;
+
+  switch (tool) {
+    case 'slot': openSlotHud(); break;
+    case 'ellipse': openEllipseHud(); break;
+    case 'rounded_rect': openRoundedRectHud(); break;
+    case 'construction_toggle': runConstructionToggle(); break;
+    case 'sketch_fillet': openSketchFilletHud(); break;
+    case 'mirror_2d': openMirror2DHud(); break;
+    case 'sketch_pattern': openSketchPatternHud(); break;
+    case 'constraints': openConstraintsHud(); break;
+    case 'project_intersect': openProjectIntersectHud(); break;
+    case 'revolve': openRevolveHud(); break;
+    case 'loft': openLoftHud(); break;
+    case 'shell': openShellHud(); break;
+    case 'hole_wizard': openHoleWizardHud(); break;
+    case 'woodwork_joints': openWoodworkHud(); break;
+    case 'boolean_combine': openBooleanHud(); break;
+    case 'split_body': openSplitBodyHud(); break;
+    case 'rib_emboss': openRibEmbossHud(); break;
+    case 'draft': openDraftHud(); break;
+    case 'thread': openThreadHud(); break;
+    case 'mirror_3d': openMirror3DHud(); break;
+    case 'pattern_3d': openPattern3DHud(); break;
+    case 'direct_face': openDirectFaceHud(); break;
+    case 'align': openAlignHud(); break;
+    case 'assemblies': openAssembliesHud(); break;
+    case 'protractor': openProtractorHud(); break;
+    case 'text_tool': openTextHud(); break;
+    case 'construction_geom': openConstructionGeomHud(); break;
+    case 'mass_props': openMassPropsHud(); break;
+    case 'dxf_svg': openDxfSvgHud(); break;
+    case 'mesh_slicer': openMeshSlicerHud(); break;
+    case 'parameters': openParametersHud(); break;
+    case 'drawings': openDrawingsModal(); break;
+  }
+  return true;
+}
+
+// ---- 1. SLOT (Straight & Arc) ----
+function openSlotHud() {
+  bridge.setHint('Slot: Configure Straight or Arc slot dimensions and place as an extrudable sketch.');
+  showHud('2D Slot', `
+    <div class="hud-row"><label class="hud-label">Type</label>
+      <select id="v-slot-type" class="v-in"><option value="straight">Straight Slot</option><option value="arc">Arc Slot (90°)</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Length</label><input id="v-slot-len" class="v-in" value="60mm"/></div>
+    <div class="hud-row"><label class="hud-label">Width</label><input id="v-slot-wid" class="v-in" value="16mm"/></div>
+    <div class="hud-row"><label class="hud-label">Center X,Y</label><input id="v-slot-xy" class="v-in" value="50, 30"/></div>
+    <button id="v-slot-go" class="tb-btn primary full-btn">Create Slot Sketch</button>
+  `, () => {
+    document.getElementById('v-slot-go').onclick = () => {
+      const type = document.getElementById('v-slot-type').value;
+      const len = bridge.parseLenMm(document.getElementById('v-slot-len').value) || 60;
+      const wid = bridge.parseLenMm(document.getElementById('v-slot-wid').value) || 16;
+      const [cx, cy] = document.getElementById('v-slot-xy').value.split(',').map(v => bridge.parseLenMm(v) || 0);
+      const r = Math.max(1, wid * 0.5);
+      const pts = [];
+      if (type === 'straight') {
+        const half = Math.max(0.5, (len - wid) * 0.5);
+        for (let i = 0; i <= 12; i++) {
+          const a = -Math.PI / 2 + (i / 12) * Math.PI;
+          pts.push([cx + half + r * Math.cos(a), cy + r * Math.sin(a)]);
+        }
+        for (let i = 0; i <= 12; i++) {
+          const a = Math.PI / 2 + (i / 12) * Math.PI;
+          pts.push([cx - half + r * Math.cos(a), cy + r * Math.sin(a)]);
+        }
+      } else {
+        const R = Math.max(r * 2.2, len * 0.65);
+        for (let i = 0; i <= 16; i++) {
+          const a = (i / 16) * (Math.PI / 2);
+          pts.push([cx + (R + r) * Math.cos(a), cy + (R + r) * Math.sin(a)]);
+        }
+        for (let i = 0; i <= 8; i++) {
+          const a = (i / 8) * Math.PI;
+          pts.push([cx + r * Math.cos(a), cy + R + r * Math.sin(a)]);
+        }
+        for (let i = 16; i >= 0; i--) {
+          const a = (i / 16) * (Math.PI / 2);
+          pts.push([cx + (R - r) * Math.cos(a), cy + (R - r) * Math.sin(a)]);
+        }
+        for (let i = 0; i <= 8; i++) {
+          const a = Math.PI + (i / 8) * Math.PI;
+          pts.push([cx + R + r * Math.cos(a), cy + r * Math.sin(a)]);
+        }
+      }
+      bridge.addPolygonSketch(pts, getActiveFaceOrTop(getActivePartId()));
+      bridge.showToast('Slot sketch created — use Push/Pull (P) to extrude or cut');
+    };
+  });
+}
+
+// ---- 2A. ELLIPSE ----
+function openEllipseHud() {
+  bridge.setHint('Ellipse: Enter major/minor radii and place an extrudable 2D ellipse.');
+  showHud('2D Ellipse', `
+    <div class="hud-row"><label class="hud-label">Radius X</label><input id="v-el-rx" class="v-in" value="35mm"/></div>
+    <div class="hud-row"><label class="hud-label">Radius Y</label><input id="v-el-ry" class="v-in" value="20mm"/></div>
+    <div class="hud-row"><label class="hud-label">Center X,Y</label><input id="v-el-xy" class="v-in" value="50, 30"/></div>
+    <button id="v-el-go" class="tb-btn primary full-btn">Create Ellipse Sketch</button>
+  `, () => {
+    document.getElementById('v-el-go').onclick = () => {
+      const rx = bridge.parseLenMm(document.getElementById('v-el-rx').value) || 35;
+      const ry = bridge.parseLenMm(document.getElementById('v-el-ry').value) || 20;
+      const [cx, cy] = document.getElementById('v-el-xy').value.split(',').map(v => bridge.parseLenMm(v) || 0);
+      const pts = [];
+      for (let i = 0; i < 48; i++) {
+        const a = (i / 48) * Math.PI * 2;
+        pts.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]);
+      }
+      bridge.addPolygonSketch(pts, getActiveFaceOrTop(getActivePartId()));
+      bridge.showToast('Ellipse sketch created — Push/Pull (P) to extrude');
+    };
+  });
+}
+
+// ---- 2B. ROUNDED RECTANGLE ----
+function openRoundedRectHud() {
+  bridge.setHint('Rounded Rectangle: Enter width, height, and corner radius.');
+  showHud('Rounded Rectangle', `
+    <div class="hud-row"><label class="hud-label">Width</label><input id="v-rr-w" class="v-in" value="80mm"/></div>
+    <div class="hud-row"><label class="hud-label">Height</label><input id="v-rr-h" class="v-in" value="50mm"/></div>
+    <div class="hud-row"><label class="hud-label">Corner R</label><input id="v-rr-r" class="v-in" value="10mm"/></div>
+    <div class="hud-row"><label class="hud-label">Center X,Y</label><input id="v-rr-xy" class="v-in" value="50, 30"/></div>
+    <button id="v-rr-go" class="tb-btn primary full-btn">Create Rounded Rect</button>
+  `, () => {
+    document.getElementById('v-rr-go').onclick = () => {
+      const w = bridge.parseLenMm(document.getElementById('v-rr-w').value) || 80;
+      const h = bridge.parseLenMm(document.getElementById('v-rr-h').value) || 50;
+      const r = Math.min(bridge.parseLenMm(document.getElementById('v-rr-r').value) || 10, w * 0.45, h * 0.45);
+      const [cx, cy] = document.getElementById('v-rr-xy').value.split(',').map(v => bridge.parseLenMm(v) || 0);
+      const corners = [
+        [cx + w / 2 - r, cy - h / 2 + r, -Math.PI / 2, 0],
+        [cx + w / 2 - r, cy + h / 2 - r, 0, Math.PI / 2],
+        [cx - w / 2 + r, cy + h / 2 - r, Math.PI / 2, Math.PI],
+        [cx - w / 2 + r, cy - h / 2 + r, Math.PI, Math.PI * 1.5],
+      ];
+      const pts = [];
+      for (const [x, y, a0, a1] of corners) {
+        for (let i = 0; i <= 6; i++) {
+          const a = a0 + (a1 - a0) * (i / 6);
+          pts.push([x + r * Math.cos(a), y + r * Math.sin(a)]);
+        }
+      }
+      bridge.addPolygonSketch(pts, getActiveFaceOrTop(getActivePartId()));
+      bridge.showToast('Rounded Rectangle created — Push/Pull (P) to extrude');
+    };
+  });
+}
+
+// ---- 3. CONSTRUCTION TOGGLE ----
+function runConstructionToggle() {
+  const sk = getLatestSketch();
+  if (!sk) {
+    bridge.showToast('Draw a 2D sketch first to toggle Construction mode', true);
+    bridge.setTool('select');
+    return;
+  }
+  sk.isConstruction = !sk.isConstruction;
+  bridge.refreshSketches();
+  bridge.showToast(sk.isConstruction ? 'Sketch set to Construction (dashed guide)' : 'Sketch set to Normal (extrudable)');
+  bridge.setTool('select');
+}
+
+// ---- 4. SKETCH FILLET / CHAMFER 2D ----
+function openSketchFilletHud() {
+  bridge.setHint('2D Sketch Fillet / Chamfer: Round or bevel corners of the active 2D sketch.');
+  showHud('2D Fillet / Chamfer', `
+    <div class="hud-row"><label class="hud-label">Mode</label>
+      <select id="v-sf-mode" class="v-in"><option value="fillet">Fillet (Round)</option><option value="chamfer">Chamfer (Bevel)</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Radius / Dist</label><input id="v-sf-r" class="v-in" value="6mm"/></div>
+    <button id="v-sf-go" class="tb-btn primary full-btn">Apply to Active Sketch</button>
+  `, () => {
+    document.getElementById('v-sf-go').onclick = () => {
+      const sk = getLatestSketch();
+      if (!sk) { bridge.showToast('Draw a 2D rectangle or polygon first', true); return; }
+      const mode = document.getElementById('v-sf-mode').value;
+      const r = bridge.parseLenMm(document.getElementById('v-sf-r').value) || 6;
+      const pts = bridge.sampleSketchOutlineUV(sk);
+      if (!pts || pts.length < 3) { bridge.showToast('Sketch needs at least 3 corners', true); return; }
+      const out = [];
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const prev = pts[(i - 1 + n) % n];
+        const curr = pts[i];
+        const next = pts[(i + 1) % n];
+        const v1 = [prev[0] - curr[0], prev[1] - curr[1]];
+        const v2 = [next[0] - curr[0], next[1] - curr[1]];
+        const l1 = Math.hypot(v1[0], v1[1]), l2 = Math.hypot(v2[0], v2[1]);
+        const d = Math.min(r, l1 * 0.4, l2 * 0.4);
+        if (d < 0.05) { out.push(curr); continue; }
+        const p1 = [curr[0] + (v1[0] / l1) * d, curr[1] + (v1[1] / l1) * d];
+        const p2 = [curr[0] + (v2[0] / l2) * d, curr[1] + (v2[1] / l2) * d];
+        if (mode === 'chamfer') {
+          out.push(p1, p2);
+        } else {
+          for (let k = 0; k <= 5; k++) {
+            const t = k / 5;
+            const u = 1 - t;
+            out.push([
+              u * u * p1[0] + 2 * u * t * curr[0] + t * t * p2[0],
+              u * u * p1[1] + 2 * u * t * curr[1] + t * t * p2[1],
+            ]);
+          }
+        }
+      }
+      sk.kind = 'polygon';
+      sk.points = out;
+      bridge.refreshSketches();
+      bridge.showToast(`Applied 2D ${mode} (${bridge.fmtLen(r)})`);
+    };
+  });
+}
+
+// ---- 5. MIRROR 2D ----
+function openMirror2DHud() {
+  bridge.setHint('Mirror 2D: Mirror the active 2D sketch across U (X) or V (Y) axis.');
+  showHud('Mirror 2D Sketch', `
+    <div class="hud-row"><label class="hud-label">Axis</label>
+      <select id="v-m2-ax" class="v-in"><option value="u">Mirror across V axis (Flip U)</option><option value="v">Mirror across U axis (Flip V)</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Offset</label><input id="v-m2-off" class="v-in" value="0mm"/></div>
+    <label class="check-label"><input id="v-m2-keep" type="checkbox" checked/> Keep Original</label>
+    <button id="v-m2-go" class="tb-btn primary full-btn">Mirror Sketch</button>
+  `, () => {
+    document.getElementById('v-m2-go').onclick = () => {
+      const sk = getLatestSketch();
+      if (!sk) { bridge.showToast('Draw a 2D sketch first', true); return; }
+      const ax = document.getElementById('v-m2-ax').value;
+      const off = bridge.parseLenMm(document.getElementById('v-m2-off').value) || 0;
+      const keep = document.getElementById('v-m2-keep').checked;
+      const pts = bridge.sampleSketchOutlineUV(sk);
+      const mirrored = pts.map(([u, v]) => ax === 'u' ? [2 * off - u, v] : [u, 2 * off - v]).reverse();
+      if (keep) {
+        bridge.addPolygonSketch(mirrored, {
+          partId: sk.targetPartId,
+          point: sk.planeOrigin,
+          normal: sk.normal,
+          uAxis: sk.uAxis,
+          vAxis: sk.vAxis,
+        });
+      } else {
+        sk.kind = 'polygon';
+        sk.points = mirrored;
+        bridge.refreshSketches();
+      }
+      bridge.showToast('Mirrored 2D sketch');
+    };
+  });
+}
+
+// ---- 6. SKETCH PATTERN (Linear / Circular) ----
+function openSketchPatternHud() {
+  bridge.setHint('Sketch Pattern: Create a linear grid or circular array of the active 2D sketch.');
+  showHud('2D Sketch Pattern', `
+    <div class="hud-row"><label class="hud-label">Mode</label>
+      <select id="v-sp-mode" class="v-in"><option value="linear">Linear Grid</option><option value="circular">Circular Array</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Count U / N</label><input id="v-sp-cx" type="number" class="v-in" value="3" min="1" max="12"/></div>
+    <div class="hud-row"><label class="hud-label">Spacing U</label><input id="v-sp-sx" class="v-in" value="30mm"/></div>
+    <div class="hud-row"><label class="hud-label">Count V</label><input id="v-sp-cy" type="number" class="v-in" value="2" min="1" max="12"/></div>
+    <div class="hud-row"><label class="hud-label">Spacing V</label><input id="v-sp-sy" class="v-in" value="30mm"/></div>
+    <button id="v-sp-go" class="tb-btn primary full-btn">Generate 2D Pattern</button>
+  `, () => {
+    document.getElementById('v-sp-go').onclick = () => {
+      const sk = getLatestSketch();
+      if (!sk) { bridge.showToast('Draw a 2D sketch first', true); return; }
+      const mode = document.getElementById('v-sp-mode').value;
+      const cx = Math.max(1, parseInt(document.getElementById('v-sp-cx').value, 10) || 3);
+      const cy = Math.max(1, parseInt(document.getElementById('v-sp-cy').value, 10) || 1);
+      const sx = bridge.parseLenMm(document.getElementById('v-sp-sx').value) || 30;
+      const sy = bridge.parseLenMm(document.getElementById('v-sp-sy').value) || 30;
+      const pts = bridge.sampleSketchOutlineUV(sk);
+      const ctx = { partId: sk.targetPartId, point: sk.planeOrigin, normal: sk.normal, uAxis: sk.uAxis, vAxis: sk.vAxis };
+      let added = 0;
+      if (mode === 'linear') {
+        for (let ix = 0; ix < cx; ix++) {
+          for (let iy = 0; iy < cy; iy++) {
+            if (ix === 0 && iy === 0) continue;
+            bridge.addPolygonSketch(pts.map(([u, v]) => [u + ix * sx, v + iy * sy]), ctx);
+            added++;
+          }
+        }
+      } else {
+        for (let i = 1; i < cx; i++) {
+          const ang = (i / cx) * Math.PI * 2;
+          const c = Math.cos(ang), s = Math.sin(ang);
+          bridge.addPolygonSketch(pts.map(([u, v]) => [u * c - v * s, u * s + v * c]), ctx);
+          added++;
+        }
+      }
+      bridge.showToast(`Created ${added} patterned 2D sketches`);
+    };
+  });
+}
+
+// ---- 7. SKETCH CONSTRAINTS ----
+function openConstraintsHud() {
+  bridge.setHint('Sketch Constraints: Apply geometric constraints & solve active 2D sketch.');
+  const types = ['Coincident', 'Horizontal', 'Vertical', 'Parallel', 'Perpendicular', 'Equal', 'Midpoint', 'Concentric', 'Tangent', 'Fix'];
+  const btns = types.map(t => `<button class="tb-btn chip-btn v-con-btn" data-ctype="${t}">${t}</button>`).join('');
+  showHud('Sketch Constraints', `
+    <div class="sp-chips">${btns}</div>
+    <div id="v-con-list" class="v-list"></div>
+    <button id="v-con-solve" class="tb-btn primary full-btn">Solve Active Sketch</button>
+  `, () => {
+    const renderList = () => {
+      const el = document.getElementById('v-con-list');
+      if (!el) return;
+      el.innerHTML = (v014Meta.constraints || []).map((c, idx) =>
+        `<div class="v-list-row"><span>${c.type} (sk: ${c.sketchId})</span><button class="mini-x" data-idx="${idx}">×</button></div>`
+      ).join('') || '<div class="v-muted">No constraints applied yet.</div>';
+      el.querySelectorAll('.mini-x').forEach(b => {
+        b.onclick = () => { v014Meta.constraints.splice(Number(b.dataset.idx), 1); saveV014Meta(); renderList(); };
+      });
+    };
+    renderList();
+    v014Hud.querySelectorAll('.v-con-btn').forEach(btn => {
+      btn.onclick = () => {
+        const sk = getLatestSketch();
+        if (!sk) { bridge.showToast('Draw a 2D sketch first', true); return; }
+        const ctype = btn.dataset.ctype;
+        v014Meta.constraints.push({ type: ctype, sketchId: sk.id || 'active' });
+        applyConstraintSolve(sk, ctype);
+        saveV014Meta();
+        renderList();
+        bridge.refreshSketches();
+        bridge.showToast(`Applied ${ctype} constraint`);
+      };
+    });
+    document.getElementById('v-con-solve').onclick = () => {
+      const sk = getLatestSketch();
+      if (!sk) { bridge.showToast('No active sketch', true); return; }
+      for (const c of v014Meta.constraints) applyConstraintSolve(sk, c.type);
+      bridge.refreshSketches();
+      bridge.showToast('Solved sketch constraints');
+    };
+  });
+}
+
+function applyConstraintSolve(sk, ctype) {
+  const pts = bridge.sampleSketchOutlineUV(sk);
+  if (!pts || pts.length < 2) return;
+  if (ctype === 'Horizontal') {
+    const avgV = (pts[0][1] + pts[1][1]) * 0.5;
+    pts[0][1] = avgV; pts[1][1] = avgV;
+  } else if (ctype === 'Vertical') {
+    const avgU = (pts[0][0] + pts[1][0]) * 0.5;
+    pts[0][0] = avgU; pts[1][0] = avgU;
+  } else if (ctype === 'Equal' && pts.length === 4) {
+    const w = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+    const h = Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]);
+    const side = (w + h) * 0.5;
+    pts[1] = [pts[0][0] + side, pts[0][1]];
+    pts[2] = [pts[0][0] + side, pts[0][1] + side];
+    pts[3] = [pts[0][0], pts[0][1] + side];
+  } else if (ctype === 'Perpendicular' && pts.length >= 3) {
+    const dx = pts[1][0] - pts[0][0], dy = pts[1][1] - pts[0][1];
+    const l = Math.hypot(dx, dy) || 1;
+    const l2 = Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]) || l;
+    pts[2] = [pts[1][0] - (dy / l) * l2, pts[1][1] + (dx / l) * l2];
+  } else if (ctype === 'Concentric' && sk.kind === 'circle') {
+    sk.u0 = 0; sk.v0 = 0;
+    return;
+  }
+  sk.kind = 'polygon';
+  sk.points = pts;
+}
+
+// ---- 8. PROJECT / INTERSECT ----
+function openProjectIntersectHud() {
+  bridge.setHint('Project / Intersect: Click any 3D part face to project its outline onto a 2D sketch.');
+  showHud('Project / Intersect', `
+    <div class="v-muted">Click any 3D face in the viewport, or project the selected part's top footprint directly.</div>
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-proj-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <button id="v-proj-go" class="tb-btn primary full-btn">Project Footprint to Sketch</button>
+  `, () => {
+    document.getElementById('v-proj-go').onclick = () => {
+      const pid = document.getElementById('v-proj-part').value;
+      const part = bridge.getState()?.parts?.find(p => p.id === pid);
+      if (!part) return;
+      const [x0, y0] = part.bbox_min;
+      const [x1, y1, z1] = part.bbox_max;
+      bridge.addPolygonSketch(
+        [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        { partId: pid, point: [0, 0, z1], normal: [0, 0, 1], uAxis: [1, 0, 0], vAxis: [0, 1, 0] }
+      );
+      bridge.showToast(`Projected ${part.name} outline to sketch`);
+    };
+  });
+}
+
+// ---- 9. REVOLVE ----
+function openRevolveHud() {
+  bridge.setHint('Revolve: Revolve the active 2D sketch (or demo profile) around an axis.');
+  showHud('Revolve (3D)', `
+    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-rev-ang" type="number" class="v-in" value="360" min="1" max="360"/></div>
+    <div class="hud-row"><label class="hud-label">Axis</label>
+      <select id="v-rev-ax" class="v-in"><option value="v">V Axis (Vertical)</option><option value="u">U Axis (Horizontal)</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Axis Offset</label><input id="v-rev-off" class="v-in" value="0mm"/></div>
+    <button id="v-rev-go" class="tb-btn primary full-btn">Revolve Active Sketch</button>
+    <button id="v-rev-demo" class="tb-btn chip-btn full-btn">Quick Turned Ring</button>
+  `, () => {
+    const runRevolve = async (useDemo) => {
+      const ang = parseFloat(document.getElementById('v-rev-ang').value) || 360;
+      const ax = document.getElementById('v-rev-ax').value;
+      const off = bridge.parseLenMm(document.getElementById('v-rev-off').value) || 0;
+      let body;
+      const sk = !useDemo ? getLatestSketch() : null;
+      if (sk) {
+        body = {
+          shape: buildSketchShapeDto(sk),
+          plane_origin: sk.planeOrigin, u_axis: sk.uAxis, v_axis: sk.vAxis, normal: sk.normal,
+          axis_origin: ax === 'v' ? [off, 0] : [0, off],
+          axis_dir: ax === 'v' ? [0, 1] : [1, 0],
+          angle_deg: ang,
+        };
+      } else {
+        body = {
+          shape: { kind: 'rect', u_min: 15, u_max: 30, v_min: 0, v_max: 25 },
+          plane_origin: [0, 0, 0], u_axis: [1, 0, 0], v_axis: [0, 0, 1], normal: [0, 1, 0],
+          axis_origin: [0, 0], axis_dir: [0, 1], angle_deg: ang,
+        };
+      }
+      const res = await bridge.apiCall('/api/sketch/revolve', { method: 'POST', body });
+      if (res) bridge.showToast(`Revolved ${ang}° solid`);
+    };
+    document.getElementById('v-rev-go').onclick = () => runRevolve(false);
+    document.getElementById('v-rev-demo').onclick = () => runRevolve(true);
+  });
+}
+
+// ---- 10. LOFT ----
+function openLoftHud() {
+  bridge.setHint('Loft: Add 2+ sketch profiles at different heights and blend smoothly.');
+  showHud('Loft (3D)', `
+    <div class="v-muted">Queue 2+ sketches (or generate a smooth transition loft).</div>
+    <div id="v-loft-list" class="v-list"></div>
+    <div class="hud-row">
+      <button id="v-loft-add" class="tb-btn chip-btn" style="flex:1">+ Add Active Sketch</button>
+      <button id="v-loft-clr" class="tb-btn chip-btn">Clear</button>
+    </div>
+    <button id="v-loft-go" class="tb-btn primary full-btn">Loft Queued Sections</button>
+    <button id="v-loft-demo" class="tb-btn chip-btn full-btn">Quick Square-to-Circle Loft</button>
+  `, () => {
+    const renderQ = () => {
+      const el = document.getElementById('v-loft-list');
+      if (el) el.innerHTML = loftQueue.map((s, i) => `<div class="v-list-row"><span>Section ${i + 1} (${s.shape.kind})</span></div>`).join('') || '<div class="v-muted">0 sections queued</div>';
+    };
+    renderQ();
+    document.getElementById('v-loft-add').onclick = () => {
+      const sk = getLatestSketch();
+      if (!sk) { bridge.showToast('Draw a 2D sketch first', true); return; }
+      loftQueue.push({
+        shape: buildSketchShapeDto(sk),
+        plane_origin: sk.planeOrigin, u_axis: sk.uAxis, v_axis: sk.vAxis, normal: sk.normal,
+      });
+      renderQ();
+    };
+    document.getElementById('v-loft-clr').onclick = () => { loftQueue = []; renderQ(); };
+    document.getElementById('v-loft-go').onclick = async () => {
+      if (loftQueue.length < 2) { bridge.showToast('Add at least 2 sketch profiles to Loft', true); return; }
+      const res = await bridge.apiCall('/api/sketch/loft', { method: 'POST', body: { sections: loftQueue } });
+      if (res) { loftQueue = []; renderQ(); bridge.showToast('Loft solid created'); }
+    };
+    document.getElementById('v-loft-demo').onclick = async () => {
+      const sections = [
+        { shape: { kind: 'rect', u_min: -25, u_max: 25, v_min: -25, v_max: 25 }, plane_origin: [0, 0, 0], u_axis: [1, 0, 0], v_axis: [0, 1, 0], normal: [0, 0, 1] },
+        { shape: { kind: 'circle', u: 0, v: 0, radius: 14 }, plane_origin: [0, 0, 50], u_axis: [1, 0, 0], v_axis: [0, 1, 0], normal: [0, 0, 1] },
+      ];
+      const res = await bridge.apiCall('/api/sketch/loft', { method: 'POST', body: { sections } });
+      if (res) bridge.showToast('Square-to-Circle Loft created');
+    };
+  });
+}
+
+// ---- 11. SHELL / THICKEN ----
+function openShellHud() {
+  bridge.setHint('Shell / Thicken: Click an open face (or use Top face) and set wall thickness.');
+  showHud('Shell / Thicken', `
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-sh-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Wall Thick</label><input id="v-sh-t" class="v-in" value="3mm"/></div>
+    <label class="check-label"><input id="v-sh-open" type="checkbox" checked/> Open Top / Clicked Face</label>
+    <button id="v-sh-go" class="tb-btn primary full-btn">Apply Shell</button>
+  `, () => {
+    document.getElementById('v-sh-go').onclick = async () => {
+      const pid = document.getElementById('v-sh-part').value;
+      const t = bridge.parseLenMm(document.getElementById('v-sh-t').value) || 3;
+      const openTop = document.getElementById('v-sh-open').checked;
+      const face = openTop ? getActiveFaceOrTop(pid) : null;
+      const res = await bridge.apiCall(`/api/parts/${pid}/shell`, {
+        method: 'POST',
+        body: { open_face_points: face ? [face.point] : [], thickness: t },
+      });
+      if (res) bridge.showToast(`Shelled part to ${bridge.fmtLen(t)} wall`);
+    };
+  });
+}
+
+// ---- 12. HOLE WIZARD ----
+function openHoleWizardHud() {
+  bridge.setHint('Hole Wizard: Choose hole type & fastener preset, then click any part face (or click Place).');
+  const presetOpts = Object.keys(HOLE_PRESETS).map(k => `<option value="${k}">${k}</option>`).join('');
+  showHud('Hole Wizard', `
+    <div class="hud-row"><label class="hud-label">Type</label>
+      <select id="v-hw-type" class="v-in">
+        <option value="simple">Simple</option>
+        <option value="counterbore">Counterbore</option>
+        <option value="countersink">Countersink</option>
+        <option value="tapped">Tapped</option>
+      </select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Preset</label><select id="v-hw-pre" class="v-in">${presetOpts}</select></div>
+    <div class="hud-row"><label class="hud-label">Dia</label><input id="v-hw-dia" class="v-in" value="6.6mm"/></div>
+    <div class="hud-row"><label class="hud-label">Depth</label><input id="v-hw-dep" class="v-in" value="15mm"/></div>
+    <div class="hud-row"><label class="hud-label">CBore Dia/D</label><input id="v-hw-cb" class="v-in" value="11, 6"/></div>
+    <div class="hud-row"><label class="hud-label">CSink Dia/°</label><input id="v-hw-cs" class="v-in" value="12.6, 90"/></div>
+    <label class="check-label"><input id="v-hw-thru" type="checkbox" checked/> Through All</label>
+    <button id="v-hw-go" class="tb-btn primary full-btn">Place on Selected Face</button>
+  `, () => {
+    const pre = document.getElementById('v-hw-pre');
+    pre.value = 'M6';
+    pre.onchange = () => {
+      const p = HOLE_PRESETS[pre.value];
+      if (!p) return;
+      document.getElementById('v-hw-dia').value = p.dia + 'mm';
+      document.getElementById('v-hw-cb').value = `${p.cbDia}, ${p.cbDepth}`;
+      document.getElementById('v-hw-cs').value = `${p.csDia}, ${p.csAng}`;
+    };
+    document.getElementById('v-hw-go').onclick = () => placeHoleAt(getActiveFaceOrTop(getActivePartId()));
+  });
+}
+
+async function placeHoleAt(face) {
+  if (!face) { bridge.showToast('Select or click a part face first', true); return; }
+  const type = document.getElementById('v-hw-type')?.value || 'simple';
+  const dia = bridge.parseLenMm(document.getElementById('v-hw-dia')?.value) || 6.6;
+  const dep = bridge.parseLenMm(document.getElementById('v-hw-dep')?.value) || 15;
+  const thru = !!document.getElementById('v-hw-thru')?.checked;
+  const [cbDia, cbDep] = (document.getElementById('v-hw-cb')?.value || '11,6').split(',').map(v => parseFloat(v) || 0);
+  const [csDia, csAng] = (document.getElementById('v-hw-cs')?.value || '12.6,90').split(',').map(v => parseFloat(v) || 0);
+  const res = await bridge.apiCall(`/api/parts/${face.partId}/hole-wizard`, {
+    method: 'POST',
+    body: {
+      hole_type: type, face_point: face.point, normal: face.normal,
+      diameter: dia, depth: dep, through: thru,
+      cbore_dia: cbDia, cbore_depth: cbDep, csink_dia: csDia, csink_angle: csAng,
+      thread_spec: type === 'tapped' ? (document.getElementById('v-hw-pre')?.value || 'M6') : null,
+    },
+  });
+  if (res) bridge.showToast(`Placed ${type} hole (${bridge.fmtLen(dia)})`);
+}
+
+// ---- 13. WOODWORK JOINTS (Dogbone, Finger Joint, Tab & Slot) ----
+function openWoodworkHud() {
+  bridge.setHint('Woodwork Joints: Generate CNC Dogbone reliefs, Finger Joints, or Tab & Slot joinery.');
+  showHud('Woodwork & CNC Joints', `
+    <div class="hud-row"><label class="hud-label">Joint Type</label>
+      <select id="v-ww-type" class="v-in">
+        <option value="dogbone">CNC Dogbone Reliefs</option>
+        <option value="finger_joint">Finger / Box Joint</option>
+        <option value="tab_slot">Tab &amp; Slot (Mortise/Tenon)</option>
+      </select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Part A</label><select id="v-ww-a" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Mating Part B</label><select id="v-ww-b" class="v-in">${partOptionsHtml(null, true)}</select></div>
+    <div class="hud-row"><label class="hud-label">Bit Dia</label><input id="v-ww-bit" class="v-in" value="0.25in"/></div>
+    <div class="hud-row"><label class="hud-label">Teeth / Tabs</label><input id="v-ww-n" type="number" class="v-in" value="5" min="1" max="24"/></div>
+    <div class="hud-row"><label class="hud-label">Depth</label><input id="v-ww-d" class="v-in" value="19.05mm"/></div>
+    <div class="hud-row"><label class="hud-label">Clearance</label><input id="v-ww-tol" class="v-in" value="0.15mm"/></div>
+    <div class="hud-row"><label class="hud-label">Edge Axis</label>
+      <select id="v-ww-ax" class="v-in"><option value="x">Along X Edge</option><option value="y">Along Y Edge</option></select>
+    </div>
+    <button id="v-ww-go" class="tb-btn primary full-btn">Generate Joinery</button>
+  `, () => {
+    document.getElementById('v-ww-go').onclick = async () => {
+      const res = await bridge.apiCall('/api/parts/woodwork-joint', {
+        method: 'POST',
+        body: {
+          joint_type: document.getElementById('v-ww-type').value,
+          part_a_id: document.getElementById('v-ww-a').value,
+          part_b_id: document.getElementById('v-ww-b').value || null,
+          bit_diameter: bridge.parseLenMm(document.getElementById('v-ww-bit').value) || 6.35,
+          tooth_count: parseInt(document.getElementById('v-ww-n').value, 10) || 5,
+          tooth_depth: bridge.parseLenMm(document.getElementById('v-ww-d').value) || 19.05,
+          clearance: bridge.parseLenMm(document.getElementById('v-ww-tol').value) || 0.15,
+          edge_axis: document.getElementById('v-ww-ax').value,
+        },
+      });
+      if (res) bridge.showToast('Woodwork joinery applied');
+    };
+  });
+}
+
+// ---- 14. BOOLEAN COMBINE ----
+function openBooleanHud() {
+  bridge.setHint('Boolean Combine: Union, Subtract, or Intersect parts using the B-Rep kernel.');
+  const parts = bridge.getState()?.parts || [];
+  const toolChecks = parts.map((p, i) =>
+    `<label class="check-label"><input type="checkbox" class="v-bool-tool" value="${p.id}" ${i === 1 ? 'checked' : ''}/> ${escapeHtml(p.name)}</label>`
+  ).join('');
+  showHud('Boolean Combine', `
+    <div class="hud-row"><label class="hud-label">Operation</label>
+      <select id="v-bool-op" class="v-in"><option value="union">Union (Join)</option><option value="subtract">Subtract (Cut)</option><option value="intersect">Intersect</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Target Part</label><select id="v-bool-tgt" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-label" style="margin-top:4px">Tool Part(s)</div>
+    <div class="v-list">${toolChecks}</div>
+    <label class="check-label"><input id="v-bool-keep" type="checkbox"/> Keep Tool Parts</label>
+    <button id="v-bool-go" class="tb-btn primary full-btn">Apply Boolean</button>
+  `, () => {
+    document.getElementById('v-bool-go').onclick = async () => {
+      const tgt = document.getElementById('v-bool-tgt').value;
+      const tools = [...v014Hud.querySelectorAll('.v-bool-tool:checked')].map(el => el.value).filter(id => id !== tgt);
+      if (!tools.length) { bridge.showToast('Check at least one Tool part different from Target', true); return; }
+      const res = await bridge.apiCall('/api/parts/boolean', {
+        method: 'POST',
+        body: {
+          target_id: tgt, tool_ids: tools,
+          op: document.getElementById('v-bool-op').value,
+          keep_tools: document.getElementById('v-bool-keep').checked,
+        },
+      });
+      if (res) bridge.showToast('Boolean combine complete');
+    };
+  });
+}
+
+// ---- 15. SPLIT BODY / FACE ----
+function openSplitBodyHud() {
+  bridge.setHint('Split Body: Slice a part cleanly along an X, Y, or Z plane into two B-Rep parts.');
+  const part = bridge.getState()?.parts?.find(p => p.id === getActivePartId());
+  const midX = part ? ((part.bbox_min[0] + part.bbox_max[0]) * 0.5).toFixed(1) : '50';
+  showHud('Split Body', `
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-spb-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Plane</label>
+      <select id="v-spb-ax" class="v-in"><option value="x">YZ Plane (Split X)</option><option value="y">XZ Plane (Split Y)</option><option value="z">XY Plane (Split Z)</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Position</label><input id="v-spb-pos" class="v-in" value="${midX}mm"/></div>
+    <button id="v-spb-go" class="tb-btn primary full-btn">Split Into Two Parts</button>
+  `, () => {
+    document.getElementById('v-spb-go').onclick = async () => {
+      const pid = document.getElementById('v-spb-part').value;
+      const ax = document.getElementById('v-spb-ax').value;
+      const pos = bridge.parseLenMm(document.getElementById('v-spb-pos').value) || 0;
+      const origin = ax === 'x' ? [pos, 0, 0] : ax === 'y' ? [0, pos, 0] : [0, 0, pos];
+      const normal = ax === 'x' ? [1, 0, 0] : ax === 'y' ? [0, 1, 0] : [0, 0, 1];
+      const res = await bridge.apiCall(`/api/parts/${pid}/split`, { method: 'POST', body: { plane_origin: origin, plane_normal: normal } });
+      if (res) bridge.showToast('Part split into two B-Rep bodies');
+    };
+  });
+}
+
+// ---- 16. RIB / WEB / EMBOSS ----
+function openRibEmbossHud() {
+  bridge.setHint('Rib / Web / Emboss: Add a raised rib/emboss or recessed deboss from the active sketch.');
+  showHud('Rib / Web / Emboss', `
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-re-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Mode</label>
+      <select id="v-re-mode" class="v-in">
+        <option value="rib">Raised Rib / Web</option>
+        <option value="emboss">Raised Emboss</option>
+        <option value="deboss">Recessed Deboss / Engrave</option>
+      </select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Depth / H</label><input id="v-re-d" class="v-in" value="6mm"/></div>
+    <button id="v-re-go" class="tb-btn primary full-btn">Apply to Active Sketch</button>
+  `, () => {
+    document.getElementById('v-re-go').onclick = async () => {
+      const sk = getLatestSketch();
+      if (!sk) { bridge.showToast('Draw a 2D sketch on the part face first', true); return; }
+      const pid = document.getElementById('v-re-part').value;
+      const res = await bridge.apiCall(`/api/parts/${pid}/rib-emboss`, {
+        method: 'POST',
+        body: {
+          mode: document.getElementById('v-re-mode').value,
+          shape: buildSketchShapeDto(sk),
+          plane_origin: sk.planeOrigin, u_axis: sk.uAxis, v_axis: sk.vAxis, normal: sk.normal,
+          depth: bridge.parseLenMm(document.getElementById('v-re-d').value) || 6,
+        },
+      });
+      if (res) bridge.showToast('Rib / Emboss applied');
+    };
+  });
+}
+
+// ---- 17. DRAFT ----
+function openDraftHud() {
+  bridge.setHint('Draft: Apply a taper angle to side faces of a part along a pull axis.');
+  showHud('Draft (Taper)', `
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-dr-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Pull Axis</label>
+      <select id="v-dr-ax" class="v-in"><option value="z">Z (Vertical)</option><option value="x">X</option><option value="y">Y</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-dr-ang" type="number" class="v-in" value="5" step="0.5" min="0.5" max="45"/></div>
+    <button id="v-dr-go" class="tb-btn primary full-btn">Apply Draft to Side Faces</button>
+  `, () => {
+    document.getElementById('v-dr-go').onclick = async () => {
+      const pid = document.getElementById('v-dr-part').value;
+      const part = bridge.getState()?.parts?.find(p => p.id === pid);
+      if (!part) return;
+      const ax = document.getElementById('v-dr-ax').value;
+      const pull = ax === 'x' ? [1, 0, 0] : ax === 'y' ? [0, 1, 0] : [0, 0, 1];
+      const sidePts = (part.faces || [])
+        .filter(f => f.normal && Math.abs(f.normal[0] * pull[0] + f.normal[1] * pull[1] + f.normal[2] * pull[2]) < 0.2)
+        .map(f => f.centroid);
+      if (!sidePts.length) { bridge.showToast('No side faces perpendicular to pull axis found', true); return; }
+      const res = await bridge.apiCall(`/api/parts/${pid}/draft`, {
+        method: 'POST',
+        body: {
+          face_points: sidePts,
+          neutral_origin: part.bbox_min,
+          pull_dir: pull,
+          angle_deg: parseFloat(document.getElementById('v-dr-ang').value) || 5,
+        },
+      });
+      if (res) bridge.showToast('Draft taper applied');
+    };
+  });
+}
+
+// ---- 18. THREAD ----
+function openThreadHud() {
+  bridge.setHint('Thread: Add modeled or cosmetic screw threads to a cylindrical face or hole.');
+  showHud('Screw Thread', `
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-th-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Spec</label>
+      <select id="v-th-spec" class="v-in"><option value="M6x1.0">M6 × 1.0</option><option value="M8x1.25">M8 × 1.25</option><option value="M10x1.5">M10 × 1.5</option><option value="1/4-20">1/4-20 UNC</option><option value="3/8-16">3/8-16 UNC</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Dia / Pitch</label><input id="v-th-dp" class="v-in" value="8, 1.25"/></div>
+    <div class="hud-row"><label class="hud-label">Length</label><input id="v-th-len" class="v-in" value="15mm"/></div>
+    <label class="check-label"><input id="v-th-int" type="checkbox"/> Internal Thread (Hole)</label>
+    <label class="check-label"><input id="v-th-mod" type="checkbox" checked/> Modeled 3D Grooves (uncheck for Cosmetic)</label>
+    <button id="v-th-go" class="tb-btn primary full-btn">Apply Thread</button>
+  `, () => {
+    document.getElementById('v-th-go').onclick = async () => {
+      const pid = document.getElementById('v-th-part').value;
+      const face = getActiveFaceOrTop(pid);
+      const [dia, pitch] = document.getElementById('v-th-dp').value.split(',').map(v => parseFloat(v) || 1);
+      const res = await bridge.apiCall(`/api/parts/${pid}/thread`, {
+        method: 'POST',
+        body: {
+          face_point: face ? face.point : [0, 0, 20],
+          axis: face ? face.normal : [0, 0, 1],
+          diameter: dia, pitch,
+          length: bridge.parseLenMm(document.getElementById('v-th-len').value) || 15,
+          internal: document.getElementById('v-th-int').checked,
+          modeled: document.getElementById('v-th-mod').checked,
+          designation: document.getElementById('v-th-spec').value,
+        },
+      });
+      if (res) bridge.showToast('Thread applied');
+    };
+  });
+}
+
+// ---- 19. MIRROR 3D ----
+function openMirror3DHud() {
+  bridge.setHint('Mirror 3D: Mirror part(s) across X, Y, or Z plane.');
+  showHud('Mirror 3D', `
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-m3-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Plane</label>
+      <select id="v-m3-ax" class="v-in"><option value="x">YZ Plane (Flip X)</option><option value="y">XZ Plane (Flip Y)</option><option value="z">XY Plane (Flip Z)</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Offset</label><input id="v-m3-off" class="v-in" value="0mm"/></div>
+    <label class="check-label"><input id="v-m3-keep" type="checkbox" checked/> Keep Original</label>
+    <button id="v-m3-go" class="tb-btn primary full-btn">Mirror Part</button>
+  `, () => {
+    document.getElementById('v-m3-go').onclick = async () => {
+      const pid = document.getElementById('v-m3-part').value;
+      const ax = document.getElementById('v-m3-ax').value;
+      const off = bridge.parseLenMm(document.getElementById('v-m3-off').value) || 0;
+      const origin = ax === 'x' ? [off, 0, 0] : ax === 'y' ? [0, off, 0] : [0, 0, off];
+      const normal = ax === 'x' ? [1, 0, 0] : ax === 'y' ? [0, 1, 0] : [0, 0, 1];
+      const res = await bridge.apiCall('/api/parts/mirror', {
+        method: 'POST',
+        body: { part_ids: [pid], plane_origin: origin, plane_normal: normal, keep_original: document.getElementById('v-m3-keep').checked },
+      });
+      if (res) bridge.showToast('Mirrored part in 3D');
+    };
+  });
+}
+
+// ---- 20. PATTERN 3D ----
+function openPattern3DHud() {
+  bridge.setHint('Pattern 3D: Linear, Circular, or Path array (Tip: also type 3x or /3 after Move+Copy!).');
+  showHud('Pattern 3D', `
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-p3-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Mode</label>
+      <select id="v-p3-mode" class="v-in"><option value="linear">Linear Grid</option><option value="circular">Circular Polar</option><option value="path">Along Active Sketch Path</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Count X / N</label><input id="v-p3-cx" type="number" class="v-in" value="3" min="1" max="20"/></div>
+    <div class="hud-row"><label class="hud-label">Space X</label><input id="v-p3-sx" class="v-in" value="120mm"/></div>
+    <div class="hud-row"><label class="hud-label">Count Y</label><input id="v-p3-cy" type="number" class="v-in" value="1" min="1" max="20"/></div>
+    <div class="hud-row"><label class="hud-label">Space Y</label><input id="v-p3-sy" class="v-in" value="80mm"/></div>
+    <div class="hud-row"><label class="hud-label">Total Angle</label><input id="v-p3-ang" type="number" class="v-in" value="360"/></div>
+    <button id="v-p3-go" class="tb-btn primary full-btn">Create 3D Pattern</button>
+  `, () => {
+    document.getElementById('v-p3-go').onclick = async () => {
+      const mode = document.getElementById('v-p3-mode').value;
+      let pathPts = [];
+      if (mode === 'path') {
+        const sk = getLatestSketch();
+        if (sk) pathPts = bridge.sampleSketchOutlineUV(sk).map(([u, v]) => [u, v, sk.planeOrigin?.[2] || 0]);
+      }
+      const res = await bridge.apiCall('/api/parts/pattern', {
+        method: 'POST',
+        body: {
+          part_id: document.getElementById('v-p3-part').value,
+          mode,
+          count_x: parseInt(document.getElementById('v-p3-cx').value, 10) || 3,
+          spacing_x: bridge.parseLenMm(document.getElementById('v-p3-sx').value) || 120,
+          count_y: parseInt(document.getElementById('v-p3-cy').value, 10) || 1,
+          spacing_y: bridge.parseLenMm(document.getElementById('v-p3-sy').value) || 80,
+          count_z: 1, spacing_z: 0,
+          axis_origin: [0, 0, 0], axis_dir: [0, 0, 1],
+          total_angle_deg: parseFloat(document.getElementById('v-p3-ang').value) || 360,
+          path_points: pathPts,
+        },
+      });
+      if (res) bridge.showToast('3D Pattern created');
+    };
+  });
+}
+
+// ---- 21. DIRECT FACE EDIT ----
+function openDirectFaceHud() {
+  bridge.setHint('Direct Face Edit: Click any planar face, then Offset, Move, Replace, or Delete it.');
+  showHud('Direct Face Edit', `
+    <div class="hud-row"><label class="hud-label">Action</label>
+      <select id="v-df-mode" class="v-in">
+        <option value="offset">Offset Face</option>
+        <option value="move">Move Face (dX, dY, dZ)</option>
+        <option value="replace">Replace / Push to Dist</option>
+        <option value="delete">Delete Face</option>
+      </select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Distance</label><input id="v-df-dist" class="v-in" value="5mm"/></div>
+    <div class="hud-row"><label class="hud-label">Move X,Y,Z</label><input id="v-df-xyz" class="v-in" value="0, 0, 10"/></div>
+    <button id="v-df-go" class="tb-btn primary full-btn">Apply to Last Clicked Face</button>
+  `, () => {
+    document.getElementById('v-df-go').onclick = async () => {
+      const face = getActiveFaceOrTop(getActivePartId());
+      if (!face) { bridge.showToast('Click a face first', true); return; }
+      const xyz = document.getElementById('v-df-xyz').value.split(',').map(v => bridge.parseLenMm(v) || 0);
+      const res = await bridge.apiCall(`/api/parts/${face.partId}/face-edit`, {
+        method: 'POST',
+        body: {
+          mode: document.getElementById('v-df-mode').value,
+          face_point: face.point, face_index: face.faceIndex || 0, normal: face.normal,
+          distance: bridge.parseLenMm(document.getElementById('v-df-dist').value) || 0,
+          translate: [xyz[0] || 0, xyz[1] || 0, xyz[2] || 0],
+        },
+      });
+      if (res) bridge.showToast('Direct Face Edit applied');
+    };
+  });
+}
+
+// ---- 22. ALIGN ----
+function openAlignHud() {
+  alignState = { step: 1, srcPartId: null, srcPt: null, srcN: null };
+  bridge.setHint('Align: Click SOURCE face on Part A, then click TARGET face on Part B.');
+  showHud('Align Parts', `
+    <div id="v-al-status" class="v-muted">Step 1: Click Source face on Part A in the 3D viewport.</div>
+    <label class="check-label"><input id="v-al-flip" type="checkbox"/> Flip Orientation (Same Normal)</label>
+  `);
+}
+
+// ---- 23. ASSEMBLIES & MATES ----
+function openAssembliesHud() {
+  bridge.setHint('Assemblies & Mates: Group parts and test Rigid, Revolute (hinge), or Slider mates.');
+  showHud('Assemblies & Mates', `
+    <div class="hud-row"><label class="hud-label">Mate Type</label>
+      <select id="v-asm-type" class="v-in"><option value="rigid">Rigid Group</option><option value="revolute">Revolute (Hinge)</option><option value="slider">Slider (Drawer)</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Part</label><select id="v-asm-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
+    <div class="hud-row"><label class="hud-label">Axis</label>
+      <select id="v-asm-ax" class="v-in"><option value="z">Z Axis</option><option value="x">X Axis</option><option value="y">Y Axis</option></select>
+    </div>
+    <button id="v-asm-add" class="tb-btn primary full-btn">+ Add Mate / Group</button>
+    <div id="v-asm-list" class="v-list"></div>
+  `, () => {
+    const renderMates = () => {
+      const el = document.getElementById('v-asm-list');
+      if (!el) return;
+      el.innerHTML = (v014Meta.mates || []).map((m, idx) => `
+        <div class="v-mate-card">
+          <div class="v-list-row">
+            <strong>${escapeHtml(m.partName)} (${m.type})</strong>
+            <button class="mini-x" data-idx="${idx}">×</button>
+          </div>
+          ${m.type !== 'rigid' ? `
+            <div class="hud-row">
+              <span class="hud-label">${m.type === 'revolute' ? 'Angle' : 'Slide'}</span>
+              <input type="range" class="v-mate-slider" data-idx="${idx}" min="${m.type === 'revolute' ? -180 : -150}" max="${m.type === 'revolute' ? 180 : 150}" value="${m.val || 0}" style="flex:1"/>
+              <span class="v-mate-val" style="min-width:40px;text-align:right;font-size:11px">${m.val || 0}${m.type === 'revolute' ? '°' : 'mm'}</span>
+            </div>` : ''}
+        </div>
+      `).join('') || '<div class="v-muted">No mates yet.</div>';
+      el.querySelectorAll('.mini-x').forEach(b => {
+        b.onclick = () => { v014Meta.mates.splice(Number(b.dataset.idx), 1); saveV014Meta(); renderMates(); };
+      });
+      el.querySelectorAll('.v-mate-slider').forEach(sl => {
+        sl.oninput = () => {
+          const m = v014Meta.mates[Number(sl.dataset.idx)];
+          m.val = Number(sl.value);
+          sl.nextElementSibling.textContent = m.val + (m.type === 'revolute' ? '°' : 'mm');
+          bridge.previewPartMate(m.partId, m.type, m.axis, m.val);
+        };
+      });
+    };
+    renderMates();
+    document.getElementById('v-asm-add').onclick = () => {
+      const pid = document.getElementById('v-asm-part').value;
+      const part = bridge.getState()?.parts?.find(p => p.id === pid);
+      if (!part) return;
+      v014Meta.mates.push({
+        partId: pid, partName: part.name,
+        type: document.getElementById('v-asm-type').value,
+        axis: document.getElementById('v-asm-ax').value, val: 0,
+      });
+      saveV014Meta();
+      renderMates();
+      bridge.showToast('Added assembly mate — drag slider to test motion');
+    };
+  });
+}
+
+// ---- 24. PROTRACTOR ----
+function openProtractorHud() {
+  protractorPts = [];
+  bridge.setHint('Protractor: Click pivot & reference point (or enter angle below) to place an angled construction guide.');
+  showHud('Protractor Guide', `
+    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-pr-ang" type="number" class="v-in" value="45" step="0.5"/></div>
+    <div class="hud-row"><label class="hud-label">Origin X,Y,Z</label><input id="v-pr-orig" class="v-in" value="0, 0, 0"/></div>
+    <button id="v-pr-go" class="tb-btn primary full-btn">Place Angled Guide</button>
+  `, () => {
+    document.getElementById('v-pr-go').onclick = () => {
+      const ang = (parseFloat(document.getElementById('v-pr-ang').value) || 45) * Math.PI / 180;
+      const o = document.getElementById('v-pr-orig').value.split(',').map(v => bridge.parseLenMm(v) || 0);
+      bridge.addConstructionGuide([o[0] || 0, o[1] || 0, o[2] || 0], [Math.cos(ang), Math.sin(ang), 0], `${(ang * 180 / Math.PI).toFixed(1)}°`);
+      bridge.showToast('Placed angled protractor guide');
+    };
+  });
+}
+
+// ---- 25. TEXT / 2D LABEL / 3D TEXT ----
+function openTextHud() {
+  bridge.setHint('Text / 3D Text: Place a 2D viewport callout label or extrude real 3D B-Rep text.');
+  showHud('Text & 3D Text', `
+    <div class="hud-row"><label class="hud-label">Mode</label>
+      <select id="v-tx-mode" class="v-in"><option value="3d">3D Extruded Solid Text</option><option value="2d">2D Viewport Callout Label</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Text</label><input id="v-tx-str" class="v-in" value="CHIPCAD"/></div>
+    <div class="hud-row"><label class="hud-label">Height</label><input id="v-tx-h" class="v-in" value="18mm"/></div>
+    <div class="hud-row"><label class="hud-label">Depth</label><input id="v-tx-d" class="v-in" value="4mm"/></div>
+    <div class="hud-row"><label class="hud-label">Origin X,Y,Z</label><input id="v-tx-orig" class="v-in" value="10, 20, 20"/></div>
+    <button id="v-tx-go" class="tb-btn primary full-btn">Place Text</button>
+  `, () => {
+    document.getElementById('v-tx-go').onclick = async () => {
+      const mode = document.getElementById('v-tx-mode').value;
+      const text = document.getElementById('v-tx-str').value.trim();
+      if (!text) return;
+      const o = document.getElementById('v-tx-orig').value.split(',').map(v => bridge.parseLenMm(v) || 0);
+      const origin = [o[0] || 0, o[1] || 0, o[2] || 0];
+      if (mode === '2d') {
+        v014Meta.labels2d.push({ id: 'lbl_' + Date.now(), text, point: origin });
+        saveV014Meta();
+        sync2DLabels();
+        bridge.showToast('Added 2D viewport callout label');
+      } else {
+        const res = await bridge.apiCall('/api/parts/text3d', {
+          method: 'POST',
+          body: {
+            text,
+            height: bridge.parseLenMm(document.getElementById('v-tx-h').value) || 18,
+            depth: bridge.parseLenMm(document.getElementById('v-tx-d').value) || 4,
+            origin, u_axis: [1, 0, 0], v_axis: [0, 1, 0], normal: [0, 0, 1],
+          },
+        });
+        if (res) bridge.showToast('Created 3D extruded text solid');
+      }
+    };
+  });
+}
+
+// ---- 26. CONSTRUCTION GEOMETRY (Planes, Axes, Points) ----
+function openConstructionGeomHud() {
+  bridge.setHint('Construction Geometry: Create persistent Offset Planes, Midplanes, Axes, and Points.');
+  showHud('Construction Geometry', `
+    <div class="hud-row"><label class="hud-label">Kind</label>
+      <select id="v-cg-kind" class="v-in">
+        <option value="offset_plane">Offset Plane (Z / X / Y)</option>
+        <option value="midplane">Midplane (Part Center)</option>
+        <option value="angled_plane">Angled Plane (45°)</option>
+        <option value="axis">Reference Axis</option>
+        <option value="point">Reference Point</option>
+      </select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Axis</label>
+      <select id="v-cg-ax" class="v-in"><option value="z">Z</option><option value="x">X</option><option value="y">Y</option></select>
+    </div>
+    <div class="hud-row"><label class="hud-label">Offset</label><input id="v-cg-off" class="v-in" value="40mm"/></div>
+    <button id="v-cg-add" class="tb-btn primary full-btn">+ Add Construction Ref</button>
+    <div id="v-cg-list" class="v-list"></div>
+  `, () => {
+    const renderList = () => {
+      const el = document.getElementById('v-cg-list');
+      if (!el) return;
+      el.innerHTML = (v014Meta.constructionGeom || []).map((g, i) =>
+        `<div class="v-list-row"><span>${escapeHtml(g.label)}</span><button class="mini-x" data-i="${i}">×</button></div>`
+      ).join('') || '<div class="v-muted">No reference geometry yet.</div>';
+      el.querySelectorAll('.mini-x').forEach(b => {
+        b.onclick = () => { v014Meta.constructionGeom.splice(Number(b.dataset.i), 1); saveV014Meta(); renderConstructionGeom(); renderList(); };
+      });
+    };
+    renderList();
+    document.getElementById('v-cg-add').onclick = () => {
+      const kind = document.getElementById('v-cg-kind').value;
+      const ax = document.getElementById('v-cg-ax').value;
+      let off = bridge.parseLenMm(document.getElementById('v-cg-off').value) || 0;
+      if (kind === 'midplane') {
+        const p = bridge.getState()?.parts?.[0];
+        if (p) off = (p.bbox_min[ax === 'x' ? 0 : ax === 'y' ? 1 : 2] + p.bbox_max[ax === 'x' ? 0 : ax === 'y' ? 1 : 2]) * 0.5;
+      }
+      v014Meta.constructionGeom.push({
+        id: 'cg_' + Date.now(), kind, axis: ax, offset: off,
+        label: `${kind.replace('_', ' ')} (${ax.toUpperCase()}=${bridge.fmtLen(off)})`,
+      });
+      saveV014Meta();
+      renderConstructionGeom();
+      renderList();
+      bridge.showToast('Added construction geometry');
+    };
+  });
+}
+
+function renderConstructionGeom() {
+  if (!constructionGroup || !bridge) return;
+  const THREE = bridge.THREE;
+  while (constructionGroup.children.length) constructionGroup.remove(constructionGroup.children[0]);
+  for (const g of v014Meta.constructionGeom || []) {
+    if (g.kind.includes('plane')) {
+      const geom = new THREE.PlaneGeometry(160, 160);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false });
+      const m = new THREE.Mesh(geom, mat);
+      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geom), new THREE.LineBasicMaterial({ color: 0xd97706 }));
+      m.add(edge);
+      if (g.axis === 'x') { m.rotation.y = Math.PI / 2; m.position.x = g.offset; }
+      else if (g.axis === 'y') { m.rotation.x = Math.PI / 2; m.position.y = g.offset; }
+      else { m.position.z = g.offset; }
+      if (g.kind === 'angled_plane') m.rotation.x += Math.PI / 4;
+      constructionGroup.add(m);
+    } else if (g.kind === 'axis') {
+      const pts = g.axis === 'x' ? [new THREE.Vector3(-120, g.offset, 0), new THREE.Vector3(120, g.offset, 0)]
+        : g.axis === 'y' ? [new THREE.Vector3(g.offset, -120, 0), new THREE.Vector3(g.offset, 120, 0)]
+        : [new THREE.Vector3(g.offset, 0, -120), new THREE.Vector3(g.offset, 0, 120)];
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: 0xf59e0b, dashSize: 6, gapSize: 3 }));
+      line.computeLineDistances();
+      constructionGroup.add(line);
+    } else if (g.kind === 'point') {
+      const sp = new THREE.Mesh(new THREE.SphereGeometry(2.5, 12, 12), new THREE.MeshBasicMaterial({ color: 0xf59e0b }));
+      sp.position.set(g.axis === 'x' ? g.offset : 0, g.axis === 'y' ? g.offset : 0, g.axis === 'z' ? g.offset : 0);
+      constructionGroup.add(sp);
+    }
+  }
+}
+
+// ---- 27. MASS PROPERTIES & INTERFERENCE ----
+function openMassPropsHud() {
+  bridge.setHint('Mass Properties: Inspect volume, surface area, weight, Center of Mass, and part interferences.');
+  const matOpts = MATERIAL_DENSITIES.map(m => `<option value="${m.d}">${m.label}</option>`).join('');
+  showHud('Mass Properties & Clearance', `
+    <div class="hud-row"><label class="hud-label">Material</label><select id="v-mp-mat" class="v-in">${matOpts}</select></div>
+    <label class="check-label"><input id="v-mp-com" type="checkbox" checked/> Show Center of Mass 3D Marker</label>
+    <button id="v-mp-run" class="tb-btn primary full-btn">Calculate &amp; Check Interference</button>
+    <div id="v-mp-out" class="v-list" style="max-height:240px;overflow-y:auto"></div>
+  `, () => {
+    const run = async () => {
+      const d = parseFloat(document.getElementById('v-mp-mat').value) || 0.7;
+      const rep = await bridge.apiCall('/api/measure/mass', {
+        method: 'POST',
+        body: { part_ids: [], density_g_cm3: d, check_interference: true },
+        skipState: true,
+      });
+      if (!rep) return;
+      const out = document.getElementById('v-mp-out');
+      const cm3 = rep.total_volume_mm3 / 1000;
+      const in3 = rep.total_volume_mm3 / (25.4 ** 3);
+      const lb = rep.total_weight_g / 453.592;
+      let html = `
+        <div class="v-stat-grid">
+          <div><span>Volume</span><strong>${in3.toFixed(2)} in³ (${cm3.toFixed(1)} cm³)</strong></div>
+          <div><span>Surface Area</span><strong>${(rep.total_area_mm2 / 100).toFixed(1)} cm²</strong></div>
+          <div><span>Est. Weight</span><strong>${lb.toFixed(2)} lb (${rep.total_weight_g.toFixed(0)} g)</strong></div>
+          <div><span>Center of Mass</span><strong>${rep.combined_centroid.map(n => n.toFixed(1)).join(', ')} mm</strong></div>
+        </div>
+      `;
+      if (rep.interferences?.length) {
+        html += '<div class="hud-label" style="margin-top:6px">Interference / Clearance</div>';
+        for (const it of rep.interferences) {
+          const badge = it.intersects
+            ? `<span class="v-badge err">COLLISION (${(it.overlap_volume_mm3 / 1000).toFixed(2)} cm³)</span>`
+            : `<span class="v-badge ok">Clear: ${bridge.fmtLen(it.min_clearance_mm)}</span>`;
+          html += `<div class="v-list-row"><span>${escapeHtml(it.part_a_name)} ↔ ${escapeHtml(it.part_b_name)}</span>${badge}</div>`;
+        }
+      }
+      out.innerHTML = html;
+      renderComMarker(document.getElementById('v-mp-com').checked ? rep.combined_centroid : null);
+    };
+    document.getElementById('v-mp-run').onclick = run;
+    document.getElementById('v-mp-mat').onchange = run;
+    document.getElementById('v-mp-com').onchange = run;
+    run();
+  });
+}
+
+function renderComMarker(pt) {
+  if (!comMarkerGroup || !bridge) return;
+  const THREE = bridge.THREE;
+  while (comMarkerGroup.children.length) comMarkerGroup.remove(comMarkerGroup.children[0]);
+  if (!pt) return;
+  const sp = new THREE.Mesh(new THREE.SphereGeometry(4, 16, 16), new THREE.MeshBasicMaterial({ color: 0xec4899, depthTest: false }));
+  sp.position.set(pt[0], pt[1], pt[2]);
+  sp.renderOrder = 990;
+  comMarkerGroup.add(sp);
+}
+
+// ---- 28. DXF / SVG I/O ----
+function openDxfSvgHud() {
+  bridge.setHint('DXF / SVG I/O: Import 2D DXF or SVG outlines as sketches, or export top/front/right projections.');
+  showHud('DXF / SVG Import & Export', `
+    <div class="hud-label">Import 2D Outline to Sketch</div>
+    <input id="v-dxf-file" type="file" accept=".dxf,.svg" class="v-in"/>
+    <div class="sp-sep"></div>
+    <div class="hud-label">Export 2D Projection for CNC / Laser</div>
+    <div class="hud-row"><label class="hud-label">View</label>
+      <select id="v-dxf-view" class="v-in"><option value="top">Top (XY)</option><option value="front">Front (XZ)</option><option value="right">Right (YZ)</option></select>
+    </div>
+    <div class="hud-row">
+      <button id="v-exp-dxf" class="tb-btn primary" style="flex:1">Export DXF</button>
+      <button id="v-exp-svg" class="tb-btn primary" style="flex:1">Export SVG</button>
+    </div>
+  `, () => {
+    document.getElementById('v-dxf-file').onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const text = await f.text();
+      const endpoint = f.name.toLowerCase().endsWith('.svg') ? '/api/import/svg' : '/api/import/dxf';
+      const res = await bridge.apiCall(endpoint, { method: 'POST', body: { data: text }, skipState: true });
+      if (res?.sketches?.length) {
+        for (const sk of res.sketches) {
+          if (sk.kind === 'circle' && sk.center && sk.radius) {
+            const pts = [];
+            for (let i = 0; i < 36; i++) {
+              const a = (i / 36) * Math.PI * 2;
+              pts.push([sk.center[0] + sk.radius * Math.cos(a), sk.center[1] + sk.radius * Math.sin(a)]);
+            }
+            bridge.addPolygonSketch(pts, null);
+          } else if (sk.points?.length >= 3) {
+            bridge.addPolygonSketch(sk.points, null);
+          }
+        }
+        bridge.showToast(`Imported ${res.sketches.length} 2D sketch shape(s) from ${f.name}`);
+      }
+    };
+    document.getElementById('v-exp-dxf').onclick = () => {
+      const v = document.getElementById('v-dxf-view').value;
+      window.location.href = `/api/export/dxf?view=${v}`;
+    };
+    document.getElementById('v-exp-svg').onclick = () => {
+      const v = document.getElementById('v-dxf-view').value;
+      window.location.href = `/api/export/svg?view=${v}`;
+    };
+  });
+}
+
+// ---- 29. MESH IMPORT (STL / OBJ) & SEND TO SLICER ----
+function openMeshSlicerHud() {
+  bridge.setHint('Mesh Import & Slicer: Import STL/OBJ meshes or send 3MF/STL directly to your 3D print slicer.');
+  showHud('Mesh Import & Slicer', `
+    <div class="hud-label">Import STL (Binary/ASCII) or OBJ</div>
+    <input id="v-mesh-file" type="file" accept=".stl,.obj" class="v-in"/>
+    <div class="sp-sep"></div>
+    <div class="hud-label">Send to 3D Print Slicer</div>
+    <div class="hud-row">
+      <button id="v-sl-3mf" class="tb-btn primary" style="flex:1">Send .3MF</button>
+      <button id="v-sl-stl" class="tb-btn chip-btn" style="flex:1">Send .STL</button>
+    </div>
+    <div class="v-muted">Downloads slicer-ready file for Bambu Studio, OrcaSlicer, or PrusaSlicer.</div>
+  `, () => {
+    document.getElementById('v-mesh-file').onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const buf = await f.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const res = await bridge.apiCall('/api/import/mesh', {
+        method: 'POST',
+        body: { name: f.name, data_base64: btoa(bin) },
+      });
+      if (res) bridge.showToast(`Imported mesh "${f.name}"`);
+    };
+    document.getElementById('v-sl-3mf').onclick = () => { window.location.href = '/api/export/3mf'; bridge.showToast('Exported 3MF for Slicer'); };
+    document.getElementById('v-sl-stl').onclick = () => { window.location.href = '/api/export/stl'; bridge.showToast('Exported STL for Slicer'); };
+  });
+}
+
+// ---- 30. PARAMETERS & CONFIGURATIONS ----
+function openParametersHud() {
+  bridge.setHint('Parameters & Configs: Define named variables usable in any dimension or VCB input (e.g. width / 2 - thickness).');
+  showHud('Parameters & Configurations', `
+    <div class="hud-row"><label class="hud-label">Config</label>
+      <select id="v-cfg-sel" class="v-in"></select>
+    </div>
+    <div id="v-par-list" class="v-list" style="max-height:180px;overflow-y:auto"></div>
+    <div class="hud-row">
+      <input id="v-par-name" class="v-in" placeholder="name" style="width:80px"/>
+      <input id="v-par-expr" class="v-in" placeholder="e.g. width/2" style="flex:1"/>
+      <button id="v-par-add" class="tb-btn primary">+</button>
+    </div>
+  `, () => {
+    const cfgSel = document.getElementById('v-cfg-sel');
+    const renderAll = () => {
+      recomputeParams();
+      cfgSel.innerHTML = (v014Meta.configurations || []).map(c =>
+        `<option value="${escapeHtml(c.name)}"${c.name === v014Meta.activeConfig ? ' selected' : ''}>${escapeHtml(c.name)}</option>`
+      ).join('');
+      const el = document.getElementById('v-par-list');
+      el.innerHTML = (v014Meta.parameters || []).map((p, idx) => `
+        <div class="v-list-row">
+          <strong style="min-width:66px">${escapeHtml(p.name)}</strong>
+          <input class="v-in v-par-edit" data-idx="${idx}" value="${escapeHtml(p.expr)}" style="flex:1;padding:2px 5px"/>
+          <span style="font-size:11px;color:#64748b;min-width:52px;text-align:right">${bridge.fmtLen(p.value || 0)}</span>
+          <button class="mini-x" data-idx="${idx}">×</button>
+        </div>
+      `).join('');
+      el.querySelectorAll('.v-par-edit').forEach(inp => {
+        inp.onchange = () => {
+          v014Meta.parameters[Number(inp.dataset.idx)].expr = inp.value;
+          saveV014Meta();
+          renderAll();
+        };
+      });
+      el.querySelectorAll('.mini-x').forEach(b => {
+        b.onclick = () => { v014Meta.parameters.splice(Number(b.dataset.idx), 1); saveV014Meta(); renderAll(); };
+      });
+    };
+    cfgSel.onchange = () => {
+      v014Meta.activeConfig = cfgSel.value;
+      const cfg = v014Meta.configurations.find(c => c.name === cfgSel.value);
+      if (cfg?.overrides) {
+        for (const [k, v] of Object.entries(cfg.overrides)) {
+          const p = v014Meta.parameters.find(x => x.name === k);
+          if (p) p.expr = v;
+        }
+      }
+      saveV014Meta();
+      renderAll();
+      bridge.showToast(`Switched configuration to ${cfgSel.value}`);
+    };
+    document.getElementById('v-par-add').onclick = () => {
+      const name = document.getElementById('v-par-name').value.trim().replace(/[^a-zA-Z0-9_]/g, '');
+      const expr = document.getElementById('v-par-expr').value.trim();
+      if (!name || !expr) return;
+      const val = evalParamExpressionSync(expr);
+      if (!Number.isFinite(val)) { bridge.showToast('Invalid parameter expression', true); return; }
+      v014Meta.parameters.push({ name, expr, value: val });
+      document.getElementById('v-par-name').value = '';
+      document.getElementById('v-par-expr').value = '';
+      saveV014Meta();
+      renderAll();
+    };
+    renderAll();
+  });
+}
+
+// ---- 31. 2D SHOP DRAWINGS (Orthographic Views + Title Block + Cut List/BOM + Print/SVG) ----
+async function openDrawingsModal() {
+  const data = await bridge.apiCall('/api/drawing/views', { method: 'GET', skipState: true });
+  if (!data) return;
+  const today = new Date().toLocaleDateString();
+  const buildSheetSvg = (title, author, scale) => {
+    const W = 1100, H = 760;
+    const boxes = [
+      { x: 40, y: 40, w: 480, h: 310, view: data.views[0] },   // Top
+      { x: 560, y: 40, w: 500, h: 310, view: data.views[3] },  // Iso
+      { x: 40, y: 380, w: 480, h: 250, view: data.views[1] },  // Front
+      { x: 560, y: 380, w: 500, h: 250, view: data.views[2] }, // Right
+    ];
+    let svg = `<svg id="shop-sheet-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" style="background:#fff;border:1px solid #cbd5e1;border-radius:6px">`;
+    svg += `<rect x="14" y="14" width="${W - 28}" height="${H - 28}" fill="none" stroke="#0f172a" stroke-width="2"/>`;
+    for (const b of boxes) {
+      svg += `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>`;
+      svg += `<text x="${b.x + 10}" y="${b.y + 20}" font-family="sans-serif" font-size="12" font-weight="700" fill="#334155">${escapeHtml(b.view.name)}</text>`;
+      const pad = 34;
+      const sc = Math.min((b.w - pad * 2) / b.view.width, (b.h - pad * 2) / b.view.height);
+      const ox = b.x + (b.w - b.view.width * sc) * 0.5;
+      const oy = b.y + (b.h - b.view.height * sc) * 0.5 + 8;
+      svg += '<g stroke="#0f172a" stroke-width="1.15" stroke-linecap="round">';
+      for (const l of b.view.lines) {
+        const x1 = ox + (l[0] - b.view.min_x) * sc;
+        const y1 = oy + (b.view.height - (l[1] - b.view.min_y)) * sc;
+        const x2 = ox + (l[2] - b.view.min_x) * sc;
+        const y2 = oy + (b.view.height - (l[3] - b.view.min_y)) * sc;
+        svg += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/>`;
+      }
+      svg += '</g>';
+      // Overall dimension annotation
+      svg += `<text x="${b.x + b.w - 10}" y="${b.y + b.h - 10}" text-anchor="end" font-family="monospace" font-size="11" fill="#2563eb">${bridge.fmtLen(b.view.width)} × ${bridge.fmtLen(b.view.height)}</text>`;
+    }
+    // Title block
+    svg += `<rect x="40" y="650" width="1020" height="86" fill="#f1f5f9" stroke="#0f172a" stroke-width="1.4"/>`;
+    svg += `<text x="58" y="684" font-family="sans-serif" font-size="20" font-weight="700" fill="#0f172a">${escapeHtml(title)}</text>`;
+    svg += `<text x="58" y="714" font-family="sans-serif" font-size="12" fill="#475569">ChipCAD v0.1.4 Shop Drawing · Author: ${escapeHtml(author)} · Date: ${today} · Scale: ${escapeHtml(scale)} · Units: ${bridge.getUnits()}</text>`;
+    svg += '</svg>';
+    return svg;
+  };
+
+  const bomRows = (data.bom || []).map(r => `
+    <tr>
+      <td>${escapeHtml(r.part_name)}</td>
+      <td>${r.qty}</td>
+      <td>${bridge.fmtLen(r.width_mm)} × ${bridge.fmtLen(r.depth_mm)} × ${bridge.fmtLen(r.height_mm)}</td>
+      <td>${escapeHtml(r.material)}</td>
+    </tr>
+  `).join('');
+
+  drawingModal.innerHTML = `
+    <div class="v014-modal-card">
+      <div class="v014-modal-head">
+        <strong>2D Shop Drawing Sheet &amp; Cut List</strong>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="dr-title" class="v-in" value="${escapeHtml(data.project_name || 'ChipCAD Project')}" style="width:180px"/>
+          <input id="dr-author" class="v-in" value="Chip Brown" style="width:120px"/>
+          <input id="dr-scale" class="v-in" value="Auto Fit" style="width:80px"/>
+          <button id="dr-export-svg" class="tb-btn primary">Export SVG</button>
+          <button id="dr-print" class="tb-btn chip-btn">Print / PDF</button>
+          <button id="dr-close" class="hud-close">×</button>
+        </div>
+      </div>
+      <div id="dr-svg-wrap" style="padding:12px"></div>
+      <div style="padding:0 12px 14px">
+        <div class="hud-label" style="margin-bottom:6px">Cut List / Bill of Materials (BOM)</div>
+        <table class="v-bom-table">
+          <thead><tr><th>Part</th><th>Qty</th><th>Dimensions (W × D × H)</th><th>Material</th></tr></thead>
+          <tbody>${bomRows || '<tr><td colspan="4">No visible parts</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  drawingModal.classList.remove('hidden');
+
+  const refreshSvg = () => {
+    document.getElementById('dr-svg-wrap').innerHTML = buildSheetSvg(
+      document.getElementById('dr-title').value,
+      document.getElementById('dr-author').value,
+      document.getElementById('dr-scale').value
+    );
+  };
+  refreshSvg();
+  document.getElementById('dr-title').oninput = refreshSvg;
+  document.getElementById('dr-author').oninput = refreshSvg;
+  document.getElementById('dr-scale').oninput = refreshSvg;
+  document.getElementById('dr-close').onclick = () => { drawingModal.classList.add('hidden'); bridge.setTool('select'); };
+  document.getElementById('dr-print').onclick = () => window.print();
+  document.getElementById('dr-export-svg').onclick = () => {
+    const svg = document.getElementById('dr-svg-wrap').innerHTML;
+    const blob = new Blob([svg], { type: 'image/svg+xml' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (document.getElementById('dr-title').value || 'shop-drawing') + '.svg';
+    a.click();
+  };
+}
+
+// ============================================================================
+// VIEWPORT CLICK & VCB HANDLERS FOR v0.1.4 TOOLS
+// ============================================================================
+async function handleViewportClick(tool, facePick, worldPt) {
+  if (tool === 'hole_wizard' && facePick) {
+    await placeHoleAt(facePick);
+    return true;
+  }
+  if (tool === 'align' && facePick) {
+    if (alignState.step === 1) {
+      alignState = { step: 2, srcPartId: facePick.partId, srcPt: facePick.point, srcN: facePick.normal };
+      const el = document.getElementById('v-al-status');
+      if (el) el.textContent = 'Step 2: Now click TARGET face on Part B.';
+      bridge.showToast('Source face picked — now click Target face on Part B');
+      return true;
+    } else if (alignState.step === 2) {
+      const flip = !!document.getElementById('v-al-flip')?.checked;
+      const res = await bridge.apiCall('/api/parts/align', {
+        method: 'POST',
+        body: {
+          source_id: alignState.srcPartId,
+          source_point: alignState.srcPt,
+          source_normal: alignState.srcN,
+          target_point: facePick.point,
+          target_normal: facePick.normal,
+          flip,
+        },
+      });
+      alignState = { step: 1, srcPartId: null, srcPt: null, srcN: null };
+      const el = document.getElementById('v-al-status');
+      if (el) el.textContent = 'Aligned! Click a new Source face to align another part.';
+      if (res) bridge.showToast('Parts aligned flush');
+      return true;
+    }
+  }
+  if (tool === 'protractor' && worldPt) {
+    protractorPts.push(worldPt);
+    if (protractorPts.length === 1) {
+      bridge.showToast('Protractor pivot set — click reference direction');
+    } else if (protractorPts.length === 2) {
+      const [p0, p1] = protractorPts;
+      const ang = (parseFloat(document.getElementById('v-pr-ang')?.value) || 45) * Math.PI / 180;
+      const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
+      const baseAng = Math.atan2(dy, dx);
+      const a = baseAng + ang;
+      bridge.addConstructionGuide(p0, [Math.cos(a), Math.sin(a), 0], `${(ang * 180 / Math.PI).toFixed(1)}°`);
+      protractorPts = [];
+      bridge.showToast('Placed angled construction guide');
+    }
+    return true;
+  }
+  return false;
+}
+
+// SketchUp-style 3x / *3 / /3 array typing right after Move+Copy or Rotate+Copy!
+async function handleVcb(raw) {
+  const m = raw.trim().match(/^(\*|x|X|\/)?\s*(\d+)\s*(x|X)?$/);
+  if (!m) return false;
+  const isDiv = m[1] === '/';
+  const isMul = m[1] === '*' || m[1] === 'x' || m[1] === 'X' || m[3] === 'x' || m[3] === 'X';
+  if (!isDiv && !isMul) return false;
+  const n = parseInt(m[2], 10);
+  if (!Number.isFinite(n) || n < 2 || n > 32) return false;
+
+  if (lastMoveCopyInfo) {
+    const { partId, dx, dy, dz } = lastMoveCopyInfo;
+    const sx = isDiv ? dx / n : dx;
+    const sy = isDiv ? dy / n : dy;
+    const sz = isDiv ? dz / n : dz;
+    // Create remaining copies via pattern_3d path
+    const pts = [[0, 0, 0]];
+    for (let i = 1; i < n; i++) {
+      const step = isDiv ? i : i + 1;
+      pts.push([sx * step, sy * step, sz * step]);
+    }
+    const res = await bridge.apiCall('/api/parts/pattern', {
+      method: 'POST',
+      body: { part_id: partId, mode: 'path', path_points: pts },
+    });
+    if (res) bridge.showToast(`Created ${isDiv ? '/' + n : n + 'x'} linear array`);
+    lastMoveCopyInfo = null;
+    return true;
+  }
+  if (lastRotCopyInfo) {
+    const { partId, pivot, axis, angleDeg } = lastRotCopyInfo;
+    const res = await bridge.apiCall('/api/parts/pattern', {
+      method: 'POST',
+      body: {
+        part_id: partId, mode: 'circular', count_x: n,
+        axis_origin: pivot, axis_dir: axis,
+        total_angle_deg: isDiv ? angleDeg : angleDeg * (n - 1),
+      },
+    });
+    if (res) bridge.showToast(`Created ${isDiv ? '/' + n : n + 'x'} radial array`);
+    lastRotCopyInfo = null;
+    return true;
+  }
+  return false;
+}
+
+function handleStateApplied() {
+  renderConstructionGeom();
+  sync2DLabels();
+}
+
+function sync2DLabels() {
+  if (!labelGroup || !bridge) return;
+  const labels = v014Meta.labels2d || [];
+  if (!labels.length) {
+    if (labelGroup.childElementCount) labelGroup.innerHTML = '';
+    return;
+  }
+  labelGroup.innerHTML = '';
+  for (const l of labels) {
+    const screen = bridge.projectToScreen(l.point);
+    if (!screen) continue;
+    const el = document.createElement('div');
+    el.className = 'v014-callout';
+    el.style.left = screen.x + 'px';
+    el.style.top = screen.y + 'px';
+    el.textContent = l.text;
+    labelGroup.appendChild(el);
+  }
+}

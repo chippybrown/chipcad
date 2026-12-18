@@ -1,4 +1,8 @@
 import * as THREE from '/vendor/three.module.min.js';
+import { initToolbar, syncActiveToolInToolbar } from '/toolbar.js';
+import { initV014, evalParamExpressionSync } from '/v014.js';
+let v014Ctrl = null;
+let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
 
 const MM_PER_IN = 25.4;
@@ -121,6 +125,12 @@ function parseLenMm(str) {
     const num = parseFloat(s.replace(/mm$/i, '').trim());
     return Number.isFinite(num) ? num : NaN;
   }
+  if (/^[+-]?\d*\.?\d+$/.test(s)) {
+    const num = parseFloat(s);
+    return Number.isFinite(num) ? fromDisplay(num) : NaN;
+  }
+  const paramVal = evalParamExpressionSync(s);
+  if (Number.isFinite(paramVal)) return paramVal;
   const num = parseFloat(s);
   return Number.isFinite(num) ? fromDisplay(num) : NaN;
 }
@@ -2121,6 +2131,9 @@ async function commitMove(delta) {
     body: { dx: delta.x, dy: delta.y, dz: delta.z, copy: st.copy },
   });
   if (res) {
+    if (st.copy && v014Ctrl) {
+      v014Ctrl.recordMoveCopy({ partId: res.id || st.partId, dx: delta.x, dy: delta.y, dz: delta.z });
+    }
     showToast(`${st.copy ? 'Copied' : 'Moved'} ${fmtLenUnit(delta.length())}`);
   }
 }
@@ -4464,6 +4477,10 @@ function setTool(tool) {
   activeTool = tool;
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
   hideHuds();
+  syncActiveToolInToolbar(tool);
+  if (v014Ctrl && v014Ctrl.onSetTool(tool)) {
+    return;
+  }
   if (typeof onSetToolV013 === 'function' && onSetToolV013(tool)) {
     return;
   }
@@ -6668,5 +6685,134 @@ async function handleV013Vcb(raw) {
     }
   }
 
+  if (v014Ctrl && await v014Ctrl.onVcb(raw)) return true;
   return false;
 }
+
+// ============================================================================
+// ChipCAD v0.1.4 Bridge, Custom SVG Toolbar & 31 Advanced Tools Init
+// ============================================================================
+window.ChipCAD = {
+  THREE,
+  scene,
+  getState: () => appState,
+  getActiveTool: () => activeTool,
+  getSelectedPartId: () => selectedPartId,
+  getActiveSketch: () => activeSketch,
+  getLatestDrawnSketch: () => drawnSketches.length ? drawnSketches[drawnSketches.length - 1] : null,
+  getLastFacePick: () => lastFacePickV014,
+  getUnits: () => prefs.units,
+  setTool: (t) => setTool(t),
+  setHint: (msg) => { if (statusHintEl) statusHintEl.textContent = msg; },
+  showToast: (msg, err = false) => showToast(msg, err),
+  fmtLen: (mm) => fmtLenUnit(mm),
+  parseLenMm: (s) => parseLenMm(s),
+  sampleSketchOutlineUV: (sk) => sampleSketchOutlineUV(sk),
+  refreshSketches: () => { renderDrawnSketches(); if (activeSketch) renderSketchShape(activeSketch); },
+  projectToScreen: (pt) => projectToScreen(new THREE.Vector3(pt[0], pt[1], pt[2])),
+  addConstructionGuide: (origin, dir, label) => {
+    const o = new THREE.Vector3(...origin);
+    const d = new THREE.Vector3(...dir).normalize();
+    constructionGuides.push({
+      id: 'g_' + (nextLocalId++),
+      a: o.clone().addScaledVector(d, -1000),
+      b: o.clone().addScaledVector(d, 1000),
+      label: label || '',
+    });
+    renderGuides3D();
+    syncGuideLabels();
+  },
+  addPolygonSketch: (pts, faceCtx) => {
+    const planeOrigin = faceCtx?.point ? [...faceCtx.point] : [0, 0, 0];
+    const normal = faceCtx?.normal ? [...faceCtx.normal] : [0, 0, 1];
+    const basis = makePlaneBasis(normal);
+    const uAxis = faceCtx?.uAxis || [basis.u.x, basis.u.y, basis.u.z];
+    const vAxis = faceCtx?.vAxis || [basis.v.x, basis.v.y, basis.v.z];
+    const sk = {
+      id: 'sk_' + (nextLocalId++),
+      kind: 'polygon',
+      closed: true,
+      planeOrigin, uAxis, vAxis, normal,
+      targetPartId: faceCtx?.partId || null,
+      points: pts,
+    };
+    drawnSketches.push(sk);
+    renderDrawnSketches();
+    finalizeSketch(sk);
+    return sk;
+  },
+  previewPartMate: (partId, type, axis, val) => {
+    const entry = partMeshes.get(partId);
+    if (!entry) return;
+    entry.mesh.position.set(0, 0, 0);
+    entry.mesh.rotation.set(0, 0, 0);
+    if (type === 'slider') {
+      entry.mesh.position[axis] = val;
+    } else if (type === 'revolute') {
+      entry.mesh.rotation[axis] = (val * Math.PI) / 180;
+    }
+    if (entry.edges) {
+      entry.edges.position.copy(entry.mesh.position);
+      entry.edges.rotation.copy(entry.mesh.rotation);
+    }
+  },
+  saveV014Meta: (v014Meta) => {
+    const cur = (appState && appState.scene_meta) ? { ...appState.scene_meta } : {};
+    cur.v014 = v014Meta;
+    if (appState) appState.scene_meta = cur;
+    fetch('/api/scene/meta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cur),
+    }).catch(() => {});
+  },
+  apiCall: async (url, opts = {}) => {
+    if (opts.skipState) {
+      try {
+        const res = await fetch(url, {
+          method: opts.method || 'GET',
+          headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+          body: opts.body ? JSON.stringify(opts.body) : undefined,
+        });
+        const data = await res.json();
+        if (!res.ok) { showToast(data.error || 'Request failed', true); return null; }
+        return data;
+      } catch (err) {
+        showToast(String(err), true);
+        return null;
+      }
+    }
+    return await apiCall(url, opts);
+  },
+};
+
+// Capture face picks & dispatch v0.1.4 viewport clicks (Align, Hole Wizard, Protractor)
+renderer.domElement.addEventListener('pointerup', async (e) => {
+  if (e.button !== 0) return;
+  const hit = pickFaceAt ? pickFaceAt(e) : null;
+  if (hit && hit.partId && hit.face) {
+    lastFacePickV014 = {
+      partId: hit.partId,
+      faceIndex: hit.face.index,
+      point: hit.point ? [hit.point.x, hit.point.y, hit.point.z] : hit.face.centroid,
+      normal: hit.face.normal || [0, 0, 1],
+    };
+  }
+  if (v014Ctrl) {
+    const snap = findSnap(e);
+    const wpt = snap?.point ? [snap.point.x, snap.point.y, snap.point.z] : (lastFacePickV014?.point || null);
+    await v014Ctrl.onViewportClick(activeTool, lastFacePickV014, wpt);
+  }
+});
+
+// Initialize v0.1.4 toolbar and controllers
+v014Ctrl = initV014(window.ChipCAD);
+initToolbar();
+syncActiveToolInToolbar(activeTool);
+
+// Restore v0.14 metadata once initial state loads
+setTimeout(() => {
+  if (appState?.scene_meta?.v014 && v014Ctrl) {
+    v014Ctrl.loadMeta(appState.scene_meta.v014);
+  }
+}, 400);

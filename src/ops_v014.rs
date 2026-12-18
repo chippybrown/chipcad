@@ -1,0 +1,1854 @@
+//! ChipCAD v0.1.4 B-Rep modeling, woodworking joinery, mass properties, mesh, and shop drawing ops.
+
+use serde::{Deserialize, Serialize};
+use solidcraft_kernel::api::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
+use solidcraft_kernel::measure::measure;
+use solidcraft_kernel::{
+    Body, BoolOp, boolean, box_solid, cylinder, delete_faces, draft, extrude, loft_regions,
+    offset_faces, revolve, shell, split_by_plane, transform_face, transform_matrix,
+};
+
+use crate::mesh_io::{self, finalize_mesh};
+use crate::model::{
+    AppState, EvaluatedPart, MeshDto, Part, PartBase, PartOp, SketchShape,
+    body_diag, build_sketch_body, build_sketch_plane_and_region, cross3, dot3, normalize3,
+    plane_from_point_normal, tessellate_body,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LoftSectionDto {
+    pub shape: SketchShape,
+    pub plane_origin: [f64; 3],
+    pub u_axis: [f64; 3],
+    pub v_axis: [f64; 3],
+    pub normal: [f64; 3],
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PartMassDto {
+    pub id: String,
+    pub name: String,
+    pub volume_mm3: f64,
+    pub area_mm2: f64,
+    pub bbox_min: [f64; 3],
+    pub bbox_max: [f64; 3],
+    pub centroid: [f64; 3],
+    pub weight_g: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct InterferenceDto {
+    pub part_a_id: String,
+    pub part_a_name: String,
+    pub part_b_id: String,
+    pub part_b_name: String,
+    pub intersects: bool,
+    pub overlap_volume_mm3: f64,
+    pub min_clearance_mm: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MassPropsReportDto {
+    pub density_g_cm3: f64,
+    pub total_volume_mm3: f64,
+    pub total_area_mm2: f64,
+    pub total_weight_g: f64,
+    pub combined_centroid: [f64; 3],
+    pub parts: Vec<PartMassDto>,
+    pub interferences: Vec<InterferenceDto>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DrawingViewDto {
+    pub name: String,
+    pub width: f64,
+    pub height: f64,
+    pub min_x: f64,
+    pub min_y: f64,
+    pub lines: Vec<[f64; 4]>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BomRowDto {
+    pub part_name: String,
+    pub qty: usize,
+    pub width_mm: f64,
+    pub depth_mm: f64,
+    pub height_mm: f64,
+    pub material: String,
+    pub volume_mm3: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ShopDrawingDto {
+    pub project_name: String,
+    pub views: Vec<DrawingViewDto>,
+    pub bom: Vec<BomRowDto>,
+}
+
+pub fn build_revolve_body(
+    shape: &SketchShape,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    axis_origin: [f64; 2],
+    axis_dir: [f64; 2],
+    angle_deg: f64,
+) -> Result<Body, String> {
+    if !angle_deg.is_finite() || angle_deg.abs() < 1e-3 || angle_deg.abs() > 360.0 + 1e-3 {
+        return Err("Revolve angle must be between 0 and 360 degrees".into());
+    }
+    let alen = (axis_dir[0] * axis_dir[0] + axis_dir[1] * axis_dir[1]).sqrt();
+    if alen < 1e-9 {
+        return Err("Revolve axis direction cannot be zero".into());
+    }
+    let (plane, region, _sign) =
+        build_sketch_plane_and_region(shape, plane_origin, u_axis, v_axis, normal)?;
+    let bodies = revolve(
+        &plane,
+        &[region],
+        Vec2::new(axis_origin[0], axis_origin[1]),
+        Vec2::new(axis_dir[0] / alen, axis_dir[1] / alen),
+        angle_deg.to_radians(),
+    )
+    .map_err(|e| format!("Revolve failed: {e:?}"))?;
+    bodies
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Revolve produced no solid body".into())
+}
+
+pub fn build_loft_body(sections: &[LoftSectionDto]) -> Result<Body, String> {
+    if sections.len() < 2 {
+        return Err("Loft requires at least 2 sketch profiles".into());
+    }
+    let mut built = Vec::with_capacity(sections.len());
+    for s in sections {
+        let (plane, region, _sign) = build_sketch_plane_and_region(
+            &s.shape,
+            s.plane_origin,
+            s.u_axis,
+            s.v_axis,
+            s.normal,
+        )?;
+        built.push((plane, region));
+    }
+    loft_regions(&built).map_err(|e| format!("Loft failed: {e:?}"))
+}
+
+pub fn apply_mirror_matrix(
+    body: &Body,
+    plane_origin: [f64; 3],
+    plane_normal: [f64; 3],
+) -> Result<Body, String> {
+    let n = normalize3(plane_normal)?;
+    let [nx, ny, nz] = n;
+    let d = dot3(plane_origin, n);
+    // Householder reflection: x' = x - 2 (n . (x - o)) n = (I - 2 n n^T) x + 2 d n
+    // Column-major 4x4 matrix
+    let m = [
+        [1.0 - 2.0 * nx * nx, -2.0 * nx * ny, -2.0 * nx * nz, 0.0],
+        [-2.0 * ny * nx, 1.0 - 2.0 * ny * ny, -2.0 * ny * nz, 0.0],
+        [-2.0 * nz * nx, -2.0 * nz * ny, 1.0 - 2.0 * nz * nz, 0.0],
+        [2.0 * d * nx, 2.0 * d * ny, 2.0 * d * nz, 1.0],
+    ];
+    transform_matrix(body, m).map_err(|e| format!("Mirror failed: {e:?}"))
+}
+
+pub fn apply_shell_op(
+    body: &Body,
+    open_face_points: &[[f64; 3]],
+    thickness: f64,
+) -> Result<Body, String> {
+    if !thickness.is_finite() || thickness.abs() < 1e-3 {
+        return Err("Shell thickness must be non-zero".into());
+    }
+    let open: Vec<Vec3> = open_face_points
+        .iter()
+        .map(|p| Vec3::new(p[0], p[1], p[2]))
+        .collect();
+    shell(body, &open, thickness)
+        .map_err(|e| format!("Shell failed (try smaller thickness or different open face): {e:?}"))
+}
+
+pub fn apply_draft_op(
+    body: &Body,
+    face_points: &[[f64; 3]],
+    neutral_origin: [f64; 3],
+    pull_dir: [f64; 3],
+    angle_deg: f64,
+) -> Result<Body, String> {
+    if !angle_deg.is_finite() || angle_deg.abs() < 1e-3 || angle_deg.abs() > 60.0 {
+        return Err("Draft angle must be between 0.01 and 60 degrees".into());
+    }
+    if face_points.is_empty() {
+        return Err("Select at least one side face to draft".into());
+    }
+    let pull = normalize3(pull_dir)?;
+    let neutral = plane_from_point_normal(neutral_origin, pull)?;
+    let pts: Vec<Vec3> = face_points
+        .iter()
+        .map(|p| Vec3::new(p[0], p[1], p[2]))
+        .collect();
+    draft(
+        body,
+        &pts,
+        &neutral,
+        Vec3::new(pull[0], pull[1], pull[2]),
+        angle_deg.to_radians(),
+    )
+    .map_err(|e| format!("Draft failed: {e:?}"))
+}
+
+pub fn apply_direct_face_edit(
+    body: &Body,
+    mode: &str,
+    face_point: [f64; 3],
+    face_index: usize,
+    _normal: [f64; 3],
+    distance: f64,
+    translate: [f64; 3],
+) -> Result<Body, String> {
+    let pt = Vec3::new(face_point[0], face_point[1], face_point[2]);
+    match mode {
+        "offset" | "replace" => {
+            if distance.abs() < 1e-6 {
+                return Ok(body.clone());
+            }
+            offset_faces(body, &[pt], distance)
+                .map_err(|e| format!("Face offset failed: {e:?}"))
+        }
+        "move" => {
+            let t = Vec3::new(translate[0], translate[1], translate[2]);
+            transform_face(body, pt, t, pt, Vec3::Z, 0.0)
+                .map_err(|e| format!("Move face failed: {e:?}"))
+        }
+        "delete" => delete_faces(body, &[face_index])
+            .map_err(|e| format!("Delete face failed (face may be required for closed solid): {e:?}")),
+        _ => Err(format!("Unknown face edit mode: {mode}")),
+    }
+}
+
+pub fn apply_hole_wizard_op(
+    body: &Body,
+    hole_type: &str,
+    face_point: [f64; 3],
+    normal: [f64; 3],
+    diameter: f64,
+    depth: f64,
+    through: bool,
+    cbore_dia: f64,
+    cbore_depth: f64,
+    csink_dia: f64,
+    csink_angle: f64,
+) -> Result<Body, String> {
+    if diameter <= 0.0 {
+        return Err("Hole diameter must be positive".into());
+    }
+    let cut_depth = if through {
+        body_diag(body) + 20.0
+    } else if depth > 0.0 {
+        depth
+    } else {
+        return Err("Hole depth must be positive".into());
+    };
+    let plane = plane_from_point_normal(face_point, normal)?;
+    let main_reg = Region2 {
+        outer: Loop2::circle(Vec2::new(0.0, 0.0), diameter * 0.5),
+        holes: vec![],
+    };
+    let main_tool = extrude(&plane, &[main_reg], -cut_depth, 1.0)
+        .map_err(|e| format!("Hole cylinder failed: {e:?}"))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Hole tool produced no body".to_string())?;
+
+    let mut cur = boolean(body, &main_tool, BoolOp::Cut)
+        .map_err(|e| format!("Hole cut failed: {e:?}"))?
+        .ok_or_else(|| "Hole cut removed entire body".to_string())?;
+
+    match hole_type {
+        "counterbore" => {
+            if cbore_dia > diameter && cbore_depth > 0.0 {
+                let cb_reg = Region2 {
+                    outer: Loop2::circle(Vec2::new(0.0, 0.0), cbore_dia * 0.5),
+                    holes: vec![],
+                };
+                if let Ok(mut cb_bodies) = extrude(&plane, &[cb_reg], -cbore_depth, 1.0) {
+                    if let Some(cb_tool) = cb_bodies.pop() {
+                        if let Ok(Some(res)) = boolean(&cur, &cb_tool, BoolOp::Cut) {
+                            cur = res;
+                        }
+                    }
+                }
+            }
+        }
+        "countersink" => {
+            if csink_dia > diameter {
+                let half_angle = (csink_angle.clamp(30.0, 150.0) * 0.5).to_radians();
+                let cs_depth = ((csink_dia - diameter) * 0.5) / half_angle.tan().max(0.1);
+                let n = normalize3(normal)?;
+                let top_origin = [
+                    face_point[0] + n[0] * 0.5,
+                    face_point[1] + n[1] * 0.5,
+                    face_point[2] + n[2] * 0.5,
+                ];
+                let bot_origin = [
+                    face_point[0] - n[0] * cs_depth,
+                    face_point[1] - n[1] * cs_depth,
+                    face_point[2] - n[2] * cs_depth,
+                ];
+                let top_plane = plane_from_point_normal(top_origin, n)?;
+                let bot_plane = plane_from_point_normal(bot_origin, n)?;
+                let top_r = csink_dia * 0.5 + 0.5 * half_angle.tan();
+                let bot_r = (diameter * 0.5).max(0.1);
+                let sections = vec![
+                    (
+                        bot_plane,
+                        Region2 {
+                            outer: Loop2::circle(Vec2::new(0.0, 0.0), bot_r),
+                            holes: vec![],
+                        },
+                    ),
+                    (
+                        top_plane,
+                        Region2 {
+                            outer: Loop2::circle(Vec2::new(0.0, 0.0), top_r),
+                            holes: vec![],
+                        },
+                    ),
+                ];
+                if let Ok(cone) = loft_regions(&sections) {
+                    if let Ok(Some(res)) = boolean(&cur, &cone, BoolOp::Cut) {
+                        cur = res;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    Ok(cur)
+}
+
+pub fn apply_rib_emboss_op(
+    body: &Body,
+    mode: &str,
+    shape: &SketchShape,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    depth: f64,
+) -> Result<Body, String> {
+    if depth.abs() < 1e-3 {
+        return Err("Rib/Emboss depth must be non-zero".into());
+    }
+    let (start, end, op) = match mode {
+        "deboss" | "engrave" => (-depth.abs(), 0.5, BoolOp::Cut),
+        _ => (-0.5, depth.abs(), BoolOp::Union),
+    };
+    let tool = build_sketch_body(shape, plane_origin, u_axis, v_axis, normal, start, end)?;
+    boolean(body, &tool, op)
+        .map_err(|e| format!("Rib/Emboss failed: {e:?}"))?
+        .ok_or_else(|| "Rib/Emboss produced no body".into())
+}
+
+pub fn apply_thread_op(
+    body: &Body,
+    face_point: [f64; 3],
+    axis: [f64; 3],
+    diameter: f64,
+    pitch: f64,
+    length: f64,
+    internal: bool,
+    modeled: bool,
+) -> Result<Body, String> {
+    if !modeled {
+        // Cosmetic thread leaves B-Rep intact (metadata stored in PartOp::Thread)
+        return Ok(body.clone());
+    }
+    if diameter <= 0.0 || pitch <= 0.1 || length <= 0.1 {
+        return Err("Thread diameter, pitch, and length must be positive".into());
+    }
+    let ax = normalize3(axis)?;
+    let n_rings = ((length / pitch).floor() as usize).clamp(2, 24);
+    let groove_depth = (pitch * 0.35).min(diameter * 0.12);
+    let mut cur = body.clone();
+    for i in 0..n_rings {
+        let z = (i as f64 + 0.5) * pitch;
+        let pt = [
+            face_point[0] - ax[0] * z,
+            face_point[1] - ax[1] * z,
+            face_point[2] - ax[2] * z,
+        ];
+        let plane = plane_from_point_normal(pt, ax)?;
+        let (outer_r, inner_r) = if internal {
+            (diameter * 0.5 + groove_depth, (diameter * 0.5 - 0.5).max(0.2))
+        } else {
+            (diameter * 0.5 + 0.5, (diameter * 0.5 - groove_depth).max(0.2))
+        };
+        let ring = Region2 {
+            outer: Loop2::circle(Vec2::new(0.0, 0.0), outer_r),
+            holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), inner_r)],
+        };
+        if let Ok(mut bodies) = extrude(&plane, &[ring], -pitch * 0.22, pitch * 0.22) {
+            if let Some(tool) = bodies.pop() {
+                if let Ok(Some(next)) = boolean(&cur, &tool, BoolOp::Cut) {
+                    cur = next;
+                }
+            }
+        }
+    }
+    Ok(cur)
+}
+
+/// Evaluate an imported STL/OBJ mesh part with Transform / Scale / Mirror ops applied directly.
+pub fn evaluate_mesh_part(
+    base_positions: &[f32],
+    base_normals: &[f32],
+    indices: &[u32],
+    steps: &[PartOp],
+) -> Result<EvaluatedPart, String> {
+    let mut pos = base_positions.to_vec();
+    let mut nrm = base_normals.to_vec();
+
+    for op in steps {
+        match op {
+            PartOp::Transform {
+                dx,
+                dy,
+                dz,
+                rotate_pivot,
+                rotate_axis,
+                rotate_angle_deg,
+                ..
+            } => {
+                let has_rot = rotate_angle_deg.abs() > 1e-6;
+                let piv = rotate_pivot.unwrap_or([0.0, 0.0, 0.0]);
+                let ax = rotate_axis
+                    .and_then(|a| normalize3(a).ok())
+                    .unwrap_or([0.0, 0.0, 1.0]);
+                let ang = rotate_angle_deg.to_radians();
+                let (s, c) = ang.sin_cos();
+                for chunk in pos.chunks_exact_mut(3) {
+                    let mut p = [chunk[0] as f64, chunk[1] as f64, chunk[2] as f64];
+                    if has_rot {
+                        p = rotate_pt_around(p, piv, ax, s, c);
+                    }
+                    chunk[0] = (p[0] + dx) as f32;
+                    chunk[1] = (p[1] + dy) as f32;
+                    chunk[2] = (p[2] + dz) as f32;
+                }
+                if has_rot {
+                    for chunk in nrm.chunks_exact_mut(3) {
+                        let v = [chunk[0] as f64, chunk[1] as f64, chunk[2] as f64];
+                        let r = rotate_pt_around(v, [0.0, 0.0, 0.0], ax, s, c);
+                        chunk[0] = r[0] as f32;
+                        chunk[1] = r[1] as f32;
+                        chunk[2] = r[2] as f32;
+                    }
+                }
+            }
+            PartOp::Scale { origin, factors, .. } => {
+                for chunk in pos.chunks_exact_mut(3) {
+                    for k in 0..3 {
+                        chunk[k] = (origin[k] + (chunk[k] as f64 - origin[k]) * factors[k]) as f32;
+                    }
+                }
+            }
+            PartOp::Mirror { plane_origin, plane_normal, .. } => {
+                if let Ok(n) = normalize3(*plane_normal) {
+                    for chunk in pos.chunks_exact_mut(3) {
+                        let p = [chunk[0] as f64, chunk[1] as f64, chunk[2] as f64];
+                        let d = (p[0] - plane_origin[0]) * n[0]
+                            + (p[1] - plane_origin[1]) * n[1]
+                            + (p[2] - plane_origin[2]) * n[2];
+                        chunk[0] = (p[0] - 2.0 * d * n[0]) as f32;
+                        chunk[1] = (p[1] - 2.0 * d * n[1]) as f32;
+                        chunk[2] = (p[2] - 2.0 * d * n[2]) as f32;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let im = finalize_mesh(pos, nrm, indices.to_vec())?;
+    let cx = (im.bbox_min[0] + im.bbox_max[0]) * 0.5;
+    let cy = (im.bbox_min[1] + im.bbox_max[1]) * 0.5;
+    let cz = (im.bbox_min[2] + im.bbox_max[2]) * 0.5;
+    let tri_count = im.indices.len() / 3;
+    Ok(EvaluatedPart {
+        body: None,
+        volume: im.volume,
+        surface_area: im.area,
+        centroid: [cx, cy, cz],
+        bbox_min: im.bbox_min,
+        bbox_max: im.bbox_max,
+        faces: vec![],
+        mesh: MeshDto {
+            positions: im.positions,
+            normals: im.normals,
+            indices: im.indices,
+            tri_faces: vec![0; tri_count],
+            edges: im.edges,
+        },
+    })
+}
+
+fn rotate_pt_around(p: [f64; 3], piv: [f64; 3], ax: [f64; 3], s: f64, c: f64) -> [f64; 3] {
+    let v = [p[0] - piv[0], p[1] - piv[1], p[2] - piv[2]];
+    let kdv = dot3(ax, v);
+    let kxv = cross3(ax, v);
+    [
+        piv[0] + v[0] * c + kxv[0] * s + ax[0] * kdv * (1.0 - c),
+        piv[1] + v[1] * c + kxv[1] * s + ax[1] * kdv * (1.0 - c),
+        piv[2] + v[2] * c + kxv[2] * s + ax[2] * kdv * (1.0 - c),
+    ]
+}
+
+/// Build an extruded 3D text solid using crisp 5x7 block-pixel vector strokes.
+pub fn build_text_3d_body(
+    text: &str,
+    height_mm: f64,
+    depth_mm: f64,
+    origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+) -> Result<Body, String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Err("Text cannot be empty".into());
+    }
+    if height_mm <= 0.5 || depth_mm.abs() < 0.1 {
+        return Err("Text height and depth must be positive".into());
+    }
+    let u = normalize3(u_axis)?;
+    let v = normalize3(v_axis)?;
+    let n = normalize3(normal)?;
+    let cell = height_mm / 7.0;
+    let plane = Plane {
+        origin: Vec3::new(origin[0], origin[1], origin[2]),
+        x: Vec3::new(u[0], u[1], u[2]),
+        y: Vec3::new(v[0], v[1], v[2]),
+    };
+    let sign = if dot3(cross3(u, v), n) >= 0.0 { 1.0 } else { -1.0 };
+    let (s0, s1) = if sign * depth_mm >= 0.0 {
+        (0.0, sign * depth_mm)
+    } else {
+        (sign * depth_mm, 0.0)
+    };
+
+    let mut acc: Option<Body> = None;
+    let mut cursor_x = 0.0f64;
+
+    for ch in clean.chars().take(24) {
+        let rows = glyph_5x7(ch.to_ascii_uppercase());
+        // Merge horizontal runs per row into clean rectangles for fast B-Rep union
+        for (ri, &bits) in rows.iter().enumerate() {
+            let y0 = (6 - ri) as f64 * cell;
+            let mut col = 0;
+            while col < 5 {
+                if (bits >> (4 - col)) & 1 == 1 {
+                    let c_start = col;
+                    while col < 5 && ((bits >> (4 - col)) & 1 == 1) {
+                        col += 1;
+                    }
+                    let x0 = cursor_x + c_start as f64 * cell;
+                    let x1 = cursor_x + col as f64 * cell + cell * 0.04;
+                    let y1 = y0 + cell + cell * 0.04;
+                    let reg = Region2 {
+                        outer: Loop2 {
+                            segs: vec![
+                                Seg2::Line { a: Vec2::new(x0, y0), b: Vec2::new(x1, y0) },
+                                Seg2::Line { a: Vec2::new(x1, y0), b: Vec2::new(x1, y1) },
+                                Seg2::Line { a: Vec2::new(x1, y1), b: Vec2::new(x0, y1) },
+                                Seg2::Line { a: Vec2::new(x0, y1), b: Vec2::new(x0, y0) },
+                            ],
+                        },
+                        holes: vec![],
+                    };
+                    if let Ok(mut bodies) = extrude(&plane, &[reg], s0, s1) {
+                        if let Some(b) = bodies.pop() {
+                            acc = match acc {
+                                None => Some(b),
+                                Some(prev) => boolean(&prev, &b, BoolOp::Union)
+                                    .ok()
+                                    .flatten()
+                                    .or(Some(prev)),
+                            };
+                        }
+                    }
+                } else {
+                    col += 1;
+                }
+            }
+        }
+        cursor_x += 6.0 * cell;
+    }
+
+    acc.ok_or_else(|| "Text produced no solid geometry".into())
+}
+
+fn glyph_5x7(c: char) -> [u8; 7] {
+    match c {
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        ' ' => [0; 7],
+        _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
+    }
+}
+
+fn bake_body_part(
+    st: &mut AppState,
+    body: Body,
+    name: String,
+    color: String,
+    material: Option<String>,
+) -> Result<String, String> {
+    let step_data = solidcraft_kernel::step_export(&[&body], &name)
+        .map_err(|e| format!("STEP bake failed: {e:?}"))?;
+    let ev = tessellate_body(body)?;
+    let id = st.project.alloc_id("part");
+    st.project.parts.push(Part {
+        id: id.clone(),
+        name: name.clone(),
+        visible: true,
+        color,
+        material,
+        history_enabled: true,
+        base: PartBase::ImportedStep {
+            step_data,
+            body_index: 0,
+            source_name: name,
+        },
+        steps: Vec::new(),
+        replica_group: None,
+        replica_pose: None,
+    });
+    st.cache.insert(id.clone(), Ok(ev));
+    Ok(id)
+}
+
+fn replace_part_with_baked_body(st: &mut AppState, part_id: &str, body: Body) -> Result<(), String> {
+    let idx = st
+        .project
+        .parts
+        .iter()
+        .position(|p| p.id == part_id)
+        .ok_or_else(|| "Part not found".to_string())?;
+    let name = st.project.parts[idx].name.clone();
+    let step_data = solidcraft_kernel::step_export(&[&body], &name)
+        .map_err(|e| format!("STEP bake failed: {e:?}"))?;
+    let ev = tessellate_body(body)?;
+    st.project.parts[idx].base = PartBase::ImportedStep {
+        step_data,
+        body_index: 0,
+        source_name: name,
+    };
+    st.project.parts[idx].steps.clear();
+    st.cache.insert(part_id.to_string(), Ok(ev));
+    Ok(())
+}
+
+impl AppState {
+    fn get_solid_body(&self, part_id: &str) -> Result<Body, String> {
+        let ev = self
+            .cache
+            .get(part_id)
+            .ok_or_else(|| format!("Part '{part_id}' not found"))?
+            .as_ref()
+            .map_err(|e| e.clone())?;
+        ev.body
+            .clone()
+            .ok_or_else(|| "This operation requires a solid B-Rep part (not an imported mesh)".into())
+    }
+
+    pub fn sketch_revolve(
+        &mut self,
+        shape: SketchShape,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        axis_origin: [f64; 2],
+        axis_dir: [f64; 2],
+        angle_deg: f64,
+        name: Option<String>,
+    ) -> Result<String, String> {
+        let body = build_revolve_body(
+            &shape,
+            plane_origin,
+            u_axis,
+            v_axis,
+            normal,
+            axis_origin,
+            axis_dir,
+            angle_deg,
+        )?;
+        let ev = tessellate_body(body)?;
+        self.push_undo();
+        let id = self.project.alloc_id("part");
+        let n = self.project.parts.len() + 1;
+        let part_name = name.unwrap_or_else(|| format!("Revolve {n}"));
+        let color = self.project.next_color();
+        self.project.parts.push(Part {
+            id: id.clone(),
+            name: part_name,
+            visible: true,
+            color,
+            material: None,
+            history_enabled: true,
+            base: PartBase::Revolve {
+                shape,
+                plane_origin,
+                u_axis,
+                v_axis,
+                normal,
+                axis_origin,
+                axis_dir,
+                angle_deg,
+            },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        self.cache.insert(id.clone(), Ok(ev));
+        Ok(id)
+    }
+
+    pub fn sketch_loft(
+        &mut self,
+        sections: Vec<LoftSectionDto>,
+        name: Option<String>,
+    ) -> Result<String, String> {
+        let body = build_loft_body(&sections)?;
+        let ev = tessellate_body(body)?;
+        self.push_undo();
+        let id = self.project.alloc_id("part");
+        let n = self.project.parts.len() + 1;
+        let part_name = name.unwrap_or_else(|| format!("Loft {n}"));
+        let color = self.project.next_color();
+        self.project.parts.push(Part {
+            id: id.clone(),
+            name: part_name,
+            visible: true,
+            color,
+            material: None,
+            history_enabled: true,
+            base: PartBase::Loft { sections },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        self.cache.insert(id.clone(), Ok(ev));
+        Ok(id)
+    }
+
+    pub fn shell_part(
+        &mut self,
+        part_id: &str,
+        open_face_points: Vec<[f64; 3]>,
+        thickness: f64,
+    ) -> Result<(), String> {
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::Shell {
+                id: op_id,
+                open_face_points,
+                thickness,
+            },
+        )
+    }
+
+    pub fn hole_wizard(
+        &mut self,
+        part_id: &str,
+        hole_type: String,
+        face_point: [f64; 3],
+        normal: [f64; 3],
+        diameter: f64,
+        depth: f64,
+        through: bool,
+        cbore_dia: f64,
+        cbore_depth: f64,
+        csink_dia: f64,
+        csink_angle: f64,
+        thread_spec: Option<String>,
+    ) -> Result<(), String> {
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::HoleWizard {
+                id: op_id,
+                hole_type,
+                face_point,
+                normal,
+                diameter,
+                depth,
+                through,
+                cbore_dia,
+                cbore_depth,
+                csink_dia,
+                csink_angle,
+                thread_spec,
+            },
+        )
+    }
+
+    pub fn draft_part(
+        &mut self,
+        part_id: &str,
+        face_points: Vec<[f64; 3]>,
+        neutral_origin: [f64; 3],
+        pull_dir: [f64; 3],
+        angle_deg: f64,
+    ) -> Result<(), String> {
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::Draft {
+                id: op_id,
+                face_points,
+                neutral_origin,
+                pull_dir,
+                angle_deg,
+            },
+        )
+    }
+
+    pub fn direct_face_edit(
+        &mut self,
+        part_id: &str,
+        mode: String,
+        face_point: [f64; 3],
+        face_index: usize,
+        normal: [f64; 3],
+        distance: f64,
+        translate: [f64; 3],
+    ) -> Result<(), String> {
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::DirectFaceEdit {
+                id: op_id,
+                mode,
+                face_point,
+                face_index,
+                normal,
+                distance,
+                translate,
+            },
+        )
+    }
+
+    pub fn rib_emboss(
+        &mut self,
+        part_id: &str,
+        mode: String,
+        shape: SketchShape,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        depth: f64,
+    ) -> Result<(), String> {
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::RibEmboss {
+                id: op_id,
+                mode,
+                shape,
+                plane_origin,
+                u_axis,
+                v_axis,
+                normal,
+                depth,
+            },
+        )
+    }
+
+    pub fn thread_part(
+        &mut self,
+        part_id: &str,
+        face_point: [f64; 3],
+        axis: [f64; 3],
+        diameter: f64,
+        pitch: f64,
+        length: f64,
+        internal: bool,
+        modeled: bool,
+        designation: String,
+    ) -> Result<(), String> {
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::Thread {
+                id: op_id,
+                face_point,
+                axis,
+                diameter,
+                pitch,
+                length,
+                internal,
+                modeled,
+                designation,
+            },
+        )
+    }
+
+    pub fn boolean_combine(
+        &mut self,
+        target_id: &str,
+        tool_ids: &[String],
+        op: &str,
+        keep_tools: bool,
+    ) -> Result<String, String> {
+        if tool_ids.is_empty() {
+            return Err("Select at least one tool part".into());
+        }
+        let bool_op = match op {
+            "union" => BoolOp::Union,
+            "subtract" | "cut" => BoolOp::Cut,
+            "intersect" => BoolOp::Intersect,
+            _ => return Err(format!("Unknown boolean op: {op}")),
+        };
+        let mut cur = self.get_solid_body(target_id)?;
+        for tid in tool_ids {
+            if tid == target_id {
+                continue;
+            }
+            let tool = self.get_solid_body(tid)?;
+            cur = boolean(&cur, &tool, bool_op)
+                .map_err(|e| format!("Boolean {op} failed: {e:?}"))?
+                .ok_or_else(|| format!("Boolean {op} produced no overlapping/remaining solid"))?;
+        }
+
+        self.push_undo();
+        replace_part_with_baked_body(self, target_id, cur)?;
+        if !keep_tools {
+            for tid in tool_ids {
+                if tid != target_id {
+                    self.project.parts.retain(|p| p.id != *tid);
+                    self.cache.remove(tid);
+                }
+            }
+            self.cleanup_replica_groups();
+        }
+        Ok(target_id.to_string())
+    }
+
+    pub fn split_body(
+        &mut self,
+        part_id: &str,
+        plane_origin: [f64; 3],
+        plane_normal: [f64; 3],
+    ) -> Result<Vec<String>, String> {
+        let body = self.get_solid_body(part_id)?;
+        let n = normalize3(plane_normal)?;
+        let plane = plane_from_point_normal(plane_origin, n)?;
+
+        // Try native split_by_plane first; fallback to half-space boolean Cut + Intersect
+        let pieces: Vec<Body> = match split_by_plane(&body, &plane) {
+            Ok(v) if v.len() >= 2 => v,
+            _ => {
+                let sz = body_diag(&body) * 3.0 + 100.0;
+                let half_reg = Region2 {
+                    outer: Loop2 {
+                        segs: vec![
+                            Seg2::Line { a: Vec2::new(-sz, -sz), b: Vec2::new(sz, -sz) },
+                            Seg2::Line { a: Vec2::new(sz, -sz), b: Vec2::new(sz, sz) },
+                            Seg2::Line { a: Vec2::new(sz, sz), b: Vec2::new(-sz, sz) },
+                            Seg2::Line { a: Vec2::new(-sz, sz), b: Vec2::new(-sz, -sz) },
+                        ],
+                    },
+                    holes: vec![],
+                };
+                let half_box = extrude(&plane, &[half_reg], 0.0, sz)
+                    .map_err(|e| format!("Split half-space failed: {e:?}"))?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "Split half-space empty".to_string())?;
+                let side_a = boolean(&body, &half_box, BoolOp::Intersect)
+                    .map_err(|e| format!("Split side A failed: {e:?}"))?;
+                let side_b = boolean(&body, &half_box, BoolOp::Cut)
+                    .map_err(|e| format!("Split side B failed: {e:?}"))?;
+                let mut out = Vec::new();
+                if let Some(a) = side_a { out.push(a); }
+                if let Some(b) = side_b { out.push(b); }
+                out
+            }
+        };
+
+        if pieces.len() < 2 {
+            return Err("Split plane did not divide the part into two pieces".into());
+        }
+
+        let (base_name, color, mat) = {
+            let p = self
+                .project
+                .parts
+                .iter()
+                .find(|p| p.id == part_id)
+                .ok_or_else(|| "Part not found".to_string())?;
+            (p.name.clone(), p.color.clone(), p.material.clone())
+        };
+
+        self.push_undo();
+        let mut ids = Vec::new();
+        let mut it = pieces.into_iter();
+        if let Some(first) = it.next() {
+            replace_part_with_baked_body(self, part_id, first)?;
+            if let Some(p) = self.project.parts.iter_mut().find(|p| p.id == part_id) {
+                p.name = format!("{base_name} A");
+            }
+            ids.push(part_id.to_string());
+        }
+        for (i, piece) in it.enumerate() {
+            let suffix = (b'B' + (i as u8).min(24)) as char;
+            let new_color = self.project.next_color();
+            let nid = bake_body_part(
+                self,
+                piece,
+                format!("{base_name} {suffix}"),
+                if i == 0 { new_color } else { color.clone() },
+                mat.clone(),
+            )?;
+            ids.push(nid);
+        }
+        Ok(ids)
+    }
+
+    pub fn mirror_parts(
+        &mut self,
+        part_ids: &[String],
+        plane_origin: [f64; 3],
+        plane_normal: [f64; 3],
+        keep_original: bool,
+    ) -> Result<Vec<String>, String> {
+        if part_ids.is_empty() {
+            return Err("Select at least one part to mirror".into());
+        }
+        let n = normalize3(plane_normal)?;
+        self.push_undo();
+        let mut out_ids = Vec::new();
+
+        for pid in part_ids {
+            if keep_original {
+                let Some(src) = self.project.parts.iter().find(|p| p.id == *pid).cloned() else {
+                    continue;
+                };
+                let new_id = self.project.alloc_id("part");
+                let op_id = self.project.alloc_id("op");
+                let mut cloned = src;
+                cloned.id = new_id.clone();
+                cloned.name = format!("{} (Mirror)", cloned.name);
+                cloned.replica_group = None;
+                cloned.replica_pose = None;
+                cloned.steps.push(PartOp::Mirror {
+                    id: op_id,
+                    plane_origin,
+                    plane_normal: n,
+                });
+                self.project.parts.push(cloned);
+                if let Err(e) = self.rebuild_part(&new_id) {
+                    self.undo().ok();
+                    return Err(e);
+                }
+                out_ids.push(new_id);
+            } else {
+                let op_id = self.project.alloc_id("op");
+                if let Some(p) = self.project.parts.iter_mut().find(|p| p.id == *pid) {
+                    p.steps.push(PartOp::Mirror {
+                        id: op_id,
+                        plane_origin,
+                        plane_normal: n,
+                    });
+                }
+                if let Err(e) = self.rebuild_part(pid) {
+                    self.undo().ok();
+                    return Err(e);
+                }
+                out_ids.push(pid.clone());
+            }
+        }
+        Ok(out_ids)
+    }
+
+    pub fn pattern_3d(
+        &mut self,
+        part_id: &str,
+        mode: &str,
+        count_x: usize,
+        spacing_x: f64,
+        count_y: usize,
+        spacing_y: f64,
+        count_z: usize,
+        spacing_z: f64,
+        axis_origin: [f64; 3],
+        axis_dir: [f64; 3],
+        total_angle_deg: f64,
+        path_points: &[[f64; 3]],
+    ) -> Result<Vec<String>, String> {
+        let src = self
+            .project
+            .parts
+            .iter()
+            .find(|p| p.id == part_id)
+            .cloned()
+            .ok_or_else(|| "Part not found".to_string())?;
+
+        let mut transforms: Vec<([f64; 3], Option<([f64; 3], [f64; 3], f64)>)> = Vec::new();
+        match mode {
+            "linear" => {
+                let cx = count_x.clamp(1, 20);
+                let cy = count_y.clamp(1, 20);
+                let cz = count_z.clamp(1, 20);
+                if cx * cy * cz > 64 {
+                    return Err("Pattern limited to 64 instances at once".into());
+                }
+                for ix in 0..cx {
+                    for iy in 0..cy {
+                        for iz in 0..cz {
+                            if ix == 0 && iy == 0 && iz == 0 {
+                                continue;
+                            }
+                            transforms.push((
+                                [
+                                    ix as f64 * spacing_x,
+                                    iy as f64 * spacing_y,
+                                    iz as f64 * spacing_z,
+                                ],
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+            "circular" => {
+                let n = count_x.clamp(2, 36);
+                let ax = normalize3(axis_dir)?;
+                let step = if (total_angle_deg.abs() - 360.0).abs() < 1e-3 {
+                    total_angle_deg / (n as f64)
+                } else {
+                    total_angle_deg / ((n - 1).max(1) as f64)
+                };
+                for i in 1..n {
+                    transforms.push(([0.0, 0.0, 0.0], Some((axis_origin, ax, step * i as f64))));
+                }
+            }
+            "path" => {
+                if path_points.len() < 2 {
+                    return Err("Path pattern requires at least 2 points".into());
+                }
+                let p0 = path_points[0];
+                for p in path_points.iter().skip(1).take(32) {
+                    transforms.push(([p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]], None));
+                }
+            }
+            _ => return Err(format!("Unknown pattern mode: {mode}")),
+        }
+
+        if transforms.is_empty() {
+            return Err("Pattern produced no new instances (increase count > 1)".into());
+        }
+
+        self.push_undo();
+        let mut created = Vec::new();
+        for (i, (delta, rot)) in transforms.into_iter().enumerate() {
+            let new_id = self.project.alloc_id("part");
+            let op_id = self.project.alloc_id("op");
+            let mut copy = src.clone();
+            copy.id = new_id.clone();
+            copy.name = format!("{} #{}", src.name, i + 2);
+            copy.replica_group = None;
+            copy.replica_pose = None;
+            let (rp, ra, rdeg) = match rot {
+                Some((p, a, deg)) => (Some(p), Some(a), deg),
+                None => (None, None, 0.0),
+            };
+            copy.steps.push(PartOp::Transform {
+                id: op_id,
+                dx: delta[0],
+                dy: delta[1],
+                dz: delta[2],
+                rotate_pivot: rp,
+                rotate_axis: ra,
+                rotate_angle_deg: rdeg,
+            });
+            self.project.parts.push(copy);
+            if let Err(e) = self.rebuild_part(&new_id) {
+                self.undo().ok();
+                return Err(e);
+            }
+            created.push(new_id);
+        }
+        Ok(created)
+    }
+
+    pub fn align_parts(
+        &mut self,
+        source_id: &str,
+        source_point: [f64; 3],
+        source_normal: [f64; 3],
+        target_point: [f64; 3],
+        target_normal: [f64; 3],
+        flip: bool,
+    ) -> Result<(), String> {
+        let sn = normalize3(source_normal)?;
+        let mut tn = normalize3(target_normal)?;
+        // Default mate: source normal opposes target normal (flush mating faces)
+        if !flip {
+            tn = [-tn[0], -tn[1], -tn[2]];
+        }
+        let cos_a = dot3(sn, tn).clamp(-1.0, 1.0);
+        let angle_deg = cos_a.acos().to_degrees();
+        let mut rot_spec = None;
+        let mut moved_src = source_point;
+
+        if angle_deg > 0.01 {
+            let mut ax = cross3(sn, tn);
+            let ax_len = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
+            if ax_len < 1e-6 {
+                // 180-degree flip: pick any perpendicular axis
+                ax = if sn[2].abs() < 0.9 {
+                    cross3(sn, [0.0, 0.0, 1.0])
+                } else {
+                    cross3(sn, [1.0, 0.0, 0.0])
+                };
+            }
+            let ax = normalize3(ax)?;
+            rot_spec = Some(crate::model::RotateSpec {
+                pivot: source_point,
+                axis: ax,
+                angle_deg,
+            });
+            // Pivot is source_point, so source_point stays at source_point after rotation!
+            moved_src = source_point;
+        }
+        let dx = target_point[0] - moved_src[0];
+        let dy = target_point[1] - moved_src[1];
+        let dz = target_point[2] - moved_src[2];
+        self.transform_part(source_id, dx, dy, dz, rot_spec, false)?;
+        Ok(())
+    }
+
+    pub fn woodwork_joint(
+        &mut self,
+        joint_type: &str,
+        part_a_id: &str,
+        part_b_id: Option<&str>,
+        bit_diameter: f64,
+        tooth_count: usize,
+        tooth_depth: f64,
+        clearance: f64,
+        edge_axis: &str,
+        corner_points: &[[f64; 3]],
+    ) -> Result<Vec<String>, String> {
+        match joint_type {
+            "dogbone" => {
+                let mut body = self.get_solid_body(part_a_id)?;
+                let m = measure(&body).map_err(|e| format!("Measure failed: {e:?}"))?;
+                let r = (bit_diameter.max(1.0)) * 0.5;
+                let z0 = m.bbox.min.z - 1.0;
+                let h = (m.bbox.max.z - m.bbox.min.z) + 2.0;
+                let pts: Vec<[f64; 3]> = if !corner_points.is_empty() {
+                    corner_points.to_vec()
+                } else {
+                    // Default to 4 inside-offset corners of the part's XY bbox
+                    let inset = r * 2.5;
+                    vec![
+                        [m.bbox.min.x + inset, m.bbox.min.y + inset, z0],
+                        [m.bbox.max.x - inset, m.bbox.min.y + inset, z0],
+                        [m.bbox.max.x - inset, m.bbox.max.y - inset, z0],
+                        [m.bbox.min.x + inset, m.bbox.max.y - inset, z0],
+                    ]
+                };
+                for pt in pts {
+                    let cyl = cylinder(Vec3::new(pt[0], pt[1], z0), Vec3::Z, r, h)
+                        .map_err(|e| format!("Dogbone cylinder failed: {e:?}"))?;
+                    if let Ok(Some(next)) = boolean(&body, &cyl, BoolOp::Cut) {
+                        body = next;
+                    }
+                }
+                self.push_undo();
+                replace_part_with_baked_body(self, part_a_id, body)?;
+                Ok(vec![part_a_id.to_string()])
+            }
+            "finger_joint" => {
+                let mut body_a = self.get_solid_body(part_a_id)?;
+                let ma = measure(&body_a).map_err(|e| format!("Measure A failed: {e:?}"))?;
+                let n = tooth_count.clamp(2, 30);
+                let depth = tooth_depth.max(2.0);
+                let tol = clearance.clamp(0.0, 2.0);
+                let (min_x, max_x) = (ma.bbox.min.x, ma.bbox.max.x);
+                let (min_y, max_y) = (ma.bbox.min.y, ma.bbox.max.y);
+                let (min_z, max_z) = (ma.bbox.min.z, ma.bbox.max.z);
+                let span = if edge_axis == "y" { max_y - min_y } else { max_x - min_x };
+                let tooth_w = span / (n as f64);
+
+                for i in 0..n {
+                    if i % 2 == 1 {
+                        let (a, b) = if edge_axis == "y" {
+                            (
+                                Vec3::new(max_x - depth, min_y + i as f64 * tooth_w - tol * 0.5, min_z - 1.0),
+                                Vec3::new(max_x + 1.0, min_y + (i + 1) as f64 * tooth_w + tol * 0.5, max_z + 1.0),
+                            )
+                        } else {
+                            (
+                                Vec3::new(min_x + i as f64 * tooth_w - tol * 0.5, max_y - depth, min_z - 1.0),
+                                Vec3::new(min_x + (i + 1) as f64 * tooth_w + tol * 0.5, max_y + 1.0, max_z + 1.0),
+                            )
+                        };
+                        if let Ok(slot) = box_solid(a, b) {
+                            if let Ok(Some(next)) = boolean(&body_a, &slot, BoolOp::Cut) {
+                                body_a = next;
+                            }
+                        }
+                    }
+                }
+
+                self.push_undo();
+                replace_part_with_baked_body(self, part_a_id, body_a)?;
+                let mut touched = vec![part_a_id.to_string()];
+
+                if let Some(bid) = part_b_id {
+                    if bid != part_a_id {
+                        if let Ok(mut body_b) = self.get_solid_body(bid) {
+                            if let Ok(mb) = measure(&body_b) {
+                                for i in 0..n {
+                                    if i % 2 == 0 {
+                                        let (a, b) = if edge_axis == "y" {
+                                            (
+                                                Vec3::new(mb.bbox.min.x - 1.0, min_y + i as f64 * tooth_w - tol * 0.5, mb.bbox.min.z - 1.0),
+                                                Vec3::new(mb.bbox.min.x + depth, min_y + (i + 1) as f64 * tooth_w + tol * 0.5, mb.bbox.max.z + 1.0),
+                                            )
+                                        } else {
+                                            (
+                                                Vec3::new(min_x + i as f64 * tooth_w - tol * 0.5, mb.bbox.min.y - 1.0, mb.bbox.min.z - 1.0),
+                                                Vec3::new(min_x + (i + 1) as f64 * tooth_w + tol * 0.5, mb.bbox.min.y + depth, mb.bbox.max.z + 1.0),
+                                            )
+                                        };
+                                        if let Ok(slot) = box_solid(a, b) {
+                                            if let Ok(Some(next)) = boolean(&body_b, &slot, BoolOp::Cut) {
+                                                body_b = next;
+                                            }
+                                        }
+                                    }
+                                }
+                                let _ = replace_part_with_baked_body(self, bid, body_b);
+                                touched.push(bid.to_string());
+                            }
+                        }
+                    }
+                }
+                Ok(touched)
+            }
+            "tab_slot" => {
+                let mut body_a = self.get_solid_body(part_a_id)?;
+                let ma = measure(&body_a).map_err(|e| format!("Measure A failed: {e:?}"))?;
+                let n = tooth_count.clamp(1, 12);
+                let tab_len = tooth_depth.max(2.0);
+                let tol = clearance.clamp(0.0, 2.0);
+                let span_x = ma.bbox.max.x - ma.bbox.min.x;
+                let tab_w = (span_x / ((2 * n + 1) as f64)).max(3.0);
+                let thick = (ma.bbox.max.z - ma.bbox.min.z).max(2.0);
+
+                let mut slots = Vec::new();
+                for i in 0..n {
+                    let x0 = ma.bbox.min.x + ((2 * i + 1) as f64) * tab_w;
+                    let x1 = x0 + tab_w;
+                    let tab = box_solid(
+                        Vec3::new(x0, ma.bbox.max.y - 0.5, ma.bbox.min.z),
+                        Vec3::new(x1, ma.bbox.max.y + tab_len, ma.bbox.min.z + thick),
+                    )
+                    .map_err(|e| format!("Tab box failed: {e:?}"))?;
+                    if let Ok(Some(next)) = boolean(&body_a, &tab, BoolOp::Union) {
+                        body_a = next;
+                    }
+                    slots.push((x0 - tol, x1 + tol));
+                }
+
+                self.push_undo();
+                replace_part_with_baked_body(self, part_a_id, body_a)?;
+                let mut touched = vec![part_a_id.to_string()];
+
+                if let Some(bid) = part_b_id {
+                    if bid != part_a_id {
+                        if let Ok(mut body_b) = self.get_solid_body(bid) {
+                            for (x0, x1) in slots {
+                                if let Ok(mortise) = box_solid(
+                                    Vec3::new(x0, ma.bbox.max.y - 0.5, ma.bbox.min.z - tol),
+                                    Vec3::new(x1, ma.bbox.max.y + tab_len + 1.0, ma.bbox.min.z + thick + tol),
+                                ) {
+                                    if let Ok(Some(next)) = boolean(&body_b, &mortise, BoolOp::Cut) {
+                                        body_b = next;
+                                    }
+                                }
+                            }
+                            let _ = replace_part_with_baked_body(self, bid, body_b);
+                            touched.push(bid.to_string());
+                        }
+                    }
+                }
+                Ok(touched)
+            }
+            _ => Err(format!("Unknown woodwork joint type: {joint_type}")),
+        }
+    }
+
+    pub fn add_text_3d(
+        &mut self,
+        text: String,
+        height: f64,
+        depth: f64,
+        origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+    ) -> Result<String, String> {
+        let body = build_text_3d_body(&text, height, depth, origin, u_axis, v_axis, normal)?;
+        self.push_undo();
+        let color = self.project.next_color();
+        let name = format!("Text: {}", text.trim().chars().take(18).collect::<String>());
+        bake_body_part(self, body, name, color, None)
+    }
+
+    pub fn import_mesh_bytes(&mut self, bytes: &[u8], filename: &str) -> Result<String, String> {
+        let lower = filename.to_ascii_lowercase();
+        let mesh = if lower.ends_with(".obj") {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| "OBJ file must be valid UTF-8".to_string())?;
+            mesh_io::parse_obj(text)?
+        } else {
+            mesh_io::parse_stl(bytes)?
+        };
+        let stem = filename
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("Mesh")
+            .trim_end_matches(".stl")
+            .trim_end_matches(".STL")
+            .trim_end_matches(".obj")
+            .trim_end_matches(".OBJ");
+        let name = if stem.is_empty() { "Imported Mesh".to_string() } else { stem.to_string() };
+
+        self.push_undo();
+        let id = self.project.alloc_id("part");
+        let color = self.project.next_color();
+        self.project.parts.push(Part {
+            id: id.clone(),
+            name: name.clone(),
+            visible: true,
+            color,
+            material: None,
+            history_enabled: true,
+            base: PartBase::Mesh {
+                positions: mesh.positions,
+                normals: mesh.normals,
+                indices: mesh.indices,
+                source_name: name,
+            },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        self.rebuild_part(&id)?;
+        Ok(id)
+    }
+
+    pub fn mass_properties(
+        &self,
+        part_ids: Option<&[String]>,
+        density_g_cm3: f64,
+        check_interference: bool,
+    ) -> MassPropsReportDto {
+        let d = if density_g_cm3.is_finite() && density_g_cm3 > 0.0 {
+            density_g_cm3
+        } else {
+            0.70 // Default hardwood/plywood g/cm^3
+        };
+        let mut selected: Vec<(&Part, &EvaluatedPart)> = Vec::new();
+        for p in &self.project.parts {
+            if let Some(ids) = part_ids {
+                if !ids.is_empty() && !ids.iter().any(|x| x == &p.id) {
+                    continue;
+                }
+            } else if !p.visible {
+                continue;
+            }
+            if let Some(Ok(ev)) = self.cache.get(&p.id) {
+                selected.push((p, ev));
+            }
+        }
+
+        let mut total_vol = 0.0;
+        let mut total_area = 0.0;
+        let mut weighted_c = [0.0; 3];
+        let mut parts_dto = Vec::with_capacity(selected.len());
+
+        for &(p, ev) in &selected {
+            let weight_g = (ev.volume / 1000.0) * d;
+            total_vol += ev.volume;
+            total_area += ev.surface_area;
+            for k in 0..3 {
+                weighted_c[k] += ev.centroid[k] * ev.volume;
+            }
+            parts_dto.push(PartMassDto {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                volume_mm3: ev.volume,
+                area_mm2: ev.surface_area,
+                bbox_min: ev.bbox_min,
+                bbox_max: ev.bbox_max,
+                centroid: ev.centroid,
+                weight_g,
+            });
+        }
+
+        let combined_centroid = if total_vol > 1e-9 {
+            [
+                weighted_c[0] / total_vol,
+                weighted_c[1] / total_vol,
+                weighted_c[2] / total_vol,
+            ]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+
+        let mut interferences = Vec::new();
+        if check_interference && selected.len() >= 2 {
+            for i in 0..selected.len() {
+                for j in (i + 1)..selected.len() {
+                    let (pa, eva) = selected[i];
+                    let (pb, evb) = selected[j];
+                    let clearance = aabb_distance(eva.bbox_min, eva.bbox_max, evb.bbox_min, evb.bbox_max);
+                    let mut overlap_vol = 0.0;
+                    if clearance <= 1e-3 {
+                        if let (Some(ba), Some(bb)) = (&eva.body, &evb.body) {
+                            if let Ok(Some(inter)) = boolean(ba, bb, BoolOp::Intersect) {
+                                if let Ok(m) = measure(&inter) {
+                                    overlap_vol = m.volume.max(0.0);
+                                }
+                            }
+                        }
+                    }
+                    interferences.push(InterferenceDto {
+                        part_a_id: pa.id.clone(),
+                        part_a_name: pa.name.clone(),
+                        part_b_id: pb.id.clone(),
+                        part_b_name: pb.name.clone(),
+                        intersects: overlap_vol > 0.01,
+                        overlap_volume_mm3: overlap_vol,
+                        min_clearance_mm: if overlap_vol > 0.01 { 0.0 } else { clearance },
+                    });
+                }
+            }
+        }
+
+        MassPropsReportDto {
+            density_g_cm3: d,
+            total_volume_mm3: total_vol,
+            total_area_mm2: total_area,
+            total_weight_g: (total_vol / 1000.0) * d,
+            combined_centroid,
+            parts: parts_dto,
+            interferences,
+        }
+    }
+
+    pub fn export_2d_segments(&self, part_id: Option<&str>, view: &str) -> Vec<([f64; 2], [f64; 2])> {
+        let mut segs = Vec::new();
+        for p in &self.project.parts {
+            if let Some(pid) = part_id {
+                if p.id != pid { continue; }
+            } else if !p.visible {
+                continue;
+            }
+            if let Some(Ok(ev)) = self.cache.get(&p.id) {
+                for chunk in ev.mesh.edges.chunks_exact(6) {
+                    let a = project_pt([chunk[0] as f64, chunk[1] as f64, chunk[2] as f64], view);
+                    let b = project_pt([chunk[3] as f64, chunk[4] as f64, chunk[5] as f64], view);
+                    if (a[0] - b[0]).hypot(a[1] - b[1]) > 0.05 {
+                        segs.push((a, b));
+                    }
+                }
+            }
+        }
+        segs
+    }
+
+    pub fn shop_drawing_views(&self) -> ShopDrawingDto {
+        let view_names = [("Top (XY)", "top"), ("Front (XZ)", "front"), ("Right (YZ)", "right"), ("Isometric", "iso")];
+        let mut views = Vec::new();
+        for (label, key) in view_names {
+            let segs = self.export_2d_segments(None, key);
+            let mut min_x = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut lines = Vec::with_capacity(segs.len());
+            for (a, b) in segs {
+                for pt in [a, b] {
+                    if pt[0] < min_x { min_x = pt[0]; }
+                    if pt[0] > max_x { max_x = pt[0]; }
+                    if pt[1] < min_y { min_y = pt[1]; }
+                    if pt[1] > max_y { max_y = pt[1]; }
+                }
+                lines.push([a[0], a[1], b[0], b[1]]);
+            }
+            if !min_x.is_finite() {
+                min_x = 0.0; max_x = 100.0; min_y = 0.0; max_y = 100.0;
+            }
+            views.push(DrawingViewDto {
+                name: label.into(),
+                width: (max_x - min_x).max(1.0),
+                height: (max_y - min_y).max(1.0),
+                min_x,
+                min_y,
+                lines,
+            });
+        }
+
+        // Group BOM rows by rounded dimensions + material
+        let mut bom: Vec<BomRowDto> = Vec::new();
+        for p in &self.project.parts {
+            if !p.visible { continue; }
+            if let Some(Ok(ev)) = self.cache.get(&p.id) {
+                let w = ev.bbox_max[0] - ev.bbox_min[0];
+                let d = ev.bbox_max[1] - ev.bbox_min[1];
+                let h = ev.bbox_max[2] - ev.bbox_min[2];
+                let mat = p.material.clone().unwrap_or_else(|| "Unspecified".into());
+                if let Some(existing) = bom.iter_mut().find(|r| {
+                    r.material == mat
+                        && (r.width_mm - w).abs() < 0.2
+                        && (r.depth_mm - d).abs() < 0.2
+                        && (r.height_mm - h).abs() < 0.2
+                        && r.part_name.split(" #").next() == p.name.split(" #").next()
+                }) {
+                    existing.qty += 1;
+                } else {
+                    bom.push(BomRowDto {
+                        part_name: p.name.clone(),
+                        qty: 1,
+                        width_mm: w,
+                        depth_mm: d,
+                        height_mm: h,
+                        material: mat,
+                        volume_mm3: ev.volume,
+                    });
+                }
+            }
+        }
+
+        ShopDrawingDto {
+            project_name: self.project.name.clone(),
+            views,
+            bom,
+        }
+    }
+}
+
+fn project_pt(p: [f64; 3], view: &str) -> [f64; 2] {
+    match view {
+        "front" => [p[0], p[2]],
+        "right" => [p[1], p[2]],
+        "iso" => {
+            let c30 = 0.8660254037844386;
+            let s30 = 0.5;
+            [(p[0] - p[1]) * c30, (p[0] + p[1]) * s30 * 0.5 + p[2] * 0.8660254]
+        }
+        _ => [p[0], p[1]], // top
+    }
+}
+
+fn aabb_distance(a_min: [f64; 3], a_max: [f64; 3], b_min: [f64; 3], b_max: [f64; 3]) -> f64 {
+    let mut sq = 0.0;
+    for k in 0..3 {
+        let gap = if a_max[k] < b_min[k] {
+            b_min[k] - a_max[k]
+        } else if b_max[k] < a_min[k] {
+            a_min[k] - b_max[k]
+        } else {
+            0.0
+        };
+        sq += gap * gap;
+    }
+    sq.sqrt()
+}
+
+#[cfg(test)]
+mod tests_v014 {
+    use super::*;
+    use crate::dxf_svg::{export_dxf_segments, export_svg_segments, parse_dxf, parse_svg};
+    use crate::params::eval_expr;
+    use std::collections::HashMap;
+
+    #[test]
+    fn revolve_and_loft_solids() {
+        let mut app = AppState::new();
+        let rev_id = app
+            .sketch_revolve(
+                SketchShape::Rect { u_min: 10.0, u_max: 25.0, v_min: 0.0, v_max: 30.0 },
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0],
+                [0.0, 1.0],
+                360.0,
+                Some("Ring".into()),
+            )
+            .unwrap();
+        let rev_vol = app.cache.get(&rev_id).unwrap().as_ref().unwrap().volume;
+        let expected = std::f64::consts::PI * (25.0 * 25.0 - 10.0 * 10.0) * 30.0;
+        assert!((rev_vol - expected).abs() / expected < 0.03, "rev_vol={rev_vol} expected={expected}");
+
+        let loft_id = app
+            .sketch_loft(
+                vec![
+                    LoftSectionDto {
+                        shape: SketchShape::Rect { u_min: -20.0, u_max: 20.0, v_min: -20.0, v_max: 20.0 },
+                        plane_origin: [0.0, 0.0, 0.0],
+                        u_axis: [1.0, 0.0, 0.0],
+                        v_axis: [0.0, 1.0, 0.0],
+                        normal: [0.0, 0.0, 1.0],
+                    },
+                    LoftSectionDto {
+                        shape: SketchShape::Rect { u_min: -10.0, u_max: 10.0, v_min: -10.0, v_max: 10.0 },
+                        plane_origin: [0.0, 0.0, 40.0],
+                        u_axis: [1.0, 0.0, 0.0],
+                        v_axis: [0.0, 1.0, 0.0],
+                        normal: [0.0, 0.0, 1.0],
+                    },
+                ],
+                Some("Frustum".into()),
+            )
+            .unwrap();
+        let loft_vol = app.cache.get(&loft_id).unwrap().as_ref().unwrap().volume;
+        assert!(loft_vol > 30_000.0 && loft_vol < 45_000.0, "loft_vol={loft_vol}");
+    }
+
+    #[test]
+    fn shell_and_hole_wizard() {
+        let mut app = AppState::new();
+        let box_id = app.project.parts[0].id.clone(); // 100x60x20
+        let v0 = app.cache.get(&box_id).unwrap().as_ref().unwrap().volume;
+        app.shell_part(&box_id, vec![[50.0, 30.0, 20.0]], 3.0).unwrap();
+        let v1 = app.cache.get(&box_id).unwrap().as_ref().unwrap().volume;
+        assert!(v1 < v0 * 0.6, "shelled vol {v1} should be much less than {v0}");
+
+        let box2 = app.add_box(Some("Plate".into()), 60.0, 60.0, 20.0, [200.0, 0.0, 0.0]).unwrap();
+        let pv0 = app.cache.get(&box2).unwrap().as_ref().unwrap().volume;
+        app.hole_wizard(
+            &box2,
+            "counterbore".into(),
+            [230.0, 30.0, 20.0],
+            [0.0, 0.0, 1.0],
+            8.0,
+            20.0,
+            true,
+            16.0,
+            6.0,
+            0.0,
+            90.0,
+            None,
+        )
+        .unwrap();
+        let pv1 = app.cache.get(&box2).unwrap().as_ref().unwrap().volume;
+        assert!(pv1 < pv0 - 1500.0, "counterbore cut vol {pv1} vs {pv0}");
+    }
+
+    #[test]
+    fn boolean_split_mirror_pattern_align() {
+        let mut app = AppState::new();
+        let a = app.project.parts[0].id.clone(); // 100x60x20 at [0,0,0]
+        let b = app.add_box(Some("Overlap".into()), 40.0, 40.0, 40.0, [30.0, 10.0, -5.0]).unwrap();
+        let v_before = app.cache.get(&a).unwrap().as_ref().unwrap().volume;
+        app.boolean_combine(&a, &[b], "subtract", false).unwrap();
+        let v_after = app.cache.get(&a).unwrap().as_ref().unwrap().volume;
+        assert!(v_after < v_before - 20_000.0);
+
+        let split_ids = app.split_body(&a, [50.0, 30.0, 10.0], [1.0, 0.0, 0.0]).unwrap();
+        assert_eq!(split_ids.len(), 2);
+
+        let mirrored = app.mirror_parts(&[split_ids[0].clone()], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], true).unwrap();
+        assert_eq!(mirrored.len(), 1);
+
+        let pat = app.pattern_3d(&mirrored[0], "linear", 3, 120.0, 1, 0.0, 1, 0.0, [0.0; 3], [0.0, 0.0, 1.0], 360.0, &[]).unwrap();
+        assert_eq!(pat.len(), 2);
+    }
+
+    #[test]
+    fn woodwork_mass_dxf_svg_mesh_params() {
+        let mut app = AppState::new();
+        let a = app.project.parts[0].id.clone();
+        let v0 = app.cache.get(&a).unwrap().as_ref().unwrap().volume;
+        app.woodwork_joint("dogbone", &a, None, 6.35, 5, 19.0, 0.1, "x", &[]).unwrap();
+        let v1 = app.cache.get(&a).unwrap().as_ref().unwrap().volume;
+        assert!(v1 < v0);
+
+        let mass = app.mass_properties(None, 0.72, true);
+        assert!(mass.total_volume_mm3 > 1000.0 && mass.total_weight_g > 0.5);
+
+        let segs = app.export_2d_segments(None, "top");
+        let dxf = export_dxf_segments(&segs);
+        let svg = export_svg_segments(&segs, "Test");
+        assert!(dxf.contains("ENTITIES") && svg.contains("<svg"));
+        let parsed_dxf = parse_dxf(&dxf).unwrap();
+        assert!(!parsed_dxf.is_empty());
+        let parsed_svg = parse_svg("<svg><rect x=\"0\" y=\"0\" width=\"50\" height=\"30\"/></svg>").unwrap();
+        assert_eq!(parsed_svg.len(), 1);
+
+        let obj = "v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nf 1 2 3 4\n";
+        let mid = app.import_mesh_bytes(obj.as_bytes(), "quad.obj").unwrap();
+        assert!(app.cache.get(&mid).unwrap().as_ref().unwrap().surface_area > 99.0);
+
+        let mut vars = HashMap::new();
+        vars.insert("width".into(), 600.0);
+        vars.insert("thickness".into(), 19.05);
+        let res = eval_expr("width / 2 - thickness + 1in", &vars).unwrap();
+        assert!((res - (300.0 - 19.05 + 25.4)).abs() < 1e-6);
+    }
+}

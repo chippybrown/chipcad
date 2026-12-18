@@ -807,3 +807,348 @@ body { display: flex; flex-direction: column; }
 .toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .toolbar::-webkit-scrollbar { display: none; }
 .tb-btn span { font-size: 11.5px; }
+
+/* === ChipCAD v0.1.4 Polished CAD Toolbar, Grouped Flyouts, Pin Bar & HUDs === */
+.toolbar {
+  overflow: visible !important;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 0 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border-bottom: 1px solid #dbe2ea;
+  z-index: 40;
+}
+.cad-group-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.cad-group-wrap {
+  position: relative;
+}
+.cad-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  white-space: nowrap;
+}
+.cad-group-btn:hover, .cad-group-btn.open {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+.cad-group-btn.group-active {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+.cad-ico { display: inline-flex; align-items: center; justify-content: center; }
+.cad-chev { display: inline-flex; opacity: 0.65; margin-left: -1px; }
+
+.cad-dropdown-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 300px;
+  max-height: 72vh;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.08);
+  padding: 6px;
+  z-index: 1500;
+}
+.cad-dropdown-panel.hidden { display: none; }
+.cad-dd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid #e2e8f0;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #475569;
+}
+.cad-dd-hint { font-weight: 500; text-transform: none; letter-spacing: 0; color: #94a3b8; font-size: 10.5px; }
+.cad-dd-list { display: flex; flex-direction: column; gap: 2px; }
+.cad-dd-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 7px;
+  padding: 2px 4px 2px 2px;
+  transition: background 0.1s;
+}
+.cad-dd-item:hover { background: #f1f5f9; }
+.cad-dd-item.active { background: #dbeafe; }
+.cad-dd-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 5px 6px;
+  cursor: pointer;
+  color: #0f172a;
+  min-width: 0;
+}
+.cad-dd-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #2563eb;
+  flex-shrink: 0;
+}
+.cad-dd-item.active .cad-dd-ico {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+.cad-dd-text { display: flex; flex-direction: column; min-width: 0; }
+.cad-dd-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.cad-dd-desc {
+  font-size: 10.8px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cad-kbd {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 9.8px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #475569;
+  font-weight: 600;
+}
+.cad-pin-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.cad-pin-btn:hover { background: #e2e8f0; color: #334155; }
+.cad-pin-btn.pinned { color: #2563eb; background: #eff6ff; border-color: #bfdbfe; }
+
+/* Dedicated Pinned Quick-Access Bar */
+.cad-pinned-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 10px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #dbe2ea;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+  z-index: 30;
+}
+.cad-pinned-bar::-webkit-scrollbar { display: none; }
+.cad-pin-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid #dbe2ea;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s;
+}
+.cad-pin-tool:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.cad-pin-tool.active {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+}
+.cad-pin-lbl { font-size: 11.2px; }
+
+/* v0.1.4 Floating Tool HUD */
+.v014-hud {
+  width: 280px;
+  max-height: 76vh;
+  overflow-y: auto;
+}
+.v014-hud-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+}
+.v-in {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 7px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 12px;
+  background: #ffffff;
+  color: #0f172a;
+}
+.full-btn { width: 100%; justify-content: center; }
+.v-muted { font-size: 11.5px; color: #64748b; line-height: 1.35; }
+.v-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 4px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+}
+.v-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  padding: 2px 4px;
+}
+.mini-x {
+  border: 0;
+  background: #e2e8f0;
+  color: #334155;
+  border-radius: 4px;
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  font-weight: 700;
+}
+.mini-x:hover { background: #ef4444; color: #fff; }
+.v-mate-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 5px 6px;
+}
+.v-stat-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.v-stat-grid > div {
+  display: flex;
+  justify-content: space-between;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+.v-stat-grid span { color: #64748b; }
+.v-badge { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; }
+.v-badge.ok { background: #dcfce7; color: #166534; }
+.v-badge.err { background: #fee2e2; color: #991b1b; }
+
+.v014-callout {
+  position: absolute;
+  transform: translate(-50%, -120%);
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid #38bdf8;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+/* 2D Shop Drawings Full Modal */
+.v014-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.58);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2000;
+  padding: 18px;
+}
+.v014-modal.hidden { display: none; }
+.v014-modal-card {
+  width: min(1160px, 96vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
+}
+.v014-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid #e2e8f0;
+  position: sticky;
+  top: 0;
+  background: #f8fafc;
+  z-index: 2;
+}
+.v-bom-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.v-bom-table th, .v-bom-table td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 8px;
+  text-align: left;
+}
+.v-bom-table th { background: #f1f5f9; font-weight: 700; }
+
+@media print {
+  header, nav, .workspace, footer { display: none !important; }
+  .v014-modal { position: static; background: #fff; padding: 0; }
+  .v014-modal-card { box-shadow: none; max-height: none; width: 100%; }
+  .v014-modal-head { display: none; }
+}

@@ -6,6 +6,7 @@ use solidcraft_kernel::measure::measure;
 use solidcraft_kernel::{Body, BoolOp, PathSeg, boolean, box_solid, chamfer, cylinder, extrude, fillet, offset_faces, sweep, transform, transform_matrix};
 
 use crate::io;
+use crate::ops_v014::{self, LoftSectionDto};
 
 /// Readable CAD component color palette (distinct, pleasant, high contrast).
 pub const PALETTE: &[&str] = &[
@@ -116,6 +117,26 @@ pub enum PartBase {
         #[serde(default)]
         source_name: String,
     },
+    Revolve {
+        shape: SketchShape,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        axis_origin: [f64; 2],
+        axis_dir: [f64; 2],
+        angle_deg: f64,
+    },
+    Loft {
+        sections: Vec<LoftSectionDto>,
+    },
+    Mesh {
+        positions: Vec<f32>,
+        normals: Vec<f32>,
+        indices: Vec<u32>,
+        #[serde(default)]
+        source_name: String,
+    },
 }
 
 /// Lightweight base description sent to the browser (omits large STEP payloads).
@@ -142,6 +163,16 @@ pub enum PartBaseSummary {
     ImportedStep {
         source_name: String,
     },
+    Revolve {
+        angle_deg: f64,
+    },
+    Loft {
+        section_count: usize,
+    },
+    Mesh {
+        source_name: String,
+        triangle_count: usize,
+    },
 }
 
 impl PartBase {
@@ -166,6 +197,16 @@ impl PartBase {
             },
             PartBase::ImportedStep { source_name, .. } => PartBaseSummary::ImportedStep {
                 source_name: source_name.clone(),
+            },
+            PartBase::Revolve { angle_deg, .. } => PartBaseSummary::Revolve {
+                angle_deg: *angle_deg,
+            },
+            PartBase::Loft { sections } => PartBaseSummary::Loft {
+                section_count: sections.len(),
+            },
+            PartBase::Mesh { source_name, indices, .. } => PartBaseSummary::Mesh {
+                source_name: source_name.clone(),
+                triangle_count: indices.len() / 3,
             },
         }
     }
@@ -244,6 +285,80 @@ pub enum PartOp {
         origin: [f64; 3],
         factors: [f64; 3],
     },
+    Shell {
+        id: String,
+        #[serde(default)]
+        open_face_points: Vec<[f64; 3]>,
+        thickness: f64,
+    },
+    HoleWizard {
+        id: String,
+        hole_type: String,
+        face_point: [f64; 3],
+        normal: [f64; 3],
+        diameter: f64,
+        depth: f64,
+        #[serde(default)]
+        through: bool,
+        #[serde(default)]
+        cbore_dia: f64,
+        #[serde(default)]
+        cbore_depth: f64,
+        #[serde(default)]
+        csink_dia: f64,
+        #[serde(default)]
+        csink_angle: f64,
+        #[serde(default)]
+        thread_spec: Option<String>,
+    },
+    Draft {
+        id: String,
+        face_points: Vec<[f64; 3]>,
+        neutral_origin: [f64; 3],
+        pull_dir: [f64; 3],
+        angle_deg: f64,
+    },
+    DirectFaceEdit {
+        id: String,
+        mode: String,
+        face_point: [f64; 3],
+        #[serde(default)]
+        face_index: usize,
+        normal: [f64; 3],
+        #[serde(default)]
+        distance: f64,
+        #[serde(default)]
+        translate: [f64; 3],
+    },
+    Mirror {
+        id: String,
+        plane_origin: [f64; 3],
+        plane_normal: [f64; 3],
+    },
+    Thread {
+        id: String,
+        face_point: [f64; 3],
+        axis: [f64; 3],
+        diameter: f64,
+        pitch: f64,
+        length: f64,
+        #[serde(default)]
+        internal: bool,
+        #[serde(default)]
+        modeled: bool,
+        #[serde(default)]
+        designation: String,
+    },
+    RibEmboss {
+        id: String,
+        mode: String,
+        shape: SketchShape,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        depth: f64,
+    },
 }
 
 impl PartOp {
@@ -257,6 +372,13 @@ impl PartOp {
             PartOp::Fillet { id, .. } => id,
             PartOp::Chamfer { id, .. } => id,
             PartOp::Scale { id, .. } => id,
+            PartOp::Shell { id, .. } => id,
+            PartOp::HoleWizard { id, .. } => id,
+            PartOp::Draft { id, .. } => id,
+            PartOp::DirectFaceEdit { id, .. } => id,
+            PartOp::Mirror { id, .. } => id,
+            PartOp::Thread { id, .. } => id,
+            PartOp::RibEmboss { id, .. } => id,
         }
     }
 }
@@ -500,8 +622,10 @@ pub struct MeshDto {
 
 #[derive(Clone, Debug)]
 pub struct EvaluatedPart {
-    pub body: Body,
+    pub body: Option<Body>,
     pub volume: f64,
+    pub surface_area: f64,
+    pub centroid: [f64; 3],
     pub bbox_min: [f64; 3],
     pub bbox_max: [f64; 3],
     pub faces: Vec<FaceDto>,
@@ -1084,7 +1208,7 @@ impl AppState {
                 .cache
                 .get(part_id)
                 .and_then(|r| r.as_ref().ok())
-                .map(|ev| ev.body.clone())
+                .and_then(|ev| ev.body.clone())
                 .ok_or("Part has no valid body")?;
             let next_body = match apply_single_op(&current_body, &op) {
                 Ok(b) => b,
@@ -1469,7 +1593,7 @@ impl AppState {
                     .cache
                     .get(src_id)
                     .and_then(|r| r.as_ref().ok())
-                    .map(|ev| ev.body.clone())
+                    .and_then(|ev| ev.body.clone())
                     .ok_or("Part has no valid body")?;
                 let next_body = match apply_single_op(&current_body, &op) {
                     Ok(b) => b,
@@ -1538,7 +1662,7 @@ impl AppState {
                 .cache
                 .get(part_id)
                 .and_then(|r| r.as_ref().ok())
-                .map(|ev| ev.body.clone())
+                .and_then(|ev| ev.body.clone())
                 .ok_or("Part has no valid body to freeze")?;
             let name = self.project.parts[idx].name.clone();
             let step_data = io::export_step(&[&current_body], &name)?;
@@ -1687,7 +1811,9 @@ impl AppState {
                 continue;
             }
             if let Some(Ok(ev)) = self.cache.get(&p.id) {
-                out.push((p.name.clone(), &ev.body));
+                if let Some(b) = &ev.body {
+                    out.push((p.name.clone(), b));
+                }
             }
         }
         if out.is_empty() {
@@ -1697,11 +1823,11 @@ impl AppState {
     }
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -1709,7 +1835,7 @@ fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn normalize3(v: [f64; 3]) -> Result<[f64; 3], String> {
+pub(crate) fn normalize3(v: [f64; 3]) -> Result<[f64; 3], String> {
     let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if len < 1e-9 {
         return Err("Zero-length vector".into());
@@ -1802,6 +1928,9 @@ fn try_native_base_from_sketch(
 }
 
 pub fn evaluate_part(part: &Part) -> Result<EvaluatedPart, String> {
+    if let PartBase::Mesh { positions, normals, indices, .. } = &part.base {
+        return ops_v014::evaluate_mesh_part(positions, normals, indices, &part.steps);
+    }
     let mut body = build_base(&part.base)?;
     for step in &part.steps {
         body = apply_single_op(&body, step)?;
@@ -1961,7 +2090,7 @@ pub fn offset_shape_2d(shape: &SketchShape, distance: f64) -> Result<SketchShape
     }
 }
 
-fn build_sketch_plane_and_region(
+pub(crate) fn build_sketch_plane_and_region(
     shape: &SketchShape,
     plane_origin: [f64; 3],
     u_axis: [f64; 3],
@@ -2058,7 +2187,7 @@ fn build_sketch_plane_and_region(
     Ok((plane, region, sign))
 }
 
-fn build_sketch_body(
+pub(crate) fn build_sketch_body(
     shape: &SketchShape,
     plane_origin: [f64; 3],
     u_axis: [f64; 3],
@@ -2159,10 +2288,31 @@ fn build_base(base: &PartBase) -> Result<Body, String> {
                 .map(|ib| ib.body)
                 .ok_or_else(|| format!("STEP body index {body_index} missing"))
         }
+        PartBase::Revolve {
+            shape,
+            plane_origin,
+            u_axis,
+            v_axis,
+            normal,
+            axis_origin,
+            axis_dir,
+            angle_deg,
+        } => ops_v014::build_revolve_body(
+            shape,
+            *plane_origin,
+            *u_axis,
+            *v_axis,
+            *normal,
+            *axis_origin,
+            *axis_dir,
+            *angle_deg,
+        ),
+        PartBase::Loft { sections } => ops_v014::build_loft_body(sections),
+        PartBase::Mesh { .. } => Err("Mesh parts are evaluated directly".into()),
     }
 }
 
-fn plane_from_point_normal(point: [f64; 3], normal: [f64; 3]) -> Result<Plane, String> {
+pub(crate) fn plane_from_point_normal(point: [f64; 3], normal: [f64; 3]) -> Result<Plane, String> {
     let n = Vec3::new(normal[0], normal[1], normal[2]);
     let len = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
     if len < 1e-9 {
@@ -2215,7 +2365,7 @@ fn circle_region(radius: f64) -> Region2 {
     }
 }
 
-fn body_diag(body: &Body) -> f64 {
+pub(crate) fn body_diag(body: &Body) -> f64 {
     if let Ok(m) = measure(body) {
         let dx = m.bbox.max.x - m.bbox.min.x;
         let dy = m.bbox.max.y - m.bbox.min.y;
@@ -2367,6 +2517,49 @@ fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
             transform_matrix(body, m)
                 .map_err(|e| format!("Scale failed: {e:?}"))
         }
+        PartOp::Shell { open_face_points, thickness, .. } => {
+            ops_v014::apply_shell_op(body, open_face_points, *thickness)
+        }
+        PartOp::HoleWizard {
+            hole_type,
+            face_point,
+            normal,
+            diameter,
+            depth,
+            through,
+            cbore_dia,
+            cbore_depth,
+            csink_dia,
+            csink_angle,
+            ..
+        } => ops_v014::apply_hole_wizard_op(
+            body,
+            hole_type,
+            *face_point,
+            *normal,
+            *diameter,
+            *depth,
+            *through,
+            *cbore_dia,
+            *cbore_depth,
+            *csink_dia,
+            *csink_angle,
+        ),
+        PartOp::Draft { face_points, neutral_origin, pull_dir, angle_deg, .. } => {
+            ops_v014::apply_draft_op(body, face_points, *neutral_origin, *pull_dir, *angle_deg)
+        }
+        PartOp::DirectFaceEdit { mode, face_point, face_index, normal, distance, translate, .. } => {
+            ops_v014::apply_direct_face_edit(body, mode, *face_point, *face_index, *normal, *distance, *translate)
+        }
+        PartOp::Mirror { plane_origin, plane_normal, .. } => {
+            ops_v014::apply_mirror_matrix(body, *plane_origin, *plane_normal)
+        }
+        PartOp::Thread { face_point, axis, diameter, pitch, length, internal, modeled, .. } => {
+            ops_v014::apply_thread_op(body, *face_point, *axis, *diameter, *pitch, *length, *internal, *modeled)
+        }
+        PartOp::RibEmboss { mode, shape, plane_origin, u_axis, v_axis, normal, depth, .. } => {
+            ops_v014::apply_rib_emboss_op(body, mode, shape, *plane_origin, *u_axis, *v_axis, *normal, *depth)
+        }
     }
 }
 
@@ -2469,8 +2662,10 @@ pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
     }
 
     Ok(EvaluatedPart {
-        body,
+        body: Some(body),
         volume: m.volume,
+        surface_area: m.area,
+        centroid: [m.centroid.x, m.centroid.y, m.centroid.z],
         bbox_min: [m.bbox.min.x, m.bbox.min.y, m.bbox.min.z],
         bbox_max: [m.bbox.max.x, m.bbox.max.y, m.bbox.max.z],
         faces,
