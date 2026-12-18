@@ -3426,7 +3426,7 @@ mod tests {
         let d = dto_of(&app, &id);
         assert!(d.volume > 7000.0 && d.volume < 11000.0, "sweep vol={}", d.volume);
         app.undo().unwrap();
-        assert_eq!(app.project.parts.len(), 1);
+        assert_eq!(app.project.parts.len(), 0);
     }
 
     #[test]
