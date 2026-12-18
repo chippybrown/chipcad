@@ -453,7 +453,15 @@ body { display: flex; flex-direction: column; }
   color: #334155;
   white-space: nowrap;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.live-dim-pill:hover {
+  border-color: #38bdf8;
+  background: #f0f9ff;
+  color: #0c4a6e;
 }
 .live-dim-pill.axis-x { border-left: 3px solid #e05252; }
 .live-dim-pill.axis-y { border-left: 3px solid #42a85f; }
@@ -666,3 +674,32 @@ body { display: flex; flex-direction: column; }
   background: #fff;
   color: var(--text);
 }
+
+/* ---- v0.1.2 CAD dimension labels ---- */
+.live-dim-pill.dim-hot,
+.placed-dim-badge.dim-hot,
+.placed-dim-badge:hover {
+  border-color: #38bdf8;
+  background: #f0f9ff;
+  color: #075985;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
+}
+.live-dim-pill.editing,
+.placed-dim-badge.editing {
+  border-color: #2563eb;
+  background: #ffffff;
+  cursor: text;
+}
+.placed-dim-badge.dim-preview {
+  pointer-events: none;
+  border-style: dashed;
+  opacity: 0.95;
+}
+.live-dim-pill .placed-dim-input { width: 64px; }
+
+/* ---- v0.1.2 Viewport background slider ---- */
+.sp-bg-row { margin-top: 8px; }
+.sp-bg-val { font-size: 11px; color: var(--muted, #64748b); font-variant-numeric: tabular-nums; }
+.sp-bg-slider { display: flex; align-items: center; gap: 8px; margin: 2px 0 4px; }
+.sp-bg-slider input[type="range"] { flex: 1; accent-color: #2563eb; cursor: pointer; }
+.sp-bg-end { font-size: 10.5px; color: var(--muted, #64748b); }
