@@ -4,6 +4,1092 @@ import { initV014, evalParamExpressionSync } from '/v014.js';
 let v014Ctrl = null;
 let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
+// [v0.1.5a inline fallback for pre-v0.1.5 chipcad.exe]
+if (!window.SketchUpInference) {
+// ChipCAD v0.1.5a — Unified SketchUp Inference Engine
+// Point inferences, RGB axis tracking, hover-to-wake From Point, Parallel/Perp,
+// Square/Arc cues, Arrow & Shift locking, and Vertex > Edge > Face sub-entity picking.
+
+(function (global) {
+  'use strict';
+
+  const AXIS_META = {
+    x: { vec: [1, 0, 0], color: 0xef4444, hex: '#ef4444', label: 'On Red Axis' },
+    y: { vec: [0, 1, 0], color: 0x22c55e, hex: '#22c55e', label: 'On Green Axis' },
+    z: { vec: [0, 0, 1], color: 0x3b82f6, hex: '#3b82f6', label: 'On Blue Axis' },
+  };
+
+  const SNAP_COLORS = {
+    origin:       { hex: '#f59e0b', num: 0xf59e0b },
+    endpoint:     { hex: '#22c55e', num: 0x22c55e },
+    midpoint:     { hex: '#06b6d4', num: 0x06b6d4 },
+    center:       { hex: '#10b981', num: 0x10b981 },
+    face_center:  { hex: '#10b981', num: 0x10b981 },
+    intersection: { hex: '#ef4444', num: 0xef4444 },
+    edge:         { hex: '#ef4444', num: 0xef4444 },
+    face:         { hex: '#3b82f6', num: 0x3b82f6 },
+    ground:       { hex: '#64748b', num: 0x64748b },
+    guide_point:  { hex: '#d946ef', num: 0xd946ef },
+    guide:        { hex: '#d946ef', num: 0xd946ef },
+    axis:         { hex: '#ef4444', num: 0xef4444 },
+    parallel:     { hex: '#d946ef', num: 0xd946ef },
+    perp:         { hex: '#d946ef', num: 0xd946ef },
+    from_point:   { hex: '#0ea5e9', num: 0x0ea5e9 },
+  };
+
+  function createEngine(ctx) {
+    const {
+      THREE,
+      scene,
+      camera,
+      renderer,
+      viewportEl,
+      snapBadgeEl,
+      raycaster,
+      getPartMeshes,
+      getAppState,
+      getDrawnSketches,
+      getFaceSplitLoops,
+      getGuides,
+      getPrefs,
+      pickFaceAtEvent,
+      uvToWorld,
+      sampleSketchOutlineUV,
+    } = ctx;
+
+    const guideLineGroup = new THREE.Group();
+    guideLineGroup.name = 'sketchup-inference-lines';
+    guideLineGroup.renderOrder = 980;
+    scene.add(guideLineGroup);
+
+    const markerWrap = document.createElement('div');
+    markerWrap.id = 'inference-marker';
+    markerWrap.className = 'inference-marker hidden';
+    markerWrap.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24"></svg>';
+    const markerSvg = markerWrap.querySelector('svg');
+    (viewportEl.parentElement || viewportEl).appendChild(markerWrap);
+
+    let endpoints = [];
+    let segments = [];
+    let centers = [];
+    let intersections = [];
+    let faceEdgeMap = new Map();
+
+    let axisLock = null;
+    let shiftLock = null;
+    let lastSnap = null;
+    let lastEdgeRef = null;
+    let lastFaceRef = null;
+
+    let hoverCandidate = null;
+    const wokenPoints = [];
+    let wokenEdge = null;
+
+    function clearGroup(g) {
+      while (g.children.length) {
+        const ch = g.children.pop();
+        if (ch.geometry && ch.geometry.dispose) ch.geometry.dispose();
+        if (ch.material && ch.material.dispose) ch.material.dispose();
+      }
+    }
+
+    function ptKey(p, prefix) {
+      return (prefix || '') + Math.round(p.x * 20) + ',' + Math.round(p.y * 20) + ',' + Math.round(p.z * 20);
+    }
+
+    function projectToScreen(vec3) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const v = vec3.clone().project(camera);
+      if (v.z > 1 || v.z < -1) return null;
+      return {
+        x: (v.x * 0.5 + 0.5) * rect.width,
+        y: (-v.y * 0.5 + 0.5) * rect.height,
+        ndcZ: v.z,
+      };
+    }
+
+    function pointToSegmentScreenDist(mx, my, a, b) {
+      const sa = projectToScreen(a);
+      const sb = projectToScreen(b);
+      if (!sa || !sb) return { dist: Infinity, t: 0 };
+      const dx = sb.x - sa.x, dy = sb.y - sa.y;
+      const l2 = dx * dx + dy * dy;
+      let t = l2 > 1e-4 ? ((mx - sa.x) * dx + (my - sa.y) * dy) / l2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const px = sa.x + dx * t, py = sa.y + dy * t;
+      return { dist: Math.hypot(mx - px, my - py), t };
+    }
+
+    function lineLineClosest(p1, d1, p2, d2, tol) {
+      const tMax = tol == null ? 0.08 : tol;
+      const w0 = p1.clone().sub(p2);
+      const a = d1.dot(d1), b = d1.dot(d2), c = d2.dot(d2);
+      const d = d1.dot(w0), e = d2.dot(w0);
+      const den = a * c - b * b;
+      if (Math.abs(den) < 1e-9) return null;
+      const s = (b * e - c * d) / den;
+      const t = (a * e - b * d) / den;
+      const c1 = p1.clone().addScaledVector(d1, s);
+      const c2 = p2.clone().addScaledVector(d2, t);
+      if (c1.distanceTo(c2) > tMax) return null;
+      return { pt: c1.add(c2).multiplyScalar(0.5), s, t };
+    }
+
+    function segmentSegmentIntersection(seg1, seg2) {
+      const d1 = seg1.b.clone().sub(seg1.a);
+      const d2 = seg2.b.clone().sub(seg2.a);
+      const res = lineLineClosest(seg1.a, d1, seg2.a, d2, 0.05);
+      if (!res) return null;
+      if (res.s > 0.02 && res.s < 0.98 && res.t > 0.02 && res.t < 0.98) {
+        return res.pt;
+      }
+      return null;
+    }
+
+    function rayIntersectPlane(e, planeOrigin, planeNormal) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const pl = new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal, planeOrigin);
+      const out = new THREE.Vector3();
+      return raycaster.ray.intersectPlane(pl, out) ? out : null;
+    }
+
+    function rebuildCache() {
+      endpoints = [];
+      segments = [];
+      centers = [];
+      intersections = [];
+      faceEdgeMap = new Map();
+
+      const seenPt = new Set();
+      const seenSeg = new Set();
+      const partMeshes = getPartMeshes();
+      const appState = getAppState();
+      const drawnSketches = getDrawnSketches ? getDrawnSketches() : [];
+      const faceSplitLoops = getFaceSplitLoops ? getFaceSplitLoops() : [];
+
+      function addPt(pos, partId, extra) {
+        const k = ptKey(pos, (partId || 'g') + ':');
+        if (seenPt.has(k)) return;
+        seenPt.add(k);
+        endpoints.push(Object.assign({ pos: pos.clone(), partId: partId || null, key: k }, extra || {}));
+      }
+
+      function addSeg(a, b, partId, extra) {
+        const len = a.distanceTo(b);
+        if (len < 1e-3) return null;
+        const ka = ptKey(a), kb = ptKey(b);
+        const ek = (partId || 'g') + ':' + (ka < kb ? ka + '|' + kb : kb + '|' + ka);
+        if (seenSeg.has(ek)) return null;
+        seenSeg.add(ek);
+        const mid = a.clone().add(b).multiplyScalar(0.5);
+        const dir = b.clone().sub(a).divideScalar(len);
+        const seg = Object.assign({ a: a.clone(), b: b.clone(), mid, dir, len, partId: partId || null, edgeKey: ek }, extra || {});
+        segments.push(seg);
+        addPt(a, partId, extra);
+        addPt(b, partId, extra);
+        return seg;
+      }
+
+      for (const [partId, entry] of partMeshes.entries()) {
+        if (entry.edges && entry.edges.geometry) {
+          const attr = entry.edges.geometry.getAttribute('position');
+          const arr = attr && attr.array;
+          if (arr) {
+            for (let i = 0; i < arr.length; i += 6) {
+              const a = new THREE.Vector3(arr[i], arr[i + 1], arr[i + 2]);
+              const b = new THREE.Vector3(arr[i + 3], arr[i + 4], arr[i + 5]);
+              addSeg(a, b, partId);
+            }
+          }
+        }
+      }
+
+      if (appState && Array.isArray(appState.parts)) {
+        for (const part of appState.parts) {
+          if (!part.visible || !partMeshes.has(part.id)) continue;
+          const partSegs = segments.filter(s => s.partId === part.id && !s.isSplitLoop);
+          for (const f of (part.faces || [])) {
+            if (!f.normal || !f.centroid) continue;
+            const c = new THREE.Vector3(f.centroid[0], f.centroid[1], f.centroid[2]);
+            const n = new THREE.Vector3(f.normal[0], f.normal[1], f.normal[2]).normalize();
+            centers.push({
+              pos: c,
+              kind: 'face_center',
+              label: 'Face Center',
+              partId: part.id,
+              faceIndex: f.index,
+            });
+            const fSegs = [];
+            for (const s of partSegs) {
+              const da = Math.abs(s.a.clone().sub(c).dot(n));
+              const db = Math.abs(s.b.clone().sub(c).dot(n));
+              if (da < 0.15 && db < 0.15) fSegs.push(s);
+            }
+            faceEdgeMap.set(part.id + ':' + f.index, fSegs);
+          }
+        }
+      }
+
+      for (const loop of faceSplitLoops) {
+        if (!loop || !loop.innerPoints || loop.innerPoints.length < 3) continue;
+        const pts3 = loop.innerPoints.map(([u, v]) =>
+          loop.planeOrigin.clone().addScaledVector(loop.uAxis, u).addScaledVector(loop.vAxis, v)
+        );
+        for (let i = 0; i < pts3.length; i++) {
+          const a = pts3[i], b = pts3[(i + 1) % pts3.length];
+          addSeg(a, b, loop.partId, { isSplitLoop: true, splitId: loop.id, faceIndex: loop.faceIndex });
+        }
+        const cx = pts3.reduce((s, p) => s + p.x, 0) / pts3.length;
+        const cy = pts3.reduce((s, p) => s + p.y, 0) / pts3.length;
+        const cz = pts3.reduce((s, p) => s + p.z, 0) / pts3.length;
+        centers.push({
+          pos: new THREE.Vector3(cx, cy, cz),
+          kind: 'center',
+          label: 'Center',
+          partId: loop.partId,
+          faceIndex: loop.faceIndex,
+          splitId: loop.id,
+        });
+      }
+
+      for (const sk of drawnSketches) {
+        if (!sk) continue;
+        if (sk.kind === 'circle' && sk.planeOrigin && uvToWorld) {
+          const c = uvToWorld(sk, sk.u || 0, sk.v || 0, 0);
+          centers.push({ pos: c, kind: 'center', label: 'Center', partId: sk.targetPartId || null, sketchId: sk.id });
+        }
+        if (sk.closed && sampleSketchOutlineUV && uvToWorld) {
+          const uv = sampleSketchOutlineUV(sk);
+          if (uv && uv.length >= 3) {
+            const pts3 = uv.map(([u, v]) => uvToWorld(sk, u, v, 0));
+            for (let i = 0; i < pts3.length; i++) {
+              addSeg(pts3[i], pts3[(i + 1) % pts3.length], sk.targetPartId || null, { sketchId: sk.id });
+            }
+          }
+        } else if (sk.worldPoints && sk.worldPoints.length >= 2) {
+          for (let i = 0; i < sk.worldPoints.length - 1; i++) {
+            addSeg(sk.worldPoints[i], sk.worldPoints[i + 1], sk.targetPartId || null, { sketchId: sk.id });
+          }
+        }
+      }
+
+      const maxCheck = Math.min(segments.length, 160);
+      const seenIx = new Set();
+      for (let i = 0; i < maxCheck; i++) {
+        for (let j = i + 1; j < maxCheck; j++) {
+          const ix = segmentSegmentIntersection(segments[i], segments[j]);
+          if (!ix) continue;
+          const k = ptKey(ix);
+          if (!seenIx.has(k)) {
+            seenIx.add(k);
+            intersections.push({ pos: ix, partId: segments[i].partId || segments[j].partId || null });
+          }
+        }
+      }
+
+      return { endpoints, segments, centers, intersections };
+    }
+
+    function getFaceEdges(partId, faceIndex) {
+      return faceEdgeMap.get(partId + ':' + faceIndex) || [];
+    }
+
+    function getPartEdges(partId) {
+      return segments.filter(s => s.partId === partId);
+    }
+
+    function recordHoverWake(snapObj) {
+      const now = performance.now();
+      if (!snapObj) {
+        hoverCandidate = null;
+        return;
+      }
+      const wakeable = snapObj.kind === 'origin' || snapObj.kind === 'endpoint' || snapObj.kind === 'midpoint' || snapObj.kind === 'center' || snapObj.kind === 'face_center';
+      if (snapObj.kind === 'edge' && snapObj.seg) {
+        lastEdgeRef = snapObj.seg;
+      }
+      if (snapObj.faceHit && snapObj.faceHit.face && snapObj.faceHit.face.normal) {
+        lastFaceRef = {
+          origin: snapObj.pos.clone(),
+          normal: new THREE.Vector3(...snapObj.faceHit.face.normal).normalize(),
+          partId: snapObj.faceHit.partId,
+          faceIndex: snapObj.faceHit.faceIndex,
+        };
+      }
+      if (wakeable) {
+        const key = ptKey(snapObj.pos, snapObj.kind + ':');
+        if (!hoverCandidate || hoverCandidate.key !== key) {
+          hoverCandidate = { key, pos: snapObj.pos.clone(), kind: snapObj.kind, label: snapObj.label, since: now };
+        } else if (now - hoverCandidate.since >= 250) {
+          const exists = wokenPoints.findIndex(w => w.key === key);
+          if (exists >= 0) wokenPoints.splice(exists, 1);
+          wokenPoints.unshift({ key, pos: snapObj.pos.clone(), label: snapObj.label, wokenAt: now });
+          if (wokenPoints.length > 3) wokenPoints.pop();
+        }
+      } else if (snapObj.kind === 'edge' && snapObj.seg) {
+        const key = 'edge:' + snapObj.seg.edgeKey;
+        if (!hoverCandidate || hoverCandidate.key !== key) {
+          hoverCandidate = { key, seg: snapObj.seg, since: now };
+        } else if (now - hoverCandidate.since >= 250) {
+          wokenEdge = snapObj.seg;
+        }
+      } else {
+        hoverCandidate = null;
+      }
+    }
+
+    function handleArrowKey(key) {
+      if (key === 'ArrowRight') {
+        axisLock = axisLock === 'x' ? null : 'x';
+        return axisLock;
+      }
+      if (key === 'ArrowLeft') {
+        axisLock = axisLock === 'y' ? null : 'y';
+        return axisLock;
+      }
+      if (key === 'ArrowUp') {
+        axisLock = axisLock === 'z' ? null : 'z';
+        return axisLock;
+      }
+      if (key === 'ArrowDown') {
+        if (axisLock === 'parallel') axisLock = 'perp';
+        else if (axisLock === 'perp') axisLock = 'face';
+        else if (axisLock === 'face') axisLock = null;
+        else axisLock = (wokenEdge || lastEdgeRef) ? 'parallel' : 'face';
+        return axisLock;
+      }
+      return undefined;
+    }
+
+    function handleShiftKey(isDown, anchorPt) {
+      if (!isDown) {
+        shiftLock = null;
+        return null;
+      }
+      if (shiftLock) return shiftLock;
+      if (lastSnap) {
+        if (lastSnap.axis && AXIS_META[lastSnap.axis]) {
+          const m = AXIS_META[lastSnap.axis];
+          shiftLock = {
+            kind: 'axis',
+            axis: lastSnap.axis,
+            origin: (anchorPt || lastSnap.axisOrigin || lastSnap.pos).clone(),
+            dir: new THREE.Vector3(...m.vec),
+            color: m.color,
+            label: m.label + ' (Locked)',
+          };
+          return shiftLock;
+        }
+        if (lastSnap.parallelDir) {
+          shiftLock = {
+            kind: lastSnap.kind === 'perp' ? 'perp' : 'parallel',
+            origin: (anchorPt || lastSnap.pos).clone(),
+            dir: lastSnap.parallelDir.clone().normalize(),
+            color: 0xd946ef,
+            label: (lastSnap.kind === 'perp' ? 'Perpendicular' : 'Parallel') + ' (Locked)',
+          };
+          return shiftLock;
+        }
+        if (lastSnap.kind === 'edge' && lastSnap.seg) {
+          shiftLock = {
+            kind: 'edge',
+            origin: lastSnap.seg.a.clone(),
+            dir: lastSnap.seg.dir.clone(),
+            color: 0xef4444,
+            label: 'On Edge (Locked)',
+          };
+          return shiftLock;
+        }
+        if (lastSnap.faceHit && lastSnap.faceHit.face && lastSnap.faceHit.face.normal) {
+          shiftLock = {
+            kind: 'plane',
+            origin: lastSnap.pos.clone(),
+            normal: new THREE.Vector3(...lastSnap.faceHit.face.normal).normalize(),
+            color: 0x3b82f6,
+            label: 'On Face (Locked)',
+          };
+          return shiftLock;
+        }
+      }
+      return null;
+    }
+
+    function unlockAll() {
+      axisLock = null;
+      shiftLock = null;
+    }
+
+    function getLockState() {
+      return { axisLock, shiftLock, wokenPoints: wokenPoints.slice(), wokenEdge };
+    }
+
+    function clearWoken() {
+      wokenPoints.length = 0;
+      wokenEdge = null;
+      hoverCandidate = null;
+    }
+
+    function projectOntoLine(pt, origin, dir) {
+      const t = pt.clone().sub(origin).dot(dir);
+      return origin.clone().addScaledVector(dir, t);
+    }
+
+    function rayClosestPointOnLine(e, lineOrigin, lineDir) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const rO = raycaster.ray.origin;
+      const rD = raycaster.ray.direction;
+      const w0 = lineOrigin.clone().sub(rO);
+      const a = lineDir.dot(lineDir), b = lineDir.dot(rD), c = rD.dot(rD);
+      const d = lineDir.dot(w0), eDot = rD.dot(w0);
+      const den = a * c - b * b;
+      if (Math.abs(den) < 1e-6) return lineOrigin.clone();
+      const t = (b * eDot - c * d) / den;
+      return lineOrigin.clone().addScaledVector(lineDir, t);
+    }
+
+    function snap(e, opts) {
+      opts = opts || {};
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const pxTol = opts.pxTol || 13;
+      const excludePartId = opts.excludePartId || null;
+      const anchorPt = opts.anchorPt ? opts.anchorPt.clone() : null;
+      const guides = getGuides ? getGuides() : [];
+      const prefs = getPrefs ? getPrefs() : { units: 'mm' };
+
+      let planeOrigin = opts.planeOrigin || null;
+      let planeNormal = opts.planeNormal || null;
+      if (!planeOrigin && shiftLock && shiftLock.kind === 'plane') {
+        planeOrigin = shiftLock.origin;
+        planeNormal = shiftLock.normal;
+      } else if (!planeOrigin && axisLock === 'face' && lastFaceRef) {
+        planeOrigin = lastFaceRef.origin;
+        planeNormal = lastFaceRef.normal;
+      }
+
+      function onPlane(pt) {
+        if (!planeOrigin || !planeNormal) return true;
+        return Math.abs(pt.clone().sub(planeOrigin).dot(planeNormal)) < 0.25;
+      }
+
+      let rawSnap = null;
+
+      // 1a. Origin (0,0,0) — highest priority magnetic snap
+      const originPt = new THREE.Vector3(0, 0, 0);
+      if (onPlane(originPt)) {
+        const sc = projectToScreen(originPt);
+        if (sc && Math.hypot(sc.x - mx, sc.y - my) <= 16) {
+          const fh0 = (!planeOrigin) ? pickFaceAtEvent(e) : null;
+          rawSnap = {
+            pos: originPt,
+            kind: 'origin',
+            label: 'Origin',
+            color: SNAP_COLORS.origin.num,
+            partId: null,
+            faceHit: (fh0 && (!excludePartId || fh0.partId !== excludePartId)) ? fh0 : null,
+          };
+        }
+      }
+
+      // 1b. Guide points & guide intersections
+      if (!rawSnap && guides.length) {
+        let bestDist = pxTol;
+        for (let i = 0; i < guides.length; i++) {
+          const g = guides[i];
+          const pts = [{ pos: g.origin, label: 'Guide Point' }];
+          if (g.refPt) pts.push({ pos: g.refPt, label: 'Guide Point' });
+          for (let j = i + 1; j < guides.length; j++) {
+            const ix = lineLineClosest(g.origin, g.dir, guides[j].origin, guides[j].dir, 0.05);
+            if (ix) pts.push({ pos: ix.pt, label: 'Intersection' });
+          }
+          for (const gp of pts) {
+            const sc = projectToScreen(gp.pos);
+            if (!sc) continue;
+            const d = Math.hypot(sc.x - mx, sc.y - my);
+            if (d < bestDist) {
+              bestDist = d;
+              rawSnap = {
+                pos: gp.pos.clone(),
+                kind: gp.label === 'Intersection' ? 'intersection' : 'guide_point',
+                label: gp.label,
+                color: gp.label === 'Intersection' ? SNAP_COLORS.intersection.num : SNAP_COLORS.guide_point.num,
+                partId: null,
+              };
+            }
+          }
+        }
+      }
+
+      // 1c. Endpoints
+      if (!rawSnap) {
+        let bestDist = pxTol;
+        for (const ep of endpoints) {
+          if (excludePartId && ep.partId === excludePartId) continue;
+          const sc = projectToScreen(ep.pos);
+          if (!sc) continue;
+          const d = Math.hypot(sc.x - mx, sc.y - my);
+          if (d < bestDist) {
+            bestDist = d;
+            rawSnap = {
+              pos: ep.pos.clone(),
+              kind: 'endpoint',
+              label: 'Endpoint',
+              color: SNAP_COLORS.endpoint.num,
+              partId: ep.partId,
+              isSplitLoop: !!ep.isSplitLoop,
+            };
+          }
+        }
+      }
+
+      // 1d. Midpoints
+      if (!rawSnap) {
+        let bestDist = Math.max(pxTol - 1, 11);
+        for (const seg of segments) {
+          if (excludePartId && seg.partId === excludePartId) continue;
+          const sc = projectToScreen(seg.mid);
+          if (!sc) continue;
+          const d = Math.hypot(sc.x - mx, sc.y - my);
+          if (d < bestDist) {
+            bestDist = d;
+            rawSnap = {
+              pos: seg.mid.clone(),
+              kind: 'midpoint',
+              label: 'Midpoint',
+              color: SNAP_COLORS.midpoint.num,
+              partId: seg.partId,
+              seg,
+            };
+          }
+        }
+      }
+
+      // 1e. Intersections
+      if (!rawSnap && intersections.length) {
+        let bestDist = pxTol;
+        for (const ix of intersections) {
+          if (excludePartId && ix.partId === excludePartId) continue;
+          const sc = projectToScreen(ix.pos);
+          if (!sc) continue;
+          const d = Math.hypot(sc.x - mx, sc.y - my);
+          if (d < bestDist) {
+            bestDist = d;
+            rawSnap = {
+              pos: ix.pos.clone(),
+              kind: 'intersection',
+              label: 'Intersection',
+              color: SNAP_COLORS.intersection.num,
+              partId: ix.partId,
+            };
+          }
+        }
+      }
+
+      // 1f. Centers
+      if (!rawSnap) {
+        const centerTol = opts.centerPxTol || Math.max(pxTol + 4, 17);
+        let bestDist = centerTol;
+        for (const c of centers) {
+          if (excludePartId && c.partId === excludePartId) continue;
+          const sc = projectToScreen(c.pos);
+          if (!sc) continue;
+          const d = Math.hypot(sc.x - mx, sc.y - my);
+          if (d < bestDist) {
+            bestDist = d;
+            rawSnap = {
+              pos: c.pos.clone(),
+              kind: c.kind,
+              label: c.label,
+              color: SNAP_COLORS.center.num,
+              partId: c.partId,
+              faceIndex: c.faceIndex,
+            };
+          }
+        }
+      }
+
+      // 2. Surface / Edge / Guide snaps
+      let hitFace = null;
+      let surfacePt = null;
+      if (!rawSnap) {
+        if (planeOrigin && planeNormal) {
+          surfacePt = rayIntersectPlane(e, planeOrigin, planeNormal);
+        } else {
+          const fh = pickFaceAtEvent(e);
+          if (fh && (!excludePartId || fh.partId !== excludePartId)) {
+            hitFace = fh;
+            surfacePt = fh.point.clone();
+          } else {
+            surfacePt = rayIntersectPlane(e, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
+          }
+        }
+
+        // 2a. On Edge
+        let bestEdgeDist = Math.min(pxTol, 11);
+        let bestSeg = null;
+        let bestEdgePt = null;
+        for (const seg of segments) {
+          if (excludePartId && seg.partId === excludePartId) continue;
+          const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
+          if (sd.dist < bestEdgeDist) {
+            bestEdgeDist = sd.dist;
+            bestSeg = seg;
+            bestEdgePt = seg.a.clone().lerp(seg.b, sd.t);
+          }
+        }
+        if (bestSeg && bestEdgePt) {
+          rawSnap = {
+            pos: bestEdgePt,
+            kind: 'edge',
+            label: 'On Edge',
+            color: SNAP_COLORS.edge.num,
+            partId: bestSeg.partId,
+            seg: bestSeg,
+            faceHit: hitFace,
+          };
+        }
+
+        // 2b. On Guide Line
+        if (!rawSnap && surfacePt && guides.length) {
+          for (const g of guides) {
+            const t = surfacePt.clone().sub(g.origin).dot(g.dir);
+            const cp = g.origin.clone().addScaledVector(g.dir, t);
+            const sc = projectToScreen(cp);
+            if (sc && Math.hypot(sc.x - mx, sc.y - my) < pxTol) {
+              rawSnap = {
+                pos: cp,
+                kind: 'guide',
+                label: 'On Guide',
+                color: SNAP_COLORS.guide.num,
+                partId: null,
+                faceHit: hitFace,
+              };
+              break;
+            }
+          }
+        }
+
+        // 2c. Ground X/Y axes when on Z=0 without anchor
+        if (!rawSnap && surfacePt && !anchorPt && (!hitFace || Math.abs(surfacePt.z) < 0.05)) {
+          const gp = rayIntersectPlane(e, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
+          if (gp) {
+            const axCands = [
+              { pos: new THREE.Vector3(gp.x, 0, 0), axis: 'x', label: 'On Red Axis', color: AXIS_META.x.color },
+              { pos: new THREE.Vector3(0, gp.y, 0), axis: 'y', label: 'On Green Axis', color: AXIS_META.y.color },
+            ];
+            let bestA = null, bestAD = 10;
+            for (const c of axCands) {
+              const sc = projectToScreen(c.pos);
+              if (!sc) continue;
+              const d = Math.hypot(sc.x - mx, sc.y - my);
+              if (d < bestAD) { bestAD = d; bestA = c; }
+            }
+            if (bestA) {
+              rawSnap = {
+                pos: bestA.pos,
+                kind: 'axis',
+                axis: bestA.axis,
+                axisOrigin: originPt.clone(),
+                label: bestA.label,
+                color: bestA.color,
+                partId: null,
+                faceHit: hitFace,
+              };
+            }
+          }
+        }
+
+        // 2d. On Face or Ground fallback
+        if (!rawSnap && surfacePt) {
+          const pt = surfacePt.clone();
+          if (!e.altKey && !hitFace && !planeNormal) {
+            const step = prefs.units === 'in' ? 3.175 : 1.0;
+            pt.x = Math.round(pt.x / step) * step;
+            pt.y = Math.round(pt.y / step) * step;
+            pt.z = 0;
+          }
+          rawSnap = {
+            pos: pt,
+            kind: hitFace ? 'face' : 'ground',
+            label: hitFace ? 'On Face' : 'Ground',
+            color: hitFace ? SNAP_COLORS.face.num : SNAP_COLORS.ground.num,
+            partId: hitFace ? hitFace.partId : null,
+            faceHit: hitFace,
+          };
+        }
+      }
+
+      if (!rawSnap) {
+        lastSnap = null;
+        return null;
+      }
+
+      if (!rawSnap.faceHit && !planeOrigin && rawSnap.kind !== 'ground') {
+        const fh = pickFaceAtEvent(e);
+        if (fh && (!excludePartId || fh.partId !== excludePartId)) {
+          rawSnap.faceHit = fh;
+        }
+      }
+
+      // 3. Apply Locks (Arrow-Key Axis Lock or Shift-Lock)
+      const lockBase = anchorPt || (shiftLock ? shiftLock.origin : null);
+      const refIsGeometry = ['origin', 'endpoint', 'midpoint', 'center', 'face_center', 'intersection'].includes(rawSnap.kind);
+
+      if (shiftLock && (shiftLock.kind === 'axis' || shiftLock.kind === 'edge' || shiftLock.kind === 'parallel' || shiftLock.kind === 'perp')) {
+        const projected = refIsGeometry
+          ? projectOntoLine(rawSnap.pos, shiftLock.origin, shiftLock.dir)
+          : (rayClosestPointOnLine(e, shiftLock.origin, shiftLock.dir) || projectOntoLine(rawSnap.pos, shiftLock.origin, shiftLock.dir));
+        if (refIsGeometry && rawSnap.pos.distanceTo(projected) > 0.05) {
+          rawSnap.fromPointLine = { from: rawSnap.pos.clone(), to: projected.clone(), color: shiftLock.color, dashed: true };
+        }
+        rawSnap.pos = projected;
+        rawSnap.locked = true;
+        rawSnap.axis = shiftLock.axis || null;
+        rawSnap.axisLine = { from: shiftLock.origin.clone(), to: projected.clone(), color: shiftLock.color, dashed: false, locked: true };
+        rawSnap.label = refIsGeometry ? (rawSnap.label + ' · ' + shiftLock.label) : shiftLock.label;
+        rawSnap.color = shiftLock.color;
+      } else if (axisLock && lockBase) {
+        if (AXIS_META[axisLock]) {
+          const m = AXIS_META[axisLock];
+          const dir = new THREE.Vector3(...m.vec);
+          const projected = refIsGeometry
+            ? projectOntoLine(rawSnap.pos, lockBase, dir)
+            : (rayClosestPointOnLine(e, lockBase, dir) || projectOntoLine(rawSnap.pos, lockBase, dir));
+          if (refIsGeometry && rawSnap.pos.distanceTo(projected) > 0.05) {
+            rawSnap.fromPointLine = { from: rawSnap.pos.clone(), to: projected.clone(), color: m.color, dashed: true };
+          }
+          rawSnap.pos = projected;
+          rawSnap.locked = true;
+          rawSnap.axis = axisLock;
+          rawSnap.axisOrigin = lockBase.clone();
+          rawSnap.axisLine = { from: lockBase.clone(), to: projected.clone(), color: m.color, dashed: false, locked: true };
+          rawSnap.label = m.label + ' (Locked)';
+          rawSnap.color = m.color;
+        } else if ((axisLock === 'parallel' || axisLock === 'perp') && (wokenEdge || lastEdgeRef)) {
+          const ref = wokenEdge || lastEdgeRef;
+          let dir = ref.dir.clone();
+          if (axisLock === 'perp') {
+            const n = planeNormal ? planeNormal.clone().normalize() : new THREE.Vector3(0, 0, 1);
+            dir = new THREE.Vector3().crossVectors(n, dir).normalize();
+            if (dir.lengthSq() < 1e-4) dir = new THREE.Vector3(1, 0, 0);
+          }
+          const projected = rayClosestPointOnLine(e, lockBase, dir) || projectOntoLine(rawSnap.pos, lockBase, dir);
+          rawSnap.pos = projected;
+          rawSnap.locked = true;
+          rawSnap.parallelDir = dir;
+          rawSnap.axisLine = { from: lockBase.clone(), to: projected.clone(), color: 0xd946ef, dashed: false, locked: true };
+          rawSnap.label = axisLock === 'perp' ? 'Perpendicular (Locked)' : 'Parallel (Locked)';
+          rawSnap.color = 0xd946ef;
+        }
+      } else if (anchorPt && !e.altKey) {
+        // 4. Automatic Linear Inferences from anchorPt (RGB Axes, Parallel/Perp)
+        const delta = rawSnap.pos.clone().sub(anchorPt);
+        const len = delta.length();
+        if (len > 0.2) {
+          let bestAx = null;
+          let bestPx = 11;
+          for (const key of ['x', 'y', 'z']) {
+            const m = AXIS_META[key];
+            const dir = new THREE.Vector3(...m.vec);
+            if (planeNormal && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
+            const proj = projectOntoLine(rawSnap.pos, anchorPt, dir);
+            const sc = projectToScreen(proj);
+            if (!sc) continue;
+            const px = Math.hypot(sc.x - mx, sc.y - my);
+            const angCos = Math.abs(delta.clone().normalize().dot(dir));
+            if (px < bestPx && angCos > 0.93) {
+              bestPx = px;
+              bestAx = { key, proj, meta: m };
+            }
+          }
+          if (bestAx) {
+            if (!refIsGeometry) {
+              rawSnap.pos = bestAx.proj;
+              rawSnap.kind = 'axis';
+              rawSnap.label = bestAx.meta.label;
+              rawSnap.color = bestAx.meta.color;
+            } else {
+              rawSnap.label = rawSnap.label + ' · ' + bestAx.meta.label;
+            }
+            rawSnap.axis = bestAx.key;
+            rawSnap.axisOrigin = anchorPt.clone();
+            rawSnap.axisLine = { from: anchorPt.clone(), to: rawSnap.pos.clone(), color: bestAx.meta.color, dashed: false };
+          } else if (wokenEdge || opts.refEdge) {
+            const ref = opts.refEdge || wokenEdge;
+            const n = planeNormal ? planeNormal.clone().normalize() : new THREE.Vector3(0, 0, 1);
+            const parDir = ref.dir.clone().normalize();
+            const perpDir = new THREE.Vector3().crossVectors(n, parDir).normalize();
+            const cands = [{ kind: 'parallel', dir: parDir, label: 'Parallel to Edge' }];
+            if (perpDir.lengthSq() > 0.5) cands.push({ kind: 'perp', dir: perpDir, label: 'Perpendicular to Edge' });
+            for (const c of cands) {
+              const proj = projectOntoLine(rawSnap.pos, anchorPt, c.dir);
+              const sc = projectToScreen(proj);
+              if (sc && Math.hypot(sc.x - mx, sc.y - my) < 10 && Math.abs(delta.clone().normalize().dot(c.dir)) > 0.96) {
+                if (!refIsGeometry) {
+                  rawSnap.pos = proj;
+                  rawSnap.kind = c.kind;
+                  rawSnap.label = c.label;
+                  rawSnap.color = 0xd946ef;
+                } else {
+                  rawSnap.label = rawSnap.label + ' · ' + c.label;
+                }
+                rawSnap.parallelDir = c.dir;
+                rawSnap.axisLine = { from: anchorPt.clone(), to: rawSnap.pos.clone(), color: 0xd946ef, dashed: false };
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      // 5. Hover-to-Wake 'From Point' Dotted Alignment Lines
+      if (!rawSnap.fromPointLine && wokenPoints.length && !rawSnap.locked) {
+        for (const wp of wokenPoints) {
+          if (wp.pos.distanceTo(rawSnap.pos) < 0.5) continue;
+          for (const key of ['x', 'y', 'z']) {
+            const m = AXIS_META[key];
+            const dir = new THREE.Vector3(...m.vec);
+            if (planeNormal && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
+            const proj = projectOntoLine(rawSnap.pos, wp.pos, dir);
+            const sc = projectToScreen(proj);
+            if (!sc) continue;
+            if (Math.hypot(sc.x - mx, sc.y - my) < 9) {
+              if (!refIsGeometry) {
+                rawSnap.pos = proj;
+                rawSnap.label = 'From Point · ' + m.label;
+                rawSnap.color = m.color;
+              }
+              rawSnap.fromPointLine = { from: wp.pos.clone(), to: rawSnap.pos.clone(), color: m.color, dashed: true };
+              break;
+            }
+          }
+          if (rawSnap.fromPointLine) break;
+        }
+      }
+
+      recordHoverWake(rawSnap);
+      lastSnap = rawSnap;
+      return rawSnap;
+    }
+
+    function checkSquare(u0, v0, u1, v1, planeOrigin, uAxis, vAxis, normal) {
+      const du = u1 - u0;
+      const dv = v1 - v0;
+      const aw = Math.abs(du), ah = Math.abs(dv);
+      const maxD = Math.max(aw, ah);
+      if (maxD < 1.0) return { isSquare: false, u1, v1 };
+      const diff = Math.abs(aw - ah);
+      if (diff <= Math.max(1.5, maxD * 0.055)) {
+        const s = (aw + ah) * 0.5;
+        const nu1 = u0 + (du >= 0 ? s : -s);
+        const nv1 = v0 + (dv >= 0 ? s : -s);
+        const p0 = planeOrigin.clone().addScaledVector(uAxis, u0).addScaledVector(vAxis, v0).addScaledVector(normal, 0.22);
+        const p1 = planeOrigin.clone().addScaledVector(uAxis, nu1).addScaledVector(vAxis, nv1).addScaledVector(normal, 0.22);
+        return {
+          isSquare: true,
+          u1: nu1,
+          v1: nv1,
+          diagLine: { from: p0, to: p1, color: 0x0f172a, dashed: true },
+        };
+      }
+      return { isSquare: false, u1, v1 };
+    }
+
+    function pickSubEntity(e, opts) {
+      opts = opts || {};
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const vTol = opts.vertexTol || 10;
+      const eTol = opts.edgeTol || 8;
+
+      // Pre-check frontmost visible face world distance to ignore occluded back-side vertices/edges
+      const fh = pickFaceAtEvent(e);
+      const faceDist = (fh && fh.point) ? camera.position.distanceTo(fh.point) : Infinity;
+
+      // 1. Vertex (highest priority, visible)
+      let bestV = null, bestVD = vTol;
+      for (const ep of endpoints) {
+        const sc = projectToScreen(ep.pos);
+        if (!sc) continue;
+        if (camera.position.distanceTo(ep.pos) > faceDist + Math.max(3.0, faceDist * 0.025)) continue;
+        const d = Math.hypot(sc.x - mx, sc.y - my);
+        if (d < bestVD) { bestVD = d; bestV = ep; }
+      }
+      if (bestV) {
+        return { kind: 'vertex', pos: bestV.pos.clone(), partId: bestV.partId, key: bestV.key, isSplitLoop: !!bestV.isSplitLoop };
+      }
+
+      // 2. Edge (visible)
+      let bestE = null, bestED = eTol;
+      for (const seg of segments) {
+        const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
+        if (sd.dist < bestED) {
+          const hitPt = seg.a.clone().lerp(seg.b, sd.t);
+          if (camera.position.distanceTo(hitPt) > faceDist + Math.max(3.0, faceDist * 0.025)) continue;
+          bestED = sd.dist;
+          bestE = seg;
+        }
+      }
+      if (bestE) {
+        return {
+          kind: 'edge',
+          partId: bestE.partId,
+          edgeKey: bestE.edgeKey,
+          a: bestE.a.clone(),
+          b: bestE.b.clone(),
+          mid: bestE.mid.clone(),
+          seg: bestE,
+          isSplitLoop: !!bestE.isSplitLoop,
+          splitId: bestE.splitId || null,
+        };
+      }
+
+      // 3. Face
+      if (fh) {
+        return {
+          kind: 'face',
+          partId: fh.partId,
+          faceIndex: fh.faceIndex,
+          face: fh.face,
+          point: fh.point,
+        };
+      }
+      return null;
+    }
+
+    function addGuideLine(from, to, color, dashed, bold) {
+      const geom = new THREE.BufferGeometry().setFromPoints([from, to]);
+      let mat;
+      if (dashed) {
+        mat = new THREE.LineDashedMaterial({ color, dashSize: 3.5, gapSize: 2.5, depthTest: false, transparent: true, opacity: 0.92 });
+      } else {
+        mat = new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, opacity: bold ? 1.0 : 0.9 });
+      }
+      const ln = new THREE.Line(geom, mat);
+      if (dashed) ln.computeLineDistances();
+      ln.renderOrder = 985;
+      guideLineGroup.add(ln);
+    }
+
+    function renderMarkerSvg(kind, hex) {
+      if (kind === 'origin') {
+        return '<circle cx="12" cy="12" r="7" fill="#ffffff" stroke="#f59e0b" stroke-width="2.5"/><circle cx="12" cy="12" r="3" fill="#f59e0b"/>';
+      }
+      if (kind === 'endpoint') {
+        return '<circle cx="12" cy="12" r="5" fill="#22c55e" stroke="#0f172a" stroke-width="1.8"/>';
+      }
+      if (kind === 'midpoint') {
+        return '<circle cx="12" cy="12" r="5" fill="#06b6d4" stroke="#0f172a" stroke-width="1.8"/>';
+      }
+      if (kind === 'center' || kind === 'face_center') {
+        return '<circle cx="12" cy="12" r="6" fill="none" stroke="#10b981" stroke-width="2"/><circle cx="12" cy="12" r="2.2" fill="#06b6d4"/>';
+      }
+      if (kind === 'intersection' || kind === 'guide_point') {
+        return '<path d="M7 7L17 17M17 7L7 17" stroke="' + hex + '" stroke-width="2.5" stroke-linecap="round"/>';
+      }
+      if (kind === 'edge') {
+        return '<rect x="7" y="7" width="10" height="10" fill="#ef4444" stroke="#0f172a" stroke-width="1.8"/>';
+      }
+      if (kind === 'face') {
+        return '<polygon points="12,5 19,12 12,19 5,12" fill="#3b82f6" stroke="#0f172a" stroke-width="1.6"/>';
+      }
+      return '<circle cx="12" cy="12" r="4.5" fill="' + hex + '" stroke="#0f172a" stroke-width="1.5"/>';
+    }
+
+    function renderVisuals(snapObj, e, extra) {
+      clearGroup(guideLineGroup);
+      if (!snapObj) {
+        markerWrap.classList.add('hidden');
+        if (snapBadgeEl) snapBadgeEl.classList.add('hidden');
+        return;
+      }
+
+      if (snapObj.axisLine) {
+        addGuideLine(snapObj.axisLine.from, snapObj.axisLine.to, snapObj.axisLine.color, !!snapObj.axisLine.dashed, !!snapObj.axisLine.locked);
+      }
+      if (snapObj.fromPointLine) {
+        addGuideLine(snapObj.fromPointLine.from, snapObj.fromPointLine.to, snapObj.fromPointLine.color, true, false);
+      }
+      if (extra && extra.diagLine) {
+        addGuideLine(extra.diagLine.from, extra.diagLine.to, extra.diagLine.color, true, false);
+      }
+
+      const sc = projectToScreen(snapObj.pos);
+      const hex = '#' + (snapObj.color != null ? snapObj.color.toString(16).padStart(6, '0') : '3b82f6');
+      if (sc && snapObj.kind !== 'ground') {
+        markerSvg.innerHTML = renderMarkerSvg(snapObj.kind, hex);
+        markerWrap.style.left = sc.x + 'px';
+        markerWrap.style.top = sc.y + 'px';
+        markerWrap.classList.remove('hidden');
+      } else {
+        markerWrap.classList.add('hidden');
+      }
+
+      if (snapBadgeEl) {
+        const badgeText = (extra && extra.badgeOverride) ? extra.badgeOverride : snapObj.label;
+        const showBadge = snapObj.kind !== 'ground' && badgeText && (e || sc);
+        if (showBadge) {
+          const rect = viewportEl.getBoundingClientRect();
+          const bx = e ? (e.clientX - rect.left) : sc.x;
+          const by = e ? (e.clientY - rect.top) : sc.y;
+          snapBadgeEl.innerHTML = '<span class="snap-dot-pip" style="background:' + hex + '"></span>' + badgeText;
+          snapBadgeEl.style.left = bx + 'px';
+          snapBadgeEl.style.top = by + 'px';
+          snapBadgeEl.classList.remove('hidden');
+        } else {
+          snapBadgeEl.classList.add('hidden');
+        }
+      }
+    }
+
+    function clearVisuals() {
+      clearGroup(guideLineGroup);
+      markerWrap.classList.add('hidden');
+      if (snapBadgeEl) snapBadgeEl.classList.add('hidden');
+    }
+
+    return {
+      rebuildCache,
+      snap,
+      pickSubEntity,
+      checkSquare,
+      renderVisuals,
+      clearVisuals,
+      handleArrowKey,
+      handleShiftKey,
+      unlockAll,
+      clearWoken,
+      getLockState,
+      getFaceEdges,
+      getPartEdges,
+      getCache: () => ({ endpoints, segments, centers, intersections }),
+      AXIS_META,
+      SNAP_COLORS,
+    };
+  }
+
+  global.SketchUpInference = { createEngine, AXIS_META, SNAP_COLORS };
+})(window);
+
+}
+
 
 const MM_PER_IN = 25.4;
 const PREFS_KEY = 'chipcad.prefs.v3';
@@ -432,7 +1518,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 }, true);
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
-// ---- SketchUp-style zoom-to-cursor (responsive, never stalls near the orbit target) ----
+// ---- SketchUp-style zoom-to-cursor (pins exact 3D cursor point at same screen pixel) ----
 controls.enableZoom = false;
 camera.near = 0.2;
 camera.updateProjectionMatrix();
@@ -445,36 +1531,50 @@ renderer.domElement.addEventListener('wheel', (e) => {
   else if (e.deltaMode === 2) notches *= 100;
   const steps = Math.max(-4, Math.min(4, notches / 100)) || Math.sign(notches);
   if (!steps) return;
-  // Cursor hit point: part mesh, else ground plane, else along ray at camera-target distance.
+
+  // Always read fresh canvas bounding rect (accounts for toolbars/side panels).
   const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
   pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointerNdc, camera);
+
+  // 1. Part meshes first, 2. Z=0 ground plane (guarded against grazing horizon hits),
+  // 3. Fallback to view-perpendicular plane through controls.target.
+  const camToTargetDist = Math.max(camera.position.distanceTo(controls.target), 1.0);
   const meshes = Array.from(partMeshes.values()).map(v => v.mesh);
   const hits = raycaster.intersectObjects(meshes, false);
   let hitPt = hits.length ? hits[0].point.clone() : null;
-  if (!hitPt) {
+  if (!hitPt && Math.abs(raycaster.ray.direction.z) > 0.08) {
     const gp = new THREE.Vector3();
-    if (raycaster.ray.intersectPlane(_groundPlane, gp)) hitPt = gp;
+    if (raycaster.ray.intersectPlane(_groundPlane, gp)) {
+      const gpDist = gp.distanceTo(camera.position);
+      if (gpDist > 0.1 && gpDist < Math.max(camToTargetDist * 6, 4000)) {
+        hitPt = gp;
+      }
+    }
   }
-  if (!hitPt) hitPt = raycaster.ray.at(camera.position.distanceTo(controls.target), new THREE.Vector3());
+  if (!hitPt) {
+    const viewDir = new THREE.Vector3();
+    camera.getWorldDirection(viewDir);
+    const fallbackPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(viewDir, controls.target);
+    const fp = new THREE.Vector3();
+    if (raycaster.ray.intersectPlane(fallbackPlane, fp)) hitPt = fp;
+    else hitPt = raycaster.ray.at(camToTargetDist, new THREE.Vector3());
+  }
 
-  const camToHit = hitPt.clone().sub(camera.position);
-  const dist = camToHit.length();
-  if (dist < 1e-6) return;
-  const dir = camToHit.clone().divideScalar(dist);
-  // ~18% of distance per notch, with a minimum step so fine zoom never stalls.
-  let stepLen = dist * (1 - Math.pow(0.82, Math.abs(steps)));
-  stepLen = Math.max(stepLen, 0.4 * Math.abs(steps));
+  // Uniform radial scale around hitPt for BOTH camera.position and controls.target:
+  // preserves camera orientation identically so hitPt stays pinned at the exact same screen pixel.
   const zoomIn = steps < 0;
-  let move = zoomIn ? stepLen : -stepLen;
-  if (zoomIn && dist - move < 0.3) move = Math.max(0, dist - 0.3);
-  if (Math.abs(move) < 1e-6) return;
-  const shift = dir.multiplyScalar(move);
-  camera.position.add(shift);
-  // Pull the orbit target toward the cursor hit so orbiting pivots near what you zoomed into.
-  const tShift = hitPt.clone().sub(controls.target).multiplyScalar(zoomIn ? 0.35 : 0.15);
-  controls.target.add(tShift).add(shift);
+  let k = zoomIn ? Math.pow(0.84, Math.abs(steps)) : Math.pow(1 / 0.84, Math.abs(steps));
+  const distToHit = camera.position.distanceTo(hitPt);
+  const newDistToHit = distToHit * k;
+  if (zoomIn && newDistToHit < 0.5) k = Math.max(0.5 / Math.max(distToHit, 1e-6), 0.1);
+  if (!zoomIn && newDistToHit > 60000) k = Math.min(60000 / Math.max(distToHit, 1e-6), 1.0);
+  if (Math.abs(k - 1) < 1e-5) return;
+
+  camera.position.sub(hitPt).multiplyScalar(k).add(hitPt);
+  controls.target.sub(hitPt).multiplyScalar(k).add(hitPt);
   controls.update();
 }, { passive: false });
 
@@ -1028,7 +2128,210 @@ let snapEndpoints = [];
 let snapSegments = [];
 let snapFaceCenters = []; // { pos, partId, faceIndex }
 
+// ---- v0.1.5a: Unified Inference Engine, Sub-Entity Selection & Persistent Offset Split Loops ----
+const faceSplitGroup = new THREE.Group();
+faceSplitGroup.name = 'face-split-loops';
+scene.add(faceSplitGroup);
+
+let faceSplitLoops = [];       // [{ id, partId, faceIndex, planeOrigin, uAxis, vAxis, normal, outerPoints, innerPoints, distMm }]
+let splitLoopUndoStack = [];
+let splitLoopRedoStack = [];
+let selectedEdges = [];        // [{ partId, edgeKey, a, b, isSplitLoop, splitId }]
+let selectedFaces = [];        // [{ partId, faceIndex, face, splitLoop?, splitRegion? }]
+let hoveredSubEntity = null;   // { kind: 'vertex'|'edge'|'face', ... }
+let lastSelectClick = null;    // { time, x, y, count, partId, faceIndex, edgeKey }
+let inferenceEngine = null;
+
+function ensureInferenceEngine() {
+  if (inferenceEngine || !window.SketchUpInference) return inferenceEngine;
+  inferenceEngine = window.SketchUpInference.createEngine({
+    THREE,
+    scene,
+    camera,
+    renderer,
+    viewportEl,
+    snapBadgeEl,
+    raycaster,
+    getPartMeshes: () => partMeshes,
+    getAppState: () => appState,
+    getDrawnSketches: () => (typeof drawnSketches !== 'undefined' ? drawnSketches : []),
+    getFaceSplitLoops: () => faceSplitLoops,
+    getGuides: () => (typeof constructionGuides !== 'undefined' ? constructionGuides : []),
+    getPrefs: () => prefs,
+    pickFaceAtEvent: (ev) => pickFaceAtEvent(ev),
+    uvToWorld: (sk, u, v, lift) => (typeof uvToWorld === 'function' ? uvToWorld(sk, u, v, lift) : sk.planeOrigin.clone().addScaledVector(sk.uAxis, u).addScaledVector(sk.vAxis, v)),
+    sampleSketchOutlineUV: (sk) => sampleSketchOutlineUV(sk),
+  });
+  return inferenceEngine;
+}
+
+function pointInPoly2D(u, v, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    const intersect = ((yi > v) !== (yj > v)) && (u < ((xj - xi) * (v - yi)) / (yj - yi + 1e-12) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function getSplitLoopsForFace(partId, faceIndex) {
+  return faceSplitLoops.filter(l => l.partId === partId && l.faceIndex === faceIndex);
+}
+
+function pickSplitRegionOnFace(hit) {
+  if (!hit || !hit.point) return null;
+  const loops = getSplitLoopsForFace(hit.partId, hit.faceIndex);
+  if (!loops.length) return null;
+  const sorted = loops.slice().sort((a, b) => Math.abs(signedArea2D(a.innerPoints)) - Math.abs(signedArea2D(b.innerPoints)));
+  for (const loop of sorted) {
+    const rel = hit.point.clone().sub(loop.planeOrigin);
+    const u = rel.dot(loop.uAxis);
+    const v = rel.dot(loop.vAxis);
+    if (pointInPoly2D(u, v, loop.innerPoints)) {
+      return { region: 'inner', loop };
+    }
+  }
+  return { region: 'outer', loop: sorted[sorted.length - 1] };
+}
+
+function renderFaceSplitLoops() {
+  clearGroup(faceSplitGroup);
+  for (const loop of faceSplitLoops) {
+    if (!partMeshes.has(loop.partId)) continue;
+    const pts3 = loop.innerPoints.map(([u, v]) =>
+      loop.planeOrigin.clone()
+        .addScaledVector(loop.uAxis, u)
+        .addScaledVector(loop.vAxis, v)
+        .addScaledVector(loop.normal, 0.16)
+    );
+    if (pts3.length >= 3) pts3.push(pts3[0].clone());
+    const ln = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts3),
+      new THREE.LineBasicMaterial({ color: 0x0f172a, depthTest: true })
+    );
+    ln.renderOrder = 915;
+    ln.userData.splitId = loop.id;
+    faceSplitGroup.add(ln);
+  }
+}
+
+function cloneSplitLoops(arr) {
+  return arr.map(l => ({
+    ...l,
+    planeOrigin: l.planeOrigin.clone(),
+    uAxis: l.uAxis.clone(),
+    vAxis: l.vAxis.clone(),
+    normal: l.normal.clone(),
+    outerPoints: l.outerPoints.map(p => [p[0], p[1]]),
+    innerPoints: l.innerPoints.map(p => [p[0], p[1]]),
+  }));
+}
+
+function commitOffsetSplitLoop(src, newPts, distMm) {
+  splitLoopUndoStack.push(cloneSplitLoops(faceSplitLoops));
+  if (splitLoopUndoStack.length > 40) splitLoopUndoStack.shift();
+  splitLoopRedoStack = [];
+
+  const outerPts = sampleSketchOutlineUV(src);
+  const loop = {
+    id: 'split_' + (nextLocalId++),
+    partId: src.targetPartId || null,
+    faceIndex: src.faceIndex != null ? src.faceIndex : null,
+    planeOrigin: src.planeOrigin.clone(),
+    uAxis: src.uAxis.clone(),
+    vAxis: src.vAxis.clone(),
+    normal: src.normal.clone(),
+    outerPoints: outerPts.map(p => [p[0], p[1]]),
+    innerPoints: newPts.map(p => [p[0], p[1]]),
+    distMm,
+  };
+  faceSplitLoops.push(loop);
+  selectedFace = null;
+  selectedFaces = [];
+  renderFaceSplitLoops();
+  rebuildSnapCache();
+  refreshHighlights();
+  clearGroup(sketchGroup);
+  clearGroup(toolPreviewGroup);
+  setDragReadout(null);
+  showToast('Offset split loop created (' + (distMm >= 0 ? '+' : '') + fmtLenUnit(distMm) + ') — switch to Push/Pull (P) to extrude inner or outer face');
+  return loop;
+}
+
+function buildSplitRegionOverlay(loop, region, colorHex, opacity) {
+  if (!loop) return null;
+  const outer = loop.outerPoints;
+  const inner = loop.innerPoints;
+  if (!inner || inner.length < 3) return null;
+  const shape = new THREE.Shape();
+  if (region === 'inner') {
+    shape.moveTo(inner[0][0], inner[0][1]);
+    for (let i = 1; i < inner.length; i++) shape.lineTo(inner[i][0], inner[i][1]);
+    shape.closePath();
+  } else {
+    if (!outer || outer.length < 3) return null;
+    shape.moveTo(outer[0][0], outer[0][1]);
+    for (let i = 1; i < outer.length; i++) shape.lineTo(outer[i][0], outer[i][1]);
+    shape.closePath();
+    const hole = new THREE.Path();
+    hole.moveTo(inner[0][0], inner[0][1]);
+    for (let i = 1; i < inner.length; i++) hole.lineTo(inner[i][0], inner[i][1]);
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+  const geom2d = new THREE.ShapeGeometry(shape);
+  const posAttr = geom2d.getAttribute('position');
+  const pos3 = new Float32Array(posAttr.count * 3);
+  for (let i = 0; i < posAttr.count; i++) {
+    const u = posAttr.getX(i), v = posAttr.getY(i);
+    const p = loop.planeOrigin.clone()
+      .addScaledVector(loop.uAxis, u)
+      .addScaledVector(loop.vAxis, v)
+      .addScaledVector(loop.normal, 0.22);
+    pos3[i * 3] = p.x; pos3[i * 3 + 1] = p.y; pos3[i * 3 + 2] = p.z;
+  }
+  geom2d.setAttribute('position', new THREE.BufferAttribute(pos3, 3));
+  geom2d.computeVertexNormals();
+  const mat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity,
+    side: THREE.DoubleSide,
+    depthTest: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  return new THREE.Mesh(geom2d, mat);
+}
+
+function buildEdgeHighlight(a, b, colorHex) {
+  const grp = new THREE.Group();
+  const dir = b.clone().sub(a);
+  const len = dir.length();
+  if (len < 1e-4) return grp;
+  const rad = Math.max(camera.position.distanceTo(a.clone().add(b).multiplyScalar(0.5)) * 0.0028, 0.28);
+  const cylGeom = new THREE.CylinderGeometry(rad, rad, len, 6, 1, false);
+  const cylMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false, transparent: true, opacity: 0.92 });
+  const mesh = new THREE.Mesh(cylGeom, cylMat);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().divideScalar(len));
+  mesh.renderOrder = 955;
+  grp.add(mesh);
+  return grp;
+}
+
 function rebuildSnapCache() {
+  const eng = ensureInferenceEngine();
+  if (eng) {
+    const cache = eng.rebuildCache();
+    snapEndpoints = cache.endpoints;
+    snapSegments = cache.segments;
+    snapFaceCenters = cache.centers.filter(c => c.kind === 'face_center');
+    return;
+  }
   snapEndpoints = [];
   snapSegments = [];
   snapFaceCenters = [];
@@ -1167,6 +2470,8 @@ function originAxisSnap(e, mx, my, planeOrigin, planeNormal, hitFace) {
 }
 
 function findSnap(e, opts = {}) {
+  const eng = ensureInferenceEngine();
+  if (eng) return eng.snap(e, opts);
   const rect = renderer.domElement.getBoundingClientRect();
   const mx = e.clientX - rect.left;
   const my = e.clientY - rect.top;
@@ -1325,7 +2630,13 @@ function findSnap(e, opts = {}) {
   return null;
 }
 
-function showSnapVisual(snap, e) {
+function showSnapVisual(snap, e, extra = null) {
+  const eng = ensureInferenceEngine();
+  if (eng) {
+    snapDotMesh.visible = false;
+    eng.renderVisuals(snap, e, extra);
+    return;
+  }
   if (!snap) {
     snapDotMesh.visible = false;
     snapBadgeEl.classList.add('hidden');
@@ -1393,6 +2704,9 @@ function sampleSketchOutlineUV(sk) {
       pts.push([sk.u + Math.cos(a) * sk.radius, sk.v + Math.sin(a) * sk.radius]);
     }
     return pts;
+  }
+  if (sk.kind === 'split_ring') {
+    return (sk.outerPoints || []).slice();
   }
   if (sk.kind === 'polygon') {
     return (sk.points || []).slice();
@@ -1684,6 +2998,35 @@ function resolveSketchExtrudeMode(sk, deltaMm, forceNew) {
 }
 
 async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough = false) {
+  if (sk && sk.kind === 'split_ring') {
+    const mode = resolveSketchExtrudeMode(sk, deltaMm, forceNew);
+    const outer = sk.outerPoints;
+    const inner = sk.innerPoints;
+    if (deltaMm > 0 || mode === 'add' || mode === 'new') {
+      const ok1 = await commitSketchExtrude({
+        kind: 'polygon', planeOrigin: sk.planeOrigin, uAxis: sk.uAxis, vAxis: sk.vAxis, normal: sk.normal,
+        targetPartId: sk.targetPartId, points: outer,
+      }, deltaMm, forceNew, false);
+      if (!ok1) return false;
+      const shiftedOrigin = sk.planeOrigin.clone().addScaledVector(sk.normal, deltaMm);
+      return await commitSketchExtrude({
+        kind: 'polygon', planeOrigin: shiftedOrigin, uAxis: sk.uAxis, vAxis: sk.vAxis, normal: sk.normal,
+        targetPartId: sk.targetPartId, points: inner,
+      }, -Math.abs(deltaMm), false, false);
+    } else if (outer.length === inner.length && outer.length >= 3) {
+      let okAll = true;
+      for (let i = 0; i < outer.length; i++) {
+        const j = (i + 1) % outer.length;
+        const quad = [outer[i], outer[j], inner[j], inner[i]];
+        const ok = await commitSketchExtrude({
+          kind: 'polygon', planeOrigin: sk.planeOrigin, uAxis: sk.uAxis, vAxis: sk.vAxis, normal: sk.normal,
+          targetPartId: sk.targetPartId, points: quad,
+        }, deltaMm, false, forceThrough);
+        if (!ok) okAll = false;
+      }
+      return okAll;
+    }
+  }
   let mode = resolveSketchExtrudeMode(sk, deltaMm, forceNew);
   let through = forceThrough;
   if ((mode === 'cut' || mode === 'auto') && sk.targetPartId && deltaMm < 0) {
@@ -3319,13 +4662,37 @@ function buildFaceOverlay(partId, faceIndex, colorHex, opacity) {
 
 function refreshHighlights() {
   clearHighlights();
-  if (selectedFace) {
-    const ov = buildFaceOverlay(selectedFace.partId, selectedFace.faceIndex, 0x2563eb, 0.36);
+
+  const selFaceList = selectedFaces.length ? selectedFaces : (selectedFace ? [selectedFace] : []);
+  for (const sf of selFaceList) {
+    let ov = null;
+    if (sf.splitLoop && sf.splitRegion) {
+      ov = buildSplitRegionOverlay(sf.splitLoop, sf.splitRegion, 0x2563eb, 0.38);
+    } else {
+      ov = buildFaceOverlay(sf.partId, sf.faceIndex, 0x2563eb, 0.36);
+    }
     if (ov) highlightGroup.add(ov);
   }
-  if (hoveredFace && (!selectedFace || hoveredFace.partId !== selectedFace.partId || hoveredFace.faceIndex !== selectedFace.faceIndex)) {
-    const ov = buildFaceOverlay(hoveredFace.partId, hoveredFace.faceIndex, 0x38bdf8, 0.25);
-    if (ov) highlightGroup.add(ov);
+
+  for (const se of selectedEdges) {
+    const eh = buildEdgeHighlight(se.a, se.b, 0x2563eb);
+    if (eh) highlightGroup.add(eh);
+  }
+
+  if (hoveredSubEntity && hoveredSubEntity.kind === 'edge') {
+    const eh = buildEdgeHighlight(hoveredSubEntity.a, hoveredSubEntity.b, 0x0ea5e9);
+    if (eh) highlightGroup.add(eh);
+  } else if (hoveredFace) {
+    const alreadySelected = selFaceList.some(sf => sf.partId === hoveredFace.partId && sf.faceIndex === hoveredFace.faceIndex && sf.splitRegion === hoveredFace.splitRegion);
+    if (!alreadySelected) {
+      let ov = null;
+      if (hoveredFace.splitLoop && hoveredFace.splitRegion) {
+        ov = buildSplitRegionOverlay(hoveredFace.splitLoop, hoveredFace.splitRegion, 0x38bdf8, 0.30);
+      } else {
+        ov = buildFaceOverlay(hoveredFace.partId, hoveredFace.faceIndex, 0x38bdf8, 0.25);
+      }
+      if (ov) highlightGroup.add(ov);
+    }
   }
 }
 
@@ -3430,17 +4797,23 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   if (e.buttons !== 0 || ppDrag) return;
 
   if ((activeTool === 'rect' || activeTool === 'circle') && drawState) {
-    const snap = findSnap(e, { planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal });
-    showSnapVisual(snap, e);
-    if (!snap) return;
+    const anchorPt = drawState.planeOrigin.clone().addScaledVector(drawState.uAxis, drawState.u0).addScaledVector(drawState.vAxis, drawState.v0);
+    const snap = findSnap(e, { anchorPt, planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal });
+    if (!snap) { showSnapVisual(null); return; }
     const rel = snap.pos.clone().sub(drawState.planeOrigin);
     let u1 = rel.dot(drawState.uAxis);
     let v1 = rel.dot(drawState.vAxis);
-    if (!e.altKey && snap.kind !== 'endpoint' && snap.kind !== 'midpoint' && snap.kind !== 'face_center') {
+    if (!e.altKey && snap.kind !== 'endpoint' && snap.kind !== 'midpoint' && snap.kind !== 'face_center' && snap.kind !== 'origin') {
       const step = prefs.units === 'in' ? 3.175 : 1.0;
       u1 = Math.round(u1 / step) * step;
       v1 = Math.round(v1 / step) * step;
     }
+    let sqInfo = null;
+    if (drawState.kind === 'rect' && !e.altKey && inferenceEngine) {
+      sqInfo = inferenceEngine.checkSquare(drawState.u0, drawState.v0, u1, v1, drawState.planeOrigin, drawState.uAxis, drawState.vAxis, drawState.normal);
+      if (sqInfo.isSquare) { u1 = sqInfo.u1; v1 = sqInfo.v1; }
+    }
+    showSnapVisual(snap, e, sqInfo && sqInfo.isSquare ? { diagLine: sqInfo.diagLine, badgeOverride: 'Square' } : null);
     drawState.u1 = u1; drawState.v1 = v1;
     if (drawState.kind === 'rect') {
       const w = Math.abs(u1 - drawState.u0);
@@ -3451,7 +4824,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
         uMin: Math.min(drawState.u0, u1), uMax: Math.max(drawState.u0, u1),
         vMin: Math.min(drawState.v0, v1), vMax: Math.max(drawState.v0, v1),
       });
-      setDragReadout(`${fmtLenUnit(w)} × ${fmtLenUnit(h)}`, e);
+      setDragReadout(`${fmtLenUnit(w)} × ${fmtLenUnit(h)}${sqInfo && sqInfo.isSquare ? ' · Square' : ''}`, e);
     } else {
       const r = Math.hypot(u1 - drawState.u0, v1 - drawState.v0);
       renderSketchShape({
@@ -3580,16 +4953,70 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     return;
   }
 
+  // v0.1.5a: Sub-entity hover highlighting (Vertex > Edge > Face) + split-loop region hover
+  if (activeTool === 'select') {
+    const eng = ensureInferenceEngine();
+    const sub = eng ? eng.pickSubEntity(e) : null;
+    hoveredSubEntity = sub;
+    if (sub && sub.kind === 'vertex') {
+      hoveredFace = null;
+      showSnapVisual({ pos: sub.pos, kind: 'endpoint', label: 'Endpoint', color: 0x22c55e, partId: sub.partId }, e);
+      refreshHighlights();
+      const part = appState?.parts.find(p => p.id === sub.partId);
+      statusFaceEl.textContent = `${part?.name || ''} · Vertex`;
+    } else if (sub && sub.kind === 'edge') {
+      hoveredFace = null;
+      showSnapVisual({ pos: sub.mid, kind: 'edge', label: sub.isSplitLoop ? 'Split Loop Edge' : 'On Edge', color: 0xef4444, partId: sub.partId, seg: sub.seg }, e);
+      refreshHighlights();
+      const part = appState?.parts.find(p => p.id === sub.partId);
+      statusFaceEl.textContent = `${part?.name || ''} · Edge (${fmtLenUnit(sub.a.distanceTo(sub.b))})`;
+    } else if (sub && sub.kind === 'face') {
+      showSnapVisual(null);
+      const splitHit = pickSplitRegionOnFace(sub);
+      hoveredFace = {
+        partId: sub.partId,
+        faceIndex: sub.faceIndex,
+        splitLoop: splitHit ? splitHit.loop : null,
+        splitRegion: splitHit ? splitHit.region : null,
+      };
+      refreshHighlights();
+      const part = appState?.parts.find(p => p.id === sub.partId);
+      const kind = sub.face?.normal ? 'planar' : 'curved';
+      const regTag = splitHit ? (splitHit.region === 'inner' ? ' · Inner Face' : ' · Outer Ring') : '';
+      statusFaceEl.textContent = `${part?.name || ''} · Face #${sub.faceIndex} (${kind})${regTag}`;
+    } else {
+      const snap = findSnap(e);
+      if (snap && snap.kind === 'origin') showSnapVisual(snap, e);
+      else showSnapVisual(null);
+      if (hoveredFace || hoveredSubEntity) {
+        hoveredFace = null;
+        hoveredSubEntity = null;
+        refreshHighlights();
+      }
+      statusFaceEl.textContent = '';
+    }
+    return;
+  }
+
+  hoveredSubEntity = null;
   showSnapVisual(null);
   const hit = pickFaceAtEvent(e);
   if (hit) {
-    if (!hoveredFace || hoveredFace.partId !== hit.partId || hoveredFace.faceIndex !== hit.faceIndex) {
-      hoveredFace = { partId: hit.partId, faceIndex: hit.faceIndex };
+    const splitHit = activeTool === 'push_pull' ? pickSplitRegionOnFace(hit) : null;
+    const nextHover = {
+      partId: hit.partId,
+      faceIndex: hit.faceIndex,
+      splitLoop: splitHit ? splitHit.loop : null,
+      splitRegion: splitHit ? splitHit.region : null,
+    };
+    if (!hoveredFace || hoveredFace.partId !== nextHover.partId || hoveredFace.faceIndex !== nextHover.faceIndex || hoveredFace.splitRegion !== nextHover.splitRegion) {
+      hoveredFace = nextHover;
       refreshHighlights();
     }
     const part = appState?.parts.find(p => p.id === hit.partId);
     const kind = hit.face?.normal ? 'planar' : 'curved';
-    statusFaceEl.textContent = `${part?.name || ''} · Face #${hit.faceIndex} (${kind})`;
+    const regTag = splitHit ? (splitHit.region === 'inner' ? ' · Inner Face' : ' · Outer Ring') : '';
+    statusFaceEl.textContent = `${part?.name || ''} · Face #${hit.faceIndex} (${kind})${regTag}`;
   } else {
     if (hoveredFace) {
       hoveredFace = null;
@@ -3827,9 +5254,88 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     return;
   }
 
+  if (activeTool === 'select') {
+    const eng = ensureInferenceEngine();
+    const sub = eng ? eng.pickSubEntity(e) : null;
+    if (!sub || sub.kind === 'vertex') {
+      if (!e.shiftKey) {
+        selectedFace = null;
+        selectedFaces = [];
+        selectedEdges = [];
+      }
+      clearActiveSketch();
+      hideHuds();
+      refreshHighlights();
+      return;
+    }
+
+    const now = performance.now();
+    const sameClick = lastSelectClick &&
+      (now - lastSelectClick.time) < 480 &&
+      Math.hypot(e.clientX - lastSelectClick.x, e.clientY - lastSelectClick.y) < 10 &&
+      lastSelectClick.partId === sub.partId;
+    const clickCount = sameClick ? Math.min(lastSelectClick.count + 1, 3) : 1;
+    lastSelectClick = { time: now, x: e.clientX, y: e.clientY, count: clickCount, partId: sub.partId, faceIndex: sub.faceIndex ?? null, edgeKey: sub.edgeKey ?? null };
+
+    clearActiveSketch();
+    selectedPartId = sub.partId;
+    hideHuds();
+
+    if (clickCount === 3) {
+      const part = appState?.parts.find(p => p.id === sub.partId);
+      selectedFaces = (part?.faces || []).map(f => ({ partId: sub.partId, faceIndex: f.index, face: f }));
+      selectedFace = selectedFaces[0] || null;
+      selectedEdges = eng ? eng.getPartEdges(sub.partId).map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone(), isSplitLoop: !!s.isSplitLoop, splitId: s.splitId || null })) : [];
+      showToast(`Selected whole part: ${part?.name || sub.partId} (${selectedFaces.length} faces, ${selectedEdges.length} edges)`);
+    } else if (sub.kind === 'edge') {
+      const edgeRec = { partId: sub.partId, edgeKey: sub.edgeKey, a: sub.a.clone(), b: sub.b.clone(), isSplitLoop: !!sub.isSplitLoop, splitId: sub.splitId || null };
+      if (e.shiftKey) {
+        const idx = selectedEdges.findIndex(x => x.edgeKey === edgeRec.edgeKey);
+        if (idx >= 0) selectedEdges.splice(idx, 1);
+        else selectedEdges.push(edgeRec);
+      } else {
+        selectedFace = null;
+        selectedFaces = [];
+        selectedEdges = [edgeRec];
+      }
+    } else if (sub.kind === 'face') {
+      const splitHit = pickSplitRegionOnFace(sub);
+      const faceRec = {
+        partId: sub.partId,
+        faceIndex: sub.faceIndex,
+        face: sub.face,
+        splitLoop: splitHit ? splitHit.loop : null,
+        splitRegion: splitHit ? splitHit.region : null,
+      };
+      if (clickCount === 2) {
+        selectedFace = faceRec;
+        selectedFaces = [faceRec];
+        const fEdges = eng ? eng.getFaceEdges(sub.partId, sub.faceIndex) : [];
+        selectedEdges = fEdges.map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone() }));
+        showToast(`Selected face + ${selectedEdges.length} bounding edges`);
+      } else if (e.shiftKey) {
+        const idx = selectedFaces.findIndex(x => x.partId === faceRec.partId && x.faceIndex === faceRec.faceIndex && x.splitRegion === faceRec.splitRegion);
+        if (idx >= 0) selectedFaces.splice(idx, 1);
+        else selectedFaces.push(faceRec);
+        selectedFace = selectedFaces[selectedFaces.length - 1] || null;
+      } else {
+        selectedEdges = [];
+        selectedFace = faceRec;
+        selectedFaces = [faceRec];
+      }
+    }
+
+    renderPartsList();
+    renderInspector();
+    refreshHighlights();
+    return;
+  }
+
   const hit = pickFaceAtEvent(e);
   if (!hit) {
     selectedFace = null;
+    selectedFaces = [];
+    selectedEdges = [];
     clearActiveSketch();
     hideHuds();
     refreshHighlights();
@@ -3841,22 +5347,58 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   renderPartsList();
   renderInspector();
 
-  if (activeTool === 'select') {
-    selectedFace = { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face };
-    hideHuds();
-    refreshHighlights();
-    return;
-  }
-
   if (!hit.face || !hit.face.normal) {
     showToast('Select a flat (planar) face for Push / Pull.', true);
     selectedFace = null;
+    selectedFaces = [];
     hideHuds();
     refreshHighlights();
     return;
   }
 
+  if (activeTool === 'push_pull') {
+    const splitHit = pickSplitRegionOnFace(hit);
+    if (splitHit) {
+      const loop = splitHit.loop;
+      const sk = splitHit.region === 'inner'
+        ? {
+            id: 'pp_inner_' + loop.id,
+            kind: 'polygon',
+            closed: true,
+            planeOrigin: loop.planeOrigin.clone(),
+            uAxis: loop.uAxis.clone(),
+            vAxis: loop.vAxis.clone(),
+            normal: loop.normal.clone(),
+            targetPartId: loop.partId,
+            points: loop.innerPoints.map(p => [p[0], p[1]]),
+          }
+        : {
+            id: 'pp_outer_' + loop.id,
+            kind: 'split_ring',
+            closed: true,
+            planeOrigin: loop.planeOrigin.clone(),
+            uAxis: loop.uAxis.clone(),
+            vAxis: loop.vAxis.clone(),
+            normal: loop.normal.clone(),
+            targetPartId: loop.partId,
+            outerPoints: loop.outerPoints.map(p => [p[0], p[1]]),
+            innerPoints: loop.innerPoints.map(p => [p[0], p[1]]),
+          };
+      selectedFace = { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face, splitLoop: loop, splitRegion: splitHit.region };
+      selectedFaces = [selectedFace];
+      activeSketch = sk;
+      refreshHighlights();
+      openPushPullHudForSketch(sk);
+      statusHintEl.textContent = splitHit.region === 'inner'
+        ? 'Push/Pull Inner Face: drag arrow or type distance + Enter.'
+        : 'Push/Pull Outer Ring: drag arrow or type distance + Enter.';
+      return;
+    }
+  }
+
   selectedFace = { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face };
+  selectedFaces = [selectedFace];
+  selectedEdges = [];
   refreshHighlights();
   if (activeTool === 'push_pull') openPushPullHud(selectedFace);
 });
@@ -4513,7 +6055,12 @@ function syncPrefsUi() {
   renderInspector();
 }
 
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'Shift' && inferenceEngine) inferenceEngine.handleShiftKey(false);
+});
+
 function cancelActiveToolOp() {
+  if (inferenceEngine) inferenceEngine.unlockAll();
   drawState = null;
   if (typeof cancelV013ToolState === 'function') cancelV013ToolState();
   resetMovePreview(); moveState = null;
@@ -4893,22 +6440,68 @@ document.addEventListener('keydown', (e) => {
     }
   }
 
+  // v0.1.5a: Global SketchUp Arrow-key & Shift inference locking
+  if (['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    const eng = ensureInferenceEngine();
+    if (eng) {
+      e.preventDefault();
+      const locked = eng.handleArrowKey(e.key);
+      if (moveState) moveState.axisLock = (locked === 'x' || locked === 'y' || locked === 'z') ? locked : null;
+      if (typeof lineState !== 'undefined' && lineState) lineState.axisLock = (locked === 'x' || locked === 'y' || locked === 'z') ? locked : null;
+      if (typeof rotRectState !== 'undefined' && rotRectState) rotRectState.axisLock = (locked === 'x' || locked === 'y' || locked === 'z') ? locked : null;
+      const lblMap = { x: 'Red Axis (X)', y: 'Green Axis (Y)', z: 'Blue Axis (Z)', parallel: 'Parallel to Edge', perp: 'Perpendicular to Edge', face: 'Face Plane' };
+      showToast(locked ? ('Locked: ' + (lblMap[locked] || locked)) : 'Inference lock cleared');
+      return;
+    }
+  }
+  if (e.key === 'Shift') {
+    const eng = ensureInferenceEngine();
+    if (eng) {
+      const anchor = moveState?.basePt || tapeState?.startPt || dimState?.p1 || null;
+      eng.handleShiftKey(true, anchor);
+    }
+  }
+
   if (typeof handleV013KeyDown === 'function' && handleV013KeyDown(e)) return;
 
-  if (moveState) {
-    if (e.key === 'ArrowRight') { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'x' ? null : 'x'; return; }
-    if (e.key === 'ArrowLeft')  { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'y' ? null : 'y'; return; }
-    if (e.key === 'ArrowUp')    { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'z' ? null : 'z'; return; }
-    if (e.key === 'Control')    { moveState.copy = !moveState.copy; showToast(moveState.copy ? '+ Copy / Replica ON (original stays)' : 'Copy / Replica OFF'); renderMovePreview(moveState.basePt, moveState.curDelta, moveState.axisKey ? MOVE_AXIS_INFO[moveState.axisKey].color : 0x94a3b8, moveState.axisKey); return; }
+  if (moveState && e.key === 'Control') {
+    moveState.copy = !moveState.copy;
+    showToast(moveState.copy ? '+ Copy / Replica ON (original stays)' : 'Copy / Replica OFF');
+    renderMovePreview(moveState.basePt, moveState.curDelta, moveState.axisKey ? MOVE_AXIS_INFO[moveState.axisKey].color : 0x94a3b8, moveState.axisKey);
+    return;
   }
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
-    if (e.shiftKey) apiCall('/api/redo', { method: 'POST' });
-    else apiCall('/api/undo', { method: 'POST' });
+    if (e.shiftKey) {
+      if (splitLoopRedoStack.length) {
+        splitLoopUndoStack.push(cloneSplitLoops(faceSplitLoops));
+        faceSplitLoops = splitLoopRedoStack.pop();
+        renderFaceSplitLoops(); rebuildSnapCache();
+        showToast('Redid offset split loop');
+      } else {
+        apiCall('/api/redo', { method: 'POST' });
+      }
+    } else {
+      if (splitLoopUndoStack.length) {
+        splitLoopRedoStack.push(cloneSplitLoops(faceSplitLoops));
+        faceSplitLoops = splitLoopUndoStack.pop();
+        renderFaceSplitLoops(); rebuildSnapCache();
+        showToast('Undid offset split loop');
+      } else {
+        apiCall('/api/undo', { method: 'POST' });
+      }
+    }
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
     e.preventDefault();
-    apiCall('/api/redo', { method: 'POST' });
+    if (splitLoopRedoStack.length) {
+      splitLoopUndoStack.push(cloneSplitLoops(faceSplitLoops));
+      faceSplitLoops = splitLoopRedoStack.pop();
+      renderFaceSplitLoops(); rebuildSnapCache();
+      showToast('Redid offset split loop');
+    } else {
+      apiCall('/api/redo', { method: 'POST' });
+    }
   } else if (e.key === 'Escape') {
     selectedFace = null;
     clearActiveSketch();
@@ -6053,8 +7646,11 @@ function handleV013PointerMove(e) {
   if (e.buttons !== 0 || ppDrag) return false;
 
   if (activeTool === 'line') {
+    const anchorPt = lineState && lineState.ptsUV.length
+      ? uvToWorld(lineState, lineState.ptsUV[lineState.ptsUV.length - 1][0], lineState.ptsUV[lineState.ptsUV.length - 1][1], 0)
+      : null;
     const snap = lineState
-      ? findSnap(e, { planeOrigin: lineState.planeOrigin, planeNormal: lineState.normal })
+      ? findSnap(e, { anchorPt, planeOrigin: lineState.planeOrigin, planeNormal: lineState.normal })
       : findSnap(e);
     showSnapVisual(snap, e);
     if (!lineState || !snap) return true;
@@ -6496,18 +8092,46 @@ async function handleV013PointerUp(e) {
       if (src && !src.closed && src !== activeSketch) src = null;
       if (!src) {
         const hit = pickFaceAtEvent(e);
-        if (hit) src = extractFaceBoundarySketch(hit);
+        if (hit) {
+          const splitHit = pickSplitRegionOnFace(hit);
+          if (splitHit && splitHit.region === 'inner') {
+            const l = splitHit.loop;
+            src = {
+              id: 'split_src_' + l.id,
+              kind: 'polygon',
+              closed: true,
+              planeOrigin: l.planeOrigin.clone(),
+              uAxis: l.uAxis.clone(),
+              vAxis: l.vAxis.clone(),
+              normal: l.normal.clone(),
+              targetPartId: l.partId,
+              faceIndex: l.faceIndex,
+              points: l.innerPoints.map(p => [p[0], p[1]]),
+            };
+          } else {
+            src = extractFaceBoundarySketch(hit);
+            if (src) src.faceIndex = hit.faceIndex;
+          }
+        }
       }
       if (!src) { showToast('Click a closed 2D profile or planar face to offset', true); return true; }
       offsetState = { sourceSketch: src, distMm: 0, previewSketch: null };
-      statusHintEl.textContent = 'Move mouse inward/outward and click (or type exact distance + Enter, e.g. -5 or 10).';
+      statusHintEl.textContent = 'Offset: Move mouse inward/outward and click (or type distance + Enter). Creates a persistent split loop.';
     } else if (offsetState.previewSketch) {
+      const src = offsetState.sourceSketch;
       const sk = offsetState.previewSketch;
-      drawnSketches.push(sk);
+      const distMm = offsetState.distMm;
       offsetState = null;
-      setDragReadout(null);
-      renderDrawnSketches();
-      finalizeSketch(sk);
+      if (src.targetPartId != null && src.faceIndex != null) {
+        commitOffsetSplitLoop(src, sk.points, distMm);
+      } else {
+        drawnSketches.push(sk);
+        setDragReadout(null);
+        clearGroup(sketchGroup);
+        renderDrawnSketches();
+        rebuildSnapCache();
+        showToast('Offset profile created (' + (distMm >= 0 ? '+' : '') + fmtLenUnit(distMm) + ')');
+      }
     }
     return true;
   }
@@ -6690,20 +8314,29 @@ async function handleV013Vcb(raw) {
   }
 
   if (offsetState) {
-    const d = parseLenMm(raw);
+    let d = parseLenMm(raw);
     if (Number.isFinite(d) && Math.abs(d) > 1e-3) {
+      if (!/^[+-]/.test(raw.trim()) && offsetState.distMm < 0) d = -Math.abs(d);
       const src = offsetState.sourceSketch;
       const newPts = offsetPolygonJS(sampleSketchOutlineUV(src), d);
       if (!newPts) { showToast('Offset distance too large inward', true); return true; }
-      const sk = {
-        id: 'sk_' + (nextLocalId++), kind: 'polygon', closed: true,
-        planeOrigin: src.planeOrigin, uAxis: src.uAxis, vAxis: src.vAxis, normal: src.normal,
-        targetPartId: src.targetPartId || null,
-        points: newPts,
-      };
-      drawnSketches.push(sk);
-      offsetState = null; setDragReadout(null); renderDrawnSketches();
-      finalizeSketch(sk);
+      offsetState = null;
+      if (src.targetPartId != null && src.faceIndex != null) {
+        commitOffsetSplitLoop(src, newPts, d);
+      } else {
+        const sk = {
+          id: 'sk_' + (nextLocalId++), kind: 'polygon', closed: true,
+          planeOrigin: src.planeOrigin, uAxis: src.uAxis, vAxis: src.vAxis, normal: src.normal,
+          targetPartId: src.targetPartId || null,
+          points: newPts,
+        };
+        drawnSketches.push(sk);
+        setDragReadout(null);
+        clearGroup(sketchGroup);
+        renderDrawnSketches();
+        rebuildSnapCache();
+        showToast('Offset profile created (' + (d >= 0 ? '+' : '') + fmtLenUnit(d) + ')');
+      }
       return true;
     }
   }
@@ -6749,6 +8382,8 @@ async function handleV013Vcb(raw) {
 window.ChipCAD = {
   THREE,
   scene,
+  camera,
+  controls,
   getState: () => appState,
   getActiveTool: () => activeTool,
   getSelectedPartId: () => selectedPartId,
@@ -6820,6 +8455,10 @@ window.ChipCAD = {
       body: JSON.stringify(cur),
     }).catch(() => {});
   },
+  getInferenceEngine: () => ensureInferenceEngine(),
+  findSnap: (e, opts) => findSnap(e, opts),
+  getFaceSplitLoops: () => faceSplitLoops,
+  getSelection: () => ({ partId: selectedPartId, faces: selectedFaces, edges: selectedEdges }),
   apiCall: async (url, opts = {}) => {
     if (opts.skipState) {
       try {
@@ -6874,7 +8513,8 @@ setTimeout(() => {
 // Boot (moved here from mid-module in v0.1.4b: calling setTool() before the
 // v0.1.3 'let lineState...' declarations threw a TDZ ReferenceError and aborted
 // module evaluation, so the toolbar never initialised).
+ensureInferenceEngine();
 initPaintBucketUi();
 syncPrefsUi();
-setTool('select'); // v0.1.4c: clean slate starts in Select (SketchUp default)
+setTool('select'); // v0.1.5a: clean slate starts in Select (SketchUp default)
 apiCall('/api/state');

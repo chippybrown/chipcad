@@ -1152,3 +1152,26 @@ body { display: flex; flex-direction: column; }
   .v014-modal-card { box-shadow: none; max-height: none; width: 100%; }
   .v014-modal-head { display: none; }
 }
+
+/* ChipCAD v0.1.5a — Unified SketchUp Inference Marker & Snap Badge Dot */
+.inference-marker {
+  position: absolute;
+  pointer-events: none;
+  z-index: 20;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+.inference-marker.hidden {
+  display: none;
+}
+.snap-dot-pip {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: middle;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
