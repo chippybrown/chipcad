@@ -1,0 +1,24 @@
+[package]
+name = "chipcad"
+version = "0.1.0"
+edition = "2024"
+description = "Clean, browser-based 3D CAD for makers, woodworkers, 3D printing, and CNC — built on SolidCraft's Rust B-rep kernel."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+solidcraft-kernel = { git = "https://github.com/tangency-labs/solidcraft", rev = "e9b7d4e95d5f8b7b14340bd4392707bfa109b595" }
+solidcraft-sketch = { git = "https://github.com/tangency-labs/solidcraft", rev = "e9b7d4e95d5f8b7b14340bd4392707bfa109b595" }
+solidcraft-geom   = { git = "https://github.com/tangency-labs/solidcraft", rev = "e9b7d4e95d5f8b7b14340bd4392707bfa109b595" }
+solidcraft-io     = { git = "https://github.com/tangency-labs/solidcraft", rev = "e9b7d4e95d5f8b7b14340bd4392707bfa109b595", default-features = false, features = ["solidcore"] }
+serde             = { version = "1", features = ["derive"] }
+serde_json        = "1"
+base64            = "0.22"
+tiny_http         = "0.12"
+
+[profile.dev]
+opt-level = 1
+debug = 0
+
+[profile.release]
+opt-level = 2
+codegen-units = 16

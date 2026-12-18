@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChipCAD</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand" title="ChipCAD v0.1">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+        <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+        <path d="M3 7l9 5 9-5"/>
+        <path d="M12 12v10"/>
+      </svg>
+      <span>ChipCAD</span>
+    </div>
+
+    <div class="tb-sep"></div>
+
+    <div class="tb-group">
+      <button id="btn-add-box" class="tb-btn" title="Add a new Box part">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+        <span>+ Box</span>
+      </button>
+      <button id="btn-add-cyl" class="tb-btn" title="Add a new Cylinder part">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/></svg>
+        <span>+ Cylinder</span>
+      </button>
+    </div>
+
+    <div class="tb-sep"></div>
+
+    <div class="tb-group">
+      <button id="tool-select" class="tb-btn tool-btn" data-tool="select" title="Select parts or inspect faces (Esc)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4l7 17 2.5-6.5L20 12 4 4z"/></svg>
+        <span>Select</span>
+      </button>
+      <button id="tool-pushpull" class="tb-btn tool-btn active" data-tool="push_pull" title="Click any planar face to Push / Pull (P)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="13" width="18" height="8" rx="1"/><path d="M12 13V3"/><path d="M8 7l4-4 4 4"/></svg>
+        <span>Push / Pull</span>
+      </button>
+      <button id="tool-cut" class="tb-btn tool-btn" data-tool="cut" title="Click any planar face to cut a Round Hole or Rectangular Pocket (C)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="4"/></svg>
+        <span>Cut</span>
+      </button>
+    </div>
+
+    <div class="tb-sep"></div>
+
+    <div class="tb-group">
+      <button id="btn-undo" class="tb-btn icon-only" title="Undo (Ctrl+Z)" disabled>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+      </button>
+      <button id="btn-redo" class="tb-btn icon-only" title="Redo (Ctrl+Y)" disabled>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
+      </button>
+    </div>
+
+    <div class="tb-sep"></div>
+
+    <div class="tb-group">
+      <button id="btn-import-step" class="tb-btn" title="Import a .step or .stp file as part(s)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span>Import STEP</span>
+      </button>
+      <input id="file-import-step" type="file" accept=".step,.stp,.STEP,.STP" hidden />
+
+      <div class="dropdown">
+        <button id="btn-export-menu" class="tb-btn" title="Export STEP, STL, or 3MF">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Export ▾</span>
+        </button>
+        <div id="export-dropdown" class="dropdown-menu hidden">
+          <div class="dd-section">All Visible Parts</div>
+          <button class="dd-item" data-export="step" data-scope="all">STEP (.step) — CAD / ChipCAM</button>
+          <button class="dd-item" data-export="stl" data-scope="all">STL (.stl) — 3D Printing</button>
+          <button class="dd-item" data-export="3mf" data-scope="all">3MF (.3mf) — 3D Printing</button>
+          <div class="dd-sep"></div>
+          <div class="dd-section">Selected Part Only</div>
+          <button class="dd-item" data-export="step" data-scope="selected">Selected → STEP</button>
+          <button class="dd-item" data-export="stl" data-scope="selected">Selected → STL</button>
+          <button class="dd-item" data-export="3mf" data-scope="selected">Selected → 3MF</button>
+        </div>
+      </div>
+
+      <button id="btn-save-proj" class="tb-btn" title="Save ChipCAD project JSON">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+        <span>Save</span>
+      </button>
+      <button id="btn-load-proj" class="tb-btn" title="Load ChipCAD project JSON">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span>Load</span>
+      </button>
+      <input id="file-load-proj" type="file" accept=".json" hidden />
+    </div>
+
+    <div class="tb-spacer"></div>
+
+    <div class="tb-group prefs-group">
+      <button id="toggle-colors" class="tb-btn chip-btn" title="Component Colors: distinct color per part when ON, neutral gray when OFF">
+        <span class="color-dots"></span>
+        <span>Colors</span>
+      </button>
+      <button id="toggle-grid" class="tb-btn chip-btn" title="Toggle XY ground grid">Grid</button>
+      <button id="toggle-edges" class="tb-btn chip-btn" title="Toggle CAD edge outlines">Edges</button>
+
+      <div class="seg-toggle" title="Display & input units (saved automatically)">
+        <button id="unit-mm" class="seg-btn" data-unit="mm">mm</button>
+        <button id="unit-in" class="seg-btn" data-unit="in">in</button>
+      </div>
+
+      <div class="seg-toggle" title="Mouse navigation preset (right-drag also orbits for 3-button mice)">
+        <button id="mouse-sketchup" class="seg-btn" data-mouse="sketchup">SketchUp</button>
+        <button id="mouse-fusion" class="seg-btn" data-mouse="fusion">Fusion</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="panel-header">
+        <span>Parts</span>
+        <span id="part-count" class="badge">0</span>
+      </div>
+      <div id="parts-list" class="parts-list"></div>
+
+      <div class="inspector" id="inspector">
+        <div class="empty-inspector">Select a part to inspect or edit dimensions.</div>
+      </div>
+    </aside>
+
+    <main class="viewport-wrap">
+      <div id="viewport" class="viewport"></div>
+
+      <!-- Top-right ViewCube + Home + XYZ Triad -->
+      <div class="nav-widget" aria-label="View orientation">
+        <div class="nav-top-row">
+          <button id="btn-home" class="nav-icon-btn" title="Home Isometric View (H)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+              <path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/>
+            </svg>
+          </button>
+          <button id="btn-fit" class="nav-icon-btn" title="Fit All Parts in View (F)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="viewcube-scene" title="Click a face to snap view">
+          <div id="viewcube" class="viewcube">
+            <button class="vc-face vc-front" data-view="front">FRONT</button>
+            <button class="vc-face vc-back" data-view="back">BACK</button>
+            <button class="vc-face vc-right" data-view="right">RIGHT</button>
+            <button class="vc-face vc-left" data-view="left">LEFT</button>
+            <button class="vc-face vc-top" data-view="top">TOP</button>
+            <button class="vc-face vc-bottom" data-view="bottom">BOT</button>
+          </div>
+        </div>
+
+        <svg id="xyz-triad" class="xyz-triad" viewBox="-36 -36 72 72" aria-label="XYZ axes">
+          <line id="axis-x" x1="0" y1="0" x2="24" y2="0" stroke="#e05252" stroke-width="2.2" stroke-linecap="round"/>
+          <line id="axis-y" x1="0" y1="0" x2="0" y2="-24" stroke="#42a85f" stroke-width="2.2" stroke-linecap="round"/>
+          <line id="axis-z" x1="0" y1="0" x2="0" y2="24" stroke="#3b82f6" stroke-width="2.2" stroke-linecap="round"/>
+          <text id="label-x" x="28" y="4" fill="#e05252" font-size="10" font-weight="700" text-anchor="middle">X</text>
+          <text id="label-y" x="0" y="-26" fill="#42a85f" font-size="10" font-weight="700" text-anchor="middle">Y</text>
+          <text id="label-z" x="0" y="30" fill="#3b82f6" font-size="10" font-weight="700" text-anchor="middle">Z</text>
+          <circle cx="0" cy="0" r="2.5" fill="#64748b"/>
+        </svg>
+      </div>
+
+      <!-- Compact Floating Push/Pull HUD -->
+      <div id="hud-pushpull" class="float-hud hidden">
+        <div class="hud-title">
+          <span>Push / Pull Face</span>
+          <span id="pp-normal-tag" class="hud-tag">+Z</span>
+          <button class="hud-close" id="pp-cancel" title="Cancel (Esc)">×</button>
+        </div>
+        <div class="hud-row">
+          <input id="pp-slider" type="range" min="-50" max="50" step="1" value="10" />
+        </div>
+        <div class="hud-row">
+          <label class="hud-label">Distance (<span class="u-lbl">mm</span>)</label>
+          <input id="pp-dist" type="number" step="any" value="10" class="hud-input" />
+          <button id="pp-apply" class="btn-primary">Apply</button>
+        </div>
+      </div>
+
+      <!-- Compact Floating Cut HUD -->
+      <div id="hud-cut" class="float-hud hidden">
+        <div class="hud-title">
+          <span>Cut on Face</span>
+          <span id="cut-normal-tag" class="hud-tag">+Z</span>
+          <button class="hud-close" id="cut-cancel" title="Cancel (Esc)">×</button>
+        </div>
+        <div class="seg-toggle full-width">
+          <button id="cut-mode-hole" class="seg-btn active" data-cut="hole">Round Hole</button>
+          <button id="cut-mode-pocket" class="seg-btn" data-cut="pocket">Rect Pocket</button>
+        </div>
+        <div id="cut-hole-fields" class="hud-grid">
+          <label>Diameter (<span class="u-lbl">mm</span>)<input id="cut-dia" type="number" step="any" value="10" class="hud-input" /></label>
+          <label>Depth (<span class="u-lbl">mm</span>)<input id="cut-hole-depth" type="number" step="any" value="10" class="hud-input" /></label>
+        </div>
+        <div id="cut-pocket-fields" class="hud-grid hidden">
+          <label>Width (<span class="u-lbl">mm</span>)<input id="cut-pw" type="number" step="any" value="30" class="hud-input" /></label>
+          <label>Height (<span class="u-lbl">mm</span>)<input id="cut-ph" type="number" step="any" value="20" class="hud-input" /></label>
+          <label>Depth (<span class="u-lbl">mm</span>)<input id="cut-pdepth" type="number" step="any" value="10" class="hud-input" /></label>
+        </div>
+        <div class="hud-row space-between">
+          <label class="check-label"><input id="cut-through" type="checkbox" /> Through all</label>
+          <button id="cut-apply" class="btn-primary">Cut</button>
+        </div>
+      </div>
+
+      <div id="toast" class="toast hidden"></div>
+    </main>
+  </div>
+
+  <footer class="statusbar">
+    <span id="status-hint">Click any planar face to Push / Pull.</span>
+    <span class="status-sep">·</span>
+    <span id="status-mouse">SketchUp mouse: Middle/Right-drag Orbit · Shift+Middle Pan · Scroll Zoom</span>
+    <span class="status-spacer"></span>
+    <span id="status-face"></span>
+  </footer>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
