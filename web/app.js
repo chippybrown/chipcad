@@ -4153,7 +4153,7 @@ function updateDimensionOverlays() {
     const hot = hoveredDimKey === rec.key || !!(rec.drag && rec.drag.moved);
     const mid = d.radial ? addRadialDimension(dimsGroup, d, hot) : addCadDimension(dimsGroup, d.p1, d.p2, offsetVecOf(d), hot);
     const len = d.p1.distanceTo(d.p2);
-    if (!rec.editing) rec.valSpan.textContent = d.radial ? radialLabelText(d) : (d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len));
+    if (!rec.editing) rec.valSpan.textContent = d.radial ? radialLabelText(d) : (d.label ? (d.label + ': ' + fmtLenUnit(len)) : (d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len)));
     if (d.radial && !rec.radialToggleBound) {
       rec.radialToggleBound = true;
       rec.el.addEventListener('contextmenu', (ev) => {
@@ -5211,6 +5211,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
         clearGroup(toolPreviewGroup);
         setDragReadout(null);
         updateDimensionOverlays();
+        saveSceneMetaToServer();
         showToast('Placed ' + (d.radialMode === 'rad' ? 'radius' : 'diameter') + ' dimension (' + radialLabelText(d) + ') — click label to edit, right-click label to switch Ø / R');
         return;
       }
@@ -5228,6 +5229,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       clearGroup(toolPreviewGroup);
       setDragReadout(null);
       updateDimensionOverlays();
+      saveSceneMetaToServer();
       showToast('Placed dimension (' + fmtLenUnit(d.p1.distanceTo(d.p2)) + ') — click label to edit, drag it to move');
       return;
     }
@@ -6013,7 +6015,14 @@ async function apiCall(url, opts = {}) {
 function applyState(state, focusPartId = null) {
   const prevDimParts = snapshotPartsForDims();
   appState = state;
-  reconcileDimsForParts(prevDimParts);
+  if (Array.isArray(appState?.scene_meta?.placedDims) && (placedDims.length === 0 || prevDimParts.size === 0 || appState.scene_meta.placedDims.length !== placedDims.length)) {
+    hydratePlacedDims(appState.scene_meta.placedDims);
+  } else {
+    reconcileDimsForParts(prevDimParts);
+  }
+  if (appState?.scene_meta?.v014 && v014Ctrl) {
+    v014Ctrl.loadMeta(appState.scene_meta.v014);
+  }
   if (focusPartId) {
     selectedPartId = focusPartId;
   } else if (!selectedPartId || !appState.parts.some(p => p.id === selectedPartId)) {
@@ -6822,8 +6831,45 @@ function renderDrawnSketches() {
   }
 }
 
+function serializePlacedDims() {
+  return placedDims.map(d => ({
+    id: d.id,
+    partId: d.partId || null,
+    label: d.label || null,
+    p1: [d.p1.x, d.p1.y, d.p1.z],
+    p2: [d.p2.x, d.p2.y, d.p2.z],
+    offsetVec: d.offsetVec ? [d.offsetVec.x, d.offsetVec.y, d.offsetVec.z] : [0, 0, 0],
+    radial: !!d.radial,
+    radialMode: d.radialMode || null,
+    normal: d.normal ? [d.normal.x, d.normal.y, d.normal.z] : null,
+    leaderEnd: d.leaderEnd ? [d.leaderEnd.x, d.leaderEnd.y, d.leaderEnd.z] : null,
+  }));
+}
+
+function hydratePlacedDims(arr) {
+  if (!Array.isArray(arr)) return;
+  placedDims = arr.filter(x => x && Array.isArray(x.p1) && Array.isArray(x.p2)).map(x => {
+    const d = {
+      id: x.id || ('dim_' + (nextLocalId++)),
+      partId: x.partId || null,
+      label: x.label || null,
+      p1: new THREE.Vector3(x.p1[0], x.p1[1], x.p1[2]),
+      p2: new THREE.Vector3(x.p2[0], x.p2[1], x.p2[2]),
+      offsetVec: Array.isArray(x.offsetVec) ? new THREE.Vector3(x.offsetVec[0], x.offsetVec[1], x.offsetVec[2]) : new THREE.Vector3(),
+      radial: !!x.radial,
+      radialMode: x.radialMode || 'dia',
+      normal: Array.isArray(x.normal) ? new THREE.Vector3(x.normal[0], x.normal[1], x.normal[2]) : null,
+      leaderEnd: Array.isArray(x.leaderEnd) ? new THREE.Vector3(x.leaderEnd[0], x.leaderEnd[1], x.leaderEnd[2]) : null,
+    };
+    if (d.partId) anchorDimToPart(d);
+    return d;
+  });
+}
+
 function saveSceneMetaToServer() {
+  const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
   const meta = {
+    ...cur,
     section: {
       enabled: sectionState.enabled,
       showPlane: sectionState.showPlane,
@@ -6832,7 +6878,9 @@ function saveSceneMetaToServer() {
       normal: [sectionState.normal.x, sectionState.normal.y, sectionState.normal.z],
     },
     drawnCount: drawnSketches.length,
+    placedDims: serializePlacedDims(),
   };
+  if (appState) appState.scene_meta = meta;
   fetch('/api/scene/meta', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

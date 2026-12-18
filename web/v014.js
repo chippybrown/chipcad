@@ -1561,7 +1561,7 @@ async function openDrawingsModal() {
     // Title block
     svg += `<rect x="40" y="650" width="1020" height="86" fill="#f1f5f9" stroke="#0f172a" stroke-width="1.4"/>`;
     svg += `<text x="58" y="684" font-family="sans-serif" font-size="20" font-weight="700" fill="#0f172a">${escapeHtml(title)}</text>`;
-    svg += `<text x="58" y="714" font-family="sans-serif" font-size="12" fill="#475569">ChipCAD v0.1.4 Shop Drawing · Author: ${escapeHtml(author)} · Date: ${today} · Scale: ${escapeHtml(scale)} · Units: ${bridge.getUnits()}</text>`;
+    svg += `<text x="58" y="714" font-family="sans-serif" font-size="12" fill="#475569">ChipCAD v0.1.5 Shop Drawing · Author: ${escapeHtml(author)} · Date: ${today} · Scale: ${escapeHtml(scale)} · Units: ${bridge.getUnits()}</text>`;
     svg += '</svg>';
     return svg;
   };
