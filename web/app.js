@@ -46,7 +46,7 @@ let appState = null;
 let selectedPartId = null;
 // 'select' | 'rect' | 'circle' | 'push_pull' | 'move' | 'rotate' | 'tape' | 'dim' | 'paint'
 let activeTool = 'push_pull';
-let ppMode = 'auto';          // 'auto' | 'new'
+let ppMode = 'auto';          // 'auto' | 'join' | 'cut' | 'new'
 let hoveredFace = null;       // { partId, faceIndex }
 let selectedFace = null;      // { partId, faceIndex, face }
 let activeSketch = null;      // placed 2D rect/circle awaiting push/pull
@@ -419,6 +419,53 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   applyMouseButtons(e.shiftKey);
 }, true);
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ---- SketchUp-style zoom-to-cursor (responsive, never stalls near the orbit target) ----
+controls.enableZoom = false;
+camera.near = 0.2;
+camera.updateProjectionMatrix();
+controls.minDistance = 0.5;
+renderer.domElement.addEventListener('wheel', (e) => {
+  if (dimEditRec && dimEditRec.editing) return; // dimension editor owns the wheel
+  e.preventDefault();
+  let notches = e.deltaY;
+  if (e.deltaMode === 1) notches *= 16;
+  else if (e.deltaMode === 2) notches *= 100;
+  const steps = Math.max(-4, Math.min(4, notches / 100)) || Math.sign(notches);
+  if (!steps) return;
+  // Cursor hit point: part mesh, else ground plane, else along ray at camera-target distance.
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNdc, camera);
+  const meshes = Array.from(partMeshes.values()).map(v => v.mesh);
+  const hits = raycaster.intersectObjects(meshes, false);
+  let hitPt = hits.length ? hits[0].point.clone() : null;
+  if (!hitPt) {
+    const gp = new THREE.Vector3();
+    if (raycaster.ray.intersectPlane(_groundPlane, gp)) hitPt = gp;
+  }
+  if (!hitPt) hitPt = raycaster.ray.at(camera.position.distanceTo(controls.target), new THREE.Vector3());
+
+  const camToHit = hitPt.clone().sub(camera.position);
+  const dist = camToHit.length();
+  if (dist < 1e-6) return;
+  const dir = camToHit.clone().divideScalar(dist);
+  // ~18% of distance per notch, with a minimum step so fine zoom never stalls.
+  let stepLen = dist * (1 - Math.pow(0.82, Math.abs(steps)));
+  stepLen = Math.max(stepLen, 0.4 * Math.abs(steps));
+  const zoomIn = steps < 0;
+  let move = zoomIn ? stepLen : -stepLen;
+  if (zoomIn && dist - move < 0.3) move = Math.max(0, dist - 0.3);
+  if (Math.abs(move) < 1e-6) return;
+  const shift = dir.multiplyScalar(move);
+  camera.position.add(shift);
+  // Pull the orbit target toward the cursor hit so orbiting pivots near what you zoomed into.
+  const tShift = hitPt.clone().sub(controls.target).multiplyScalar(zoomIn ? 0.35 : 0.15);
+  controls.target.add(tShift).add(shift);
+  controls.update();
+}, { passive: false });
+
 
 // ---- Chamfered 3D Three.js ViewCube (6 faces + 8 flattened corners) + XYZ Triad Sync ----
 const axisXLine = document.getElementById('axis-x');
@@ -963,10 +1010,12 @@ let nextLocalId = 1;
 // ---- Snap / Inference Engine ----
 let snapEndpoints = [];
 let snapSegments = [];
+let snapFaceCenters = []; // { pos, partId, faceIndex }
 
 function rebuildSnapCache() {
   snapEndpoints = [];
   snapSegments = [];
+  snapFaceCenters = [];
   const seen = new Set();
   for (const [partId, entry] of partMeshes.entries()) {
     if (!entry.edges || !entry.edges.geometry) continue;
@@ -987,6 +1036,20 @@ function rebuildSnapCache() {
       }
     }
   }
+  // Face centers: centroid of each planar B-rep face (projected onto the face plane).
+  if (appState) {
+    for (const part of appState.parts) {
+      if (!part.visible || !partMeshes.has(part.id)) continue;
+      for (const f of part.faces || []) {
+        if (!f.normal || !f.centroid) continue;
+        snapFaceCenters.push({
+          pos: new THREE.Vector3(f.centroid[0], f.centroid[1], f.centroid[2]),
+          partId: part.id,
+          faceIndex: f.index,
+        });
+      }
+    }
+  }
 }
 
 function projectToScreen(vec3) {
@@ -998,6 +1061,21 @@ function projectToScreen(vec3) {
     y: (-v.y * 0.5 + 0.5) * rect.height,
     ndcZ: v.z,
   };
+}
+
+// Closest point between two lines if they (nearly) intersect, else null.
+function lineLineClosest(p1, d1, p2, d2) {
+  const w0 = p1.clone().sub(p2);
+  const a = d1.dot(d1), b = d1.dot(d2), c = d2.dot(d2);
+  const d = d1.dot(w0), e = d2.dot(w0);
+  const den = a * c - b * b;
+  if (Math.abs(den) < 1e-9) return null;
+  const s = (b * e - c * d) / den;
+  const t = (a * e - b * d) / den;
+  const c1 = p1.clone().addScaledVector(d1, s);
+  const c2 = p2.clone().addScaledVector(d2, t);
+  if (c1.distanceTo(c2) > 0.05) return null;
+  return c1.add(c2).multiplyScalar(0.5);
 }
 
 function closestPointOnSegment(p, a, b) {
@@ -1040,6 +1118,30 @@ function findSnap(e, opts = {}) {
 
   let best = null;
   let bestDist = pxTol;
+  // Guide intersections and guide reference/origin points
+  const guidePts = [];
+  for (let i = 0; i < constructionGuides.length; i++) {
+    const g = constructionGuides[i];
+    guidePts.push({ pos: g.origin, label: 'Guide Point' });
+    if (g.refPt) guidePts.push({ pos: g.refPt, label: 'Guide Point' });
+    for (let j = i + 1; j < constructionGuides.length; j++) {
+      const h = constructionGuides[j];
+      const ix = lineLineClosest(g.origin, g.dir, h.origin, h.dir);
+      if (ix) guidePts.push({ pos: ix, label: 'Guide Intersection' });
+    }
+  }
+  for (const gp of guidePts) {
+    const sc = projectToScreen(gp.pos);
+    if (!sc) continue;
+    const d = Math.hypot(sc.x - mx, sc.y - my);
+    if (d < bestDist) {
+      bestDist = d;
+      best = { pos: gp.pos.clone(), kind: 'guide_point', label: gp.label === 'Guide Intersection' ? 'Guide Intersection' : 'Guide', color: 0xd946ef, partId: null };
+    }
+  }
+  if (best) return best;
+
+  bestDist = pxTol;
   for (const ep of snapEndpoints) {
     if (excludePartId && ep.partId === excludePartId) continue;
     const sc = projectToScreen(ep.pos);
@@ -1048,6 +1150,21 @@ function findSnap(e, opts = {}) {
     if (d < bestDist) {
       bestDist = d;
       best = { pos: ep.pos.clone(), kind: 'endpoint', label: 'Endpoint', color: 0x22c55e, partId: ep.partId };
+    }
+  }
+  if (best) return best;
+
+  // Face Center: generous radius so hovering near the middle of a face locks to its center.
+  const centerTol = opts.centerPxTol || Math.max(pxTol + 7, 20);
+  bestDist = centerTol;
+  for (const fc of snapFaceCenters) {
+    if (excludePartId && fc.partId === excludePartId) continue;
+    const sc = projectToScreen(fc.pos);
+    if (!sc) continue;
+    const d = Math.hypot(sc.x - mx, sc.y - my);
+    if (d < bestDist) {
+      bestDist = d;
+      best = { pos: fc.pos.clone(), kind: 'face_center', label: 'Face Center', color: 0xd946ef, partId: fc.partId, faceIndex: fc.faceIndex };
     }
   }
   if (best) return best;
@@ -1417,18 +1534,24 @@ function extractFaceRectSketch(partId, faceIndex, face) {
   };
 }
 
+// Decide the backend extrude mode for a sketch from the HUD picker.
+function resolveSketchExtrudeMode(sk, deltaMm, forceNew) {
+  if (forceNew || ppMode === 'new') return 'new';
+  if (ppMode === 'cut') return 'cut';
+  if (ppMode === 'join') return 'add';
+  // Auto
+  if (sk.targetPartId) return deltaMm < 0 ? 'cut' : 'add';
+  return 'auto';
+}
+
 async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough = false) {
-  let mode = 'new';
+  let mode = resolveSketchExtrudeMode(sk, deltaMm, forceNew);
   let through = forceThrough;
-  if (sk.targetPartId && !forceNew && ppMode !== 'new') {
-    if (deltaMm < 0) {
-      mode = 'cut';
-      const thick = estimateTargetThickness(sk.targetPartId, sk.normal);
-      if (Math.abs(deltaMm) >= thick - 0.25) through = true;
-    } else {
-      mode = 'add';
-    }
+  if ((mode === 'cut' || mode === 'auto') && sk.targetPartId && deltaMm < 0) {
+    const thick = estimateTargetThickness(sk.targetPartId, sk.normal);
+    if (Math.abs(deltaMm) >= thick - 0.25) through = true;
   }
+  if (mode === 'cut' && ppThroughInput && ppThroughInput.checked) through = true;
   const body = {
     shape: sk.kind,
     plane_origin: [sk.planeOrigin.x, sk.planeOrigin.y, sk.planeOrigin.z],
@@ -1446,11 +1569,16 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
   } else {
     body.u = sk.u; body.v = sk.v; body.radius = sk.radius;
   }
+  const before = appState ? appState.parts.length : 0;
   const ok = await apiCall('/api/sketch/extrude', { method: 'POST', body });
   if (ok) {
     clearActiveSketch();
     hideHuds();
-    const verb = mode === 'cut' ? (through ? 'Cut through' : 'Cut') : (mode === 'new' ? 'New part' : 'Joined');
+    const after = appState ? appState.parts.length : 0;
+    let verb;
+    if (mode === 'new' || (mode === 'auto' && after > before)) verb = 'New part';
+    else if (mode === 'cut' || mode === 'auto') verb = through ? 'Cut through' : 'Cut';
+    else verb = 'Joined';
     showToast(`${verb} (${deltaMm >= 0 ? '+' : ''}${fmtLenUnit(deltaMm)})`);
   }
   return ok;
@@ -1512,13 +1640,16 @@ window.addEventListener('pointermove', (e) => {
   if (ppDrag.isSketch) {
     buildSketchExtrudePreview(ppDrag.sketch, deltaMm, ppDrag.ctrlNew);
     let tag = '';
-    if (ppDrag.ctrlNew || !ppDrag.sketch.targetPartId) tag = ' · New Part';
+    if (ppDrag.ctrlNew || ppMode === 'new') tag = ' · New Part';
+    else if (ppMode === 'cut') tag = ' · Cut';
+    else if (ppMode === 'join') tag = ' · Join';
+    else if (!ppDrag.sketch.targetPartId) tag = deltaMm < 0 ? ' · Auto' : ' · New Part';
     else if (deltaMm < 0) {
       const thick = estimateTargetThickness(ppDrag.sketch.targetPartId, ppDrag.normal);
       tag = Math.abs(deltaMm) >= thick - 0.25 ? ' · Cut Through' : ' · Cut';
     } else tag = ' · Join';
     ppDragBadge.textContent = `${deltaMm >= 0 ? '+' : ''}${dispStr} ${prefs.units}${tag}`;
-    ppDragBadge.style.background = deltaMm < 0 && ppDrag.sketch.targetPartId && !ppDrag.ctrlNew ? '#ef4444' : (ppDrag.ctrlNew ? '#2563eb' : '#10b981');
+    ppDragBadge.style.background = (ppMode === 'cut' || (deltaMm < 0 && (ppDrag.sketch.targetPartId || ppMode === 'auto'))) && !ppDrag.ctrlNew && ppMode !== 'new' && ppMode !== 'join' ? '#ef4444' : (ppDrag.ctrlNew ? '#2563eb' : '#10b981');
   } else {
     if (ppDrag.stretch && !ppDrag.ctrlNew) {
       applyLiveMeshStretch(ppDrag.stretch, ppDrag.normal, deltaMm);
@@ -1584,6 +1715,7 @@ window.addEventListener('pointerup', async (e) => {
 let drawState = null;
 
 function clearGroup(g) {
+  if (typeof toolPreviewGroup !== 'undefined' && g === toolPreviewGroup) hideTapePreviewLabel();
   while (g.children.length) {
     const ch = g.children.pop();
     ch.traverse?.(o => { o.geometry?.dispose(); o.material?.dispose(); });
@@ -1665,7 +1797,153 @@ function finalizeSketch(sk) {
 }
 
 // ---- Move (M) State ----
+// Heavy axis weighting for Tape (T) / Dimension (D) second point: snap near-axis measurements onto X/Y/Z.
+function axisConstrainMeasure(start, pt) {
+  const delta = pt.clone().sub(start);
+  const key = inferMoveAxis(start, pt, delta);
+  if (!key) return { pt: pt.clone(), axis: null };
+  const out = pt.clone();
+  if (key === 'x') { out.y = start.y; out.z = start.z; }
+  else if (key === 'y') { out.x = start.x; out.z = start.z; }
+  else { out.x = start.x; out.y = start.y; }
+  return { pt: out, axis: key };
+}
+
+function moveSnapIsPrecise(snap) {
+  return !!snap && ['endpoint', 'midpoint', 'face_center', 'guide_point', 'guide'].includes(snap.kind);
+}
+
+// Heavy magnetic axis inference: ~21° 3D cone plus screen-space gravity.
+function inferMoveAxis(basePt, targetPt, delta) {
+  const len = delta.length();
+  if (len < 0.5) return null;
+  const axes = [
+    { key: 'x', v: new THREE.Vector3(1, 0, 0) },
+    { key: 'y', v: new THREE.Vector3(0, 1, 0) },
+    { key: 'z', v: new THREE.Vector3(0, 0, 1) },
+  ];
+  const dir = delta.clone().divideScalar(len);
+  let best = null;
+  for (const a of axes) {
+    const c = Math.abs(dir.dot(a.v));
+    if (c > Math.cos((21 * Math.PI) / 180) && (!best || c > best.c)) best = { key: a.key, c };
+  }
+  if (best) return best.key;
+  // Screen-space gravity: compare the cursor travel direction on screen with each projected axis.
+  const s0 = projectToScreen(basePt);
+  const s1 = projectToScreen(targetPt);
+  if (!s0 || !s1) return null;
+  const dxs = s1.x - s0.x, dys = s1.y - s0.y;
+  const dl = Math.hypot(dxs, dys);
+  if (dl < 6) return null;
+  let bestS = null;
+  for (const a of axes) {
+    const sa = projectToScreen(basePt.clone().addScaledVector(a.v, len));
+    if (!sa) continue;
+    const ax = sa.x - s0.x, ay = sa.y - s0.y;
+    const al = Math.hypot(ax, ay);
+    if (al < 2) continue; // axis points at camera
+    const c = Math.abs((dxs * ax + dys * ay) / (dl * al));
+    if (c > Math.cos((14 * Math.PI) / 180) && (!bestS || c > bestS.c)) bestS = { key: a.key, c };
+  }
+  return bestS ? bestS.key : null;
+}
+
+const MOVE_AXIS_INFO = {
+  x: { color: 0xef4444, label: 'On Red Axis' },
+  y: { color: 0x22c55e, label: 'On Green Axis' },
+  z: { color: 0x3b82f6, label: 'On Blue Axis' },
+};
+
+function updateMoveFromEvent(e) {
+  if (!moveState) return;
+  // In Copy/Replica mode the original stays put, so it remains a valid inference target.
+  const snap = findSnap(e, moveState.copy ? {} : { excludePartId: moveState.partId });
+  let targetPt = snap ? snap.pos.clone() : rayIntersectPlane(e, moveState.basePt, new THREE.Vector3(0, 0, 1));
+  if (!targetPt) return;
+  let delta = targetPt.clone().sub(moveState.basePt);
+  let axisKey = null;
+  let axisTag = '';
+  const lock = moveState.axisLock;
+  if (lock) {
+    if (lock === 'x') { delta.y = 0; delta.z = 0; }
+    else if (lock === 'y') { delta.x = 0; delta.z = 0; }
+    else { delta.x = 0; delta.y = 0; }
+    axisKey = lock;
+    axisTag = ` · ${MOVE_AXIS_INFO[lock].label} (locked)`;
+  } else {
+    const precise = moveSnapIsPrecise(snap);
+    const inferred = inferMoveAxis(moveState.basePt, targetPt, delta);
+    if (inferred && !precise) {
+      if (inferred === 'x') { delta.y = 0; delta.z = 0; }
+      else if (inferred === 'y') { delta.x = 0; delta.z = 0; }
+      else { delta.x = 0; delta.y = 0; }
+      axisKey = inferred;
+    } else if (inferred && precise) {
+      // Precise point snap wins, but still report the axis if the snapped point lies on it.
+      const d2 = delta.clone();
+      if (inferred === 'x') { d2.y = 0; d2.z = 0; }
+      else if (inferred === 'y') { d2.x = 0; d2.z = 0; }
+      else { d2.x = 0; d2.y = 0; }
+      if (d2.distanceTo(delta) < 0.05) { delta.copy(d2); axisKey = inferred; }
+    }
+    if (axisKey) axisTag = ` · ${MOVE_AXIS_INFO[axisKey].label}`;
+    if (!precise && !e.altKey) {
+      const step = prefs.units === 'in' ? 3.175 : 1.0;
+      delta.x = Math.round(delta.x / step) * step;
+      delta.y = Math.round(delta.y / step) * step;
+      delta.z = Math.round(delta.z / step) * step;
+    }
+  }
+  moveState.curDelta.copy(delta);
+  moveState.axisKey = axisKey;
+  showSnapVisual(snap, e);
+  const axisColor = axisKey ? MOVE_AXIS_INFO[axisKey].color : 0x94a3b8;
+  renderMovePreview(moveState.basePt, delta, axisColor, axisKey);
+  const copyTag = moveState.copy ? ' · + Copy / Replica' : '';
+  setDragReadout(`${fmtLenUnit(delta.length())}${axisTag}${copyTag}`, e);
+}
+
 let moveState = null;
+
+let moveCopyPreview = null; // { mesh, edges } cloned preview used in Ctrl-copy mode
+
+function disposeMoveCopyPreview() {
+  if (!moveCopyPreview) return;
+  for (const o of [moveCopyPreview.mesh, moveCopyPreview.edges]) {
+    if (!o) continue;
+    toolPreviewGroup.remove(o);
+    o.geometry?.dispose();
+    if (o.material) {
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach(m => m.dispose());
+    }
+  }
+  moveCopyPreview = null;
+}
+
+function ensureMoveCopyPreview() {
+  if (moveCopyPreview || !moveState) return;
+  const entry = partMeshes.get(moveState.partId);
+  if (!entry) return;
+  const srcMat = entry.mesh.material;
+  const mats = (Array.isArray(srcMat) ? srcMat : [srcMat]).map(m => {
+    const c = m.clone();
+    c.transparent = true;
+    c.opacity = 0.6;
+    c.depthWrite = false;
+    return c;
+  });
+  const mesh = new THREE.Mesh(entry.mesh.geometry.clone(), Array.isArray(srcMat) ? mats : mats[0]);
+  mesh.renderOrder = 5;
+  toolPreviewGroup.add(mesh);
+  let edges = null;
+  if (entry.edges) {
+    edges = new THREE.LineSegments(entry.edges.geometry.clone(), new THREE.LineBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.9 }));
+    toolPreviewGroup.add(edges);
+  }
+  moveCopyPreview = { mesh, edges };
+}
 
 function resetMovePreview() {
   if (!moveState) return;
@@ -1674,24 +1952,67 @@ function resetMovePreview() {
     entry.mesh.position.set(0, 0, 0);
     if (entry.edges) entry.edges.position.set(0, 0, 0);
   }
+  disposeMoveCopyPreview();
   clearGroup(toolPreviewGroup);
   setDragReadout(null);
 }
 
-function renderMovePreview(basePt, delta, axisColor) {
+function addBoldTravelLine(a, b, color, dashed) {
+  const len = a.distanceTo(b);
+  if (len < 1e-6) return;
+  const radius = Math.max(camera.position.distanceTo(a.clone().add(b).multiplyScalar(0.5)) * 0.0022, 0.25);
+  const dir = b.clone().sub(a).normalize();
+  if (!dashed) {
+    const geo = new THREE.CylinderGeometry(radius, radius, len, 8, 1, true);
+    const mat = new THREE.MeshBasicMaterial({ color, depthTest: false });
+    const cyl = new THREE.Mesh(geo, mat);
+    cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    cyl.position.copy(a).add(b).multiplyScalar(0.5);
+    cyl.renderOrder = 970;
+    toolPreviewGroup.add(cyl);
+  } else {
+    const ln = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([a, b]),
+      new THREE.LineDashedMaterial({ color, dashSize: 5, gapSize: 3, depthTest: false })
+    );
+    ln.computeLineDistances();
+    ln.renderOrder = 970;
+    toolPreviewGroup.add(ln);
+  }
+}
+
+function renderMovePreview(basePt, delta, axisColor, axisKey = null) {
+  disposeMoveCopyPreview();
   clearGroup(toolPreviewGroup);
   const entry = partMeshes.get(moveState.partId);
-  if (entry) {
+  if (moveState.copy) {
+    // Keep the original fully visible & snappable; glide a translucent replica preview.
+    if (entry) {
+      entry.mesh.position.set(0, 0, 0);
+      if (entry.edges) entry.edges.position.set(0, 0, 0);
+    }
+    ensureMoveCopyPreview();
+    if (moveCopyPreview) {
+      moveCopyPreview.mesh.position.copy(delta);
+      if (moveCopyPreview.edges) moveCopyPreview.edges.position.copy(delta);
+    }
+  } else if (entry) {
     entry.mesh.position.copy(delta);
     if (entry.edges) entry.edges.position.copy(delta);
   }
   const endPt = basePt.clone().add(delta);
-  const geom = new THREE.BufferGeometry().setFromPoints([basePt, endPt]);
-  const mat = new THREE.LineDashedMaterial({ color: axisColor || 0x2563eb, dashSize: 4, gapSize: 3, depthTest: false });
-  const ln = new THREE.Line(geom, mat);
-  ln.computeLineDistances();
-  ln.renderOrder = 960;
-  toolPreviewGroup.add(ln);
+  // Extend axis travel line through the start point so the axis reads clearly.
+  if (axisKey && delta.length() > 1e-6) {
+    const ext = delta.clone().normalize().multiplyScalar(-Math.max(delta.length() * 0.35, 40));
+    const guide = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([basePt.clone().add(ext), endPt]),
+      new THREE.LineDashedMaterial({ color: axisColor, dashSize: 6, gapSize: 4, transparent: true, opacity: 0.6, depthTest: false })
+    );
+    guide.computeLineDistances();
+    guide.renderOrder = 965;
+    toolPreviewGroup.add(guide);
+  }
+  addBoldTravelLine(basePt, endPt, axisColor || 0x64748b, !axisKey);
 }
 
 async function commitMove(delta) {
@@ -1800,6 +2121,13 @@ async function commitRotate(angleDeg) {
 
 // ---- Tape Measure (T) State ----
 let tapeState = null;
+function axisColorForDir(v) {
+  const a = [Math.abs(v.x), Math.abs(v.y), Math.abs(v.z)];
+  if (a[0] > 0.999) return 0xef4444;
+  if (a[1] > 0.999) return 0x22c55e;
+  if (a[2] > 0.999) return 0x3b82f6;
+  return 0xf59e0b;
+}
 
 function renderGuides3D() {
   clearGroup(guidesGroup);
@@ -1817,8 +2145,67 @@ function renderGuides3D() {
     const ln = new THREE.Line(geom, mat);
     ln.computeLineDistances();
     guidesGroup.add(ln);
+    // Offset measurement line back to where the guide was generated from + distance label
+    if (g.refPt) {
+      const ml = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([g.refPt, g.origin]),
+        new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.85, depthTest: false })
+      );
+      ml.renderOrder = 905;
+      guidesGroup.add(ml);
+      for (const p of [g.refPt, g.origin]) {
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false }));
+        dot.position.copy(p);
+        dot.scale.setScalar(Math.max(camera.position.distanceTo(p), 20) * 0.004);
+        dot.renderOrder = 906;
+        guidesGroup.add(dot);
+      }
+    }
+  }
+  syncGuideLabels();
+}
+
+const guideLabelEls = new Map();
+function syncGuideLabels() {
+  const live = new Set();
+  for (const g of constructionGuides) {
+    if (!g.refPt) continue;
+    live.add(g.id);
+    let el = guideLabelEls.get(g.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'guide-offset-label';
+      overlayLayer.appendChild(el);
+      guideLabelEls.set(g.id, el);
+    }
+    el.textContent = fmtLenUnit(Math.abs(g.offset ?? g.refPt.distanceTo(g.origin)));
+    const mid = g.refPt.clone().add(g.origin).multiplyScalar(0.5);
+    const sc = projectToScreen(mid);
+    if (!sc) { el.style.display = 'none'; continue; }
+    el.style.display = '';
+    el.style.left = `${sc.x}px`;
+    el.style.top = `${sc.y}px`;
+  }
+  for (const [id, el] of guideLabelEls) {
+    if (!live.has(id)) { el.remove(); guideLabelEls.delete(id); }
   }
 }
+let lastPlacedGuide = null;
+let tapePreviewLabel = null;
+function showTapePreviewLabel(mid, dist) {
+  if (!tapePreviewLabel) {
+    tapePreviewLabel = document.createElement('div');
+    tapePreviewLabel.className = 'guide-offset-label preview';
+    overlayLayer.appendChild(tapePreviewLabel);
+  }
+  const sc = projectToScreen(mid);
+  if (!sc) { tapePreviewLabel.style.display = 'none'; return; }
+  tapePreviewLabel.style.display = '';
+  tapePreviewLabel.textContent = fmtLenUnit(Math.abs(dist));
+  tapePreviewLabel.style.left = `${sc.x}px`;
+  tapePreviewLabel.style.top = `${sc.y}px`;
+}
+function hideTapePreviewLabel() { if (tapePreviewLabel) tapePreviewLabel.style.display = 'none'; }
 
 // ---- Anchor placed dimensions to their part's bounding box so they follow Push/Pull, Move, edits, Undo/Redo ----
 function bboxNorm(p, part) {
@@ -1840,6 +2227,92 @@ function anchorDimToPart(d) {
   d.a1n = bboxNorm(d.p1, part);
   d.a2n = bboxNorm(d.p2, part);
 }
+// ---- Keep placed dimensions glued to rotated parts (apply the part's rigid transforms instead of AABB re-anchoring) ----
+let dimTrackParts = null; // Map partId -> { steps, bbox_min, bbox_max, base }
+function partTransformSig(part) {
+  return JSON.stringify((part.steps || []).filter(s => s.kind === 'transform').map(s => [s.id, s.dx, s.dy, s.dz, s.rotate_pivot, s.rotate_axis, s.rotate_angle_deg]));
+}
+function partHasRotation(part) {
+  return (part?.steps || []).some(s => s.kind === 'transform' && Math.abs(s.rotate_angle_deg || 0) > 1e-6);
+}
+function snapshotPartsForDims() {
+  const m = new Map();
+  if (appState) for (const p of appState.parts) {
+    m.set(p.id, { sig: partTransformSig(p), steps: (p.steps || []).filter(s => s.kind === 'transform').map(s => ({ ...s })), bbox_min: [...p.bbox_min], bbox_max: [...p.bbox_max], base: JSON.stringify(p.base), rotated: partHasRotation(p) });
+  }
+  return m;
+}
+function rotPt(p, s, inverse = false) {
+  const ang = (s.rotate_angle_deg || 0) * Math.PI / 180 * (inverse ? -1 : 1);
+  if (Math.abs(ang) < 1e-12) return p.clone();
+  const piv = new THREE.Vector3(...(s.rotate_pivot || [0, 0, 0]));
+  const ax = new THREE.Vector3(...(s.rotate_axis || [0, 0, 1])).normalize();
+  return p.clone().sub(piv).applyAxisAngle(ax, ang).add(piv);
+}
+function applyStepToDim(d, s, inverse = false) {
+  const t = new THREE.Vector3(s.dx || 0, s.dy || 0, s.dz || 0);
+  const pts = ['p1', 'p2', 'leaderEnd'];
+  for (const k of pts) {
+    if (!d[k]) continue;
+    if (!inverse) d[k] = rotPt(d[k], s, false).add(t);
+    else d[k] = rotPt(d[k].clone().sub(t), s, true);
+  }
+  if (d.offsetVec) {
+    const ang = (s.rotate_angle_deg || 0) * Math.PI / 180 * (inverse ? -1 : 1);
+    if (Math.abs(ang) > 1e-12) {
+      const ax = new THREE.Vector3(...(s.rotate_axis || [0, 0, 1])).normalize();
+      d.offsetVec = d.offsetVec.clone().applyAxisAngle(ax, ang);
+    }
+  }
+  if (d.normal) {
+    const ang = (s.rotate_angle_deg || 0) * Math.PI / 180 * (inverse ? -1 : 1);
+    if (Math.abs(ang) > 1e-12) d.normal = d.normal.clone().applyAxisAngle(new THREE.Vector3(...(s.rotate_axis || [0, 0, 1])).normalize(), ang);
+  }
+}
+function translateDim(d, v) {
+  for (const k of ['p1', 'p2', 'leaderEnd']) if (d[k]) d[k] = d[k].clone().add(v);
+}
+function reconcileDimsForParts(prev) {
+  if (!prev || !appState) return;
+  for (const np of appState.parts) {
+    const op = prev.get(np.id);
+    if (!op) continue;
+    const dims = placedDims.filter(d => d.partId === np.id);
+    const newSteps = (np.steps || []).filter(s => s.kind === 'transform');
+    const oldSteps = op.steps;
+    const rotatedNow = partHasRotation(np);
+    if (dims.length) {
+      const samePrefix = (a, b) => a.length <= b.length && a.every((s, i) => s.id === b[i].id);
+      if (partTransformSig(np) !== op.sig) {
+        if (samePrefix(oldSteps, newSteps)) {
+          // appended transforms (rotate / move)
+          for (const s of newSteps.slice(oldSteps.length)) for (const d of dims) applyStepToDim(d, s, false);
+          // merged translation into last step?
+          if (oldSteps.length && newSteps.length >= oldSteps.length) {
+            const o = oldSteps[oldSteps.length - 1], n = newSteps[oldSteps.length - 1];
+            if (o.id === n.id) {
+              const dv = new THREE.Vector3((n.dx || 0) - (o.dx || 0), (n.dy || 0) - (o.dy || 0), (n.dz || 0) - (o.dz || 0));
+              if (dv.lengthSq() > 1e-12 && (op.rotated || rotatedNow)) for (const d of dims) translateDim(d, dv);
+            }
+          }
+        } else if (samePrefix(newSteps, oldSteps)) {
+          // undone transforms
+          for (const s of oldSteps.slice(newSteps.length).reverse()) for (const d of dims) applyStepToDim(d, s, true);
+        }
+      }
+      // Translation via base origin change (clean box/cylinder move): follow if rotated.
+      if ((op.rotated || rotatedNow)) {
+        const sizeSame = [0, 1, 2].every(i => Math.abs((np.bbox_max[i] - np.bbox_min[i]) - (op.bbox_max[i] - op.bbox_min[i])) < 1e-6);
+        const moved = new THREE.Vector3(np.bbox_min[0] - op.bbox_min[0], np.bbox_min[1] - op.bbox_min[1], np.bbox_min[2] - op.bbox_min[2]);
+        if (sizeSame && moved.lengthSq() > 1e-12 && partTransformSig(np) === op.sig) {
+          for (const d of dims) translateDim(d, moved);
+        }
+      }
+    }
+    for (const d of dims) d.oriented = rotatedNow;
+  }
+}
+
 function refreshPlacedDimAnchors() {
   if (!appState) return;
   const byId = new Map(appState.parts.map(p => [p.id, p]));
@@ -1847,9 +2320,11 @@ function refreshPlacedDimAnchors() {
   for (const d of placedDims) {
     const part = byId.get(d.partId);
     if (!part) continue;
-    if (!d.a1n || !d.a2n) { anchorDimToPart(d); continue; }
+    if (!d.a1n || !d.a2n) { anchorDimToPart(d); if (partHasRotation(part)) d.oriented = true; continue; }
+    if (d.oriented || partHasRotation(part)) continue; // rotated part: dims follow rigid transforms, not the world AABB
     d.p1.copy(bboxDenorm(d.a1n, part));
     d.p2.copy(bboxDenorm(d.a2n, part));
+    if (d.radial && d.leaderN) d.leaderEnd = bboxDenorm(d.leaderN, part);
   }
 }
 
@@ -1887,7 +2362,7 @@ function addCadDimension(group, p1, p2, offsetVec, hot) {
   const gap = offLen * 0.025;
   const over = offLen * 0.18;
   const color = hot ? DIM_COLOR_HOT : DIM_COLOR;
-  const mat = new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, opacity: hot ? 1 : 0.95 });
+  const mat = new THREE.LineBasicMaterial({ color, depthTest: !hot, depthWrite: false, transparent: true, opacity: hot ? 1 : 0.95 });
   group.add(dimLine(p1.clone().addScaledVector(dir, gap), p1.clone().addScaledVector(dir, offLen + over), mat));
   group.add(dimLine(p2.clone().addScaledVector(dir, gap), p2.clone().addScaledVector(dir, offLen + over), mat));
   const da = p1.clone().add(offsetVec);
@@ -1905,7 +2380,7 @@ function addCadDimension(group, p1, p2, offsetVec, hot) {
   if (side.lengthSq() < 1e-10) side = new THREE.Vector3().crossVectors(u, new THREE.Vector3(1, 0, 0));
   side.normalize();
   const outside = span < arrowLen * 2.6;
-  const arrowMat = new THREE.MeshBasicMaterial({ color, depthTest: false, side: THREE.DoubleSide, transparent: true });
+  const arrowMat = new THREE.MeshBasicMaterial({ color, depthTest: !hot, depthWrite: false, side: THREE.DoubleSide, transparent: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   const mkArrow = (tip, pointDir, extendOut) => {
     const base = tip.clone().addScaledVector(pointDir, -arrowLen);
     const geo = new THREE.BufferGeometry().setFromPoints([
@@ -2085,6 +2560,12 @@ function makeDimLabel(kind) {
     rec.drag.moved = true;
     const g = currentDimGeometry(rec);
     if (!g) return;
+    if (rec.kind === 'placed' && rec.ref?.radial) {
+      rec.ref.leaderEnd = radialLeaderFromCursor(ev, rec.ref);
+      const part = appState?.parts.find(p => p.id === rec.ref.partId);
+      if (part) rec.ref.leaderN = bboxNorm(rec.ref.leaderEnd, part);
+      return;
+    }
     const off = computeDimOffsetFromCursor(ev, g.p1, g.p2);
     if (rec.kind === 'placed') {
       if (placedDims.includes(rec.ref)) rec.ref.offsetVec = off;
@@ -2118,9 +2599,26 @@ function currentDimGeometry(rec) {
   return liveDimSpan(part, rec.axis);
 }
 
+// True when a part mesh lies between the camera and `pt` (dimension is on the back side).
+const _occRay = new THREE.Raycaster();
+function isPointOccluded(pt) {
+  if (!pt) return false;
+  const dir = pt.clone().sub(camera.position);
+  const dist = dir.length();
+  if (dist < 1e-6) return false;
+  dir.divideScalar(dist);
+  _occRay.set(camera.position, dir);
+  _occRay.near = 0;
+  _occRay.far = dist - Math.max(0.05, dist * 0.002);
+  const meshes = Array.from(partMeshes.values()).map(v => v.mesh);
+  return _occRay.intersectObjects(meshes, false).length > 0;
+}
+
 function positionLabel(rec, mid) {
   const sc = mid ? projectToScreen(mid) : null;
   if (!sc) { rec.el.style.display = 'none'; return; }
+  const active = rec.editing || hoveredDimKey === rec.key || !!(rec.drag && rec.drag.moved);
+  if (!active && isPointOccluded(mid)) { rec.el.style.display = 'none'; return; }
   rec.el.style.display = rec.kind === 'placed' ? 'inline-flex' : 'block';
   rec.el.style.left = sc.x + 'px';
   rec.el.style.top = sc.y + 'px';
@@ -2146,9 +2644,17 @@ function updateDimensionOverlays() {
     if (!rec) { rec = makeDimLabel('placed'); rec.ref = d; placedDimEls.set(d, rec); }
     rec.key = 'placed:' + d.id;
     const hot = hoveredDimKey === rec.key || !!(rec.drag && rec.drag.moved);
-    const mid = addCadDimension(dimsGroup, d.p1, d.p2, offsetVecOf(d), hot);
+    const mid = d.radial ? addRadialDimension(dimsGroup, d, hot) : addCadDimension(dimsGroup, d.p1, d.p2, offsetVecOf(d), hot);
     const len = d.p1.distanceTo(d.p2);
-    if (!rec.editing) rec.valSpan.textContent = d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len);
+    if (!rec.editing) rec.valSpan.textContent = d.radial ? radialLabelText(d) : (d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len));
+    if (d.radial && !rec.radialToggleBound) {
+      rec.radialToggleBound = true;
+      rec.el.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (rec.ref) { rec.ref.radialMode = rec.ref.radialMode === 'rad' ? 'dia' : 'rad'; updateDimensionOverlays(); }
+      });
+      rec.el.title = 'Click to edit • Right-click to switch Ø / R • Drag to move leader';
+    }
     rec.el.classList.toggle('dim-hot', hot);
     positionLabel(rec, mid);
   }
@@ -2185,8 +2691,8 @@ function updateDimensionOverlays() {
       dimPreviewLabel.className = 'placed-dim-badge dim-preview';
       overlayLayer.appendChild(dimPreviewLabel);
     }
-    const mid = addCadDimension(dimsGroup, dimState.p1, dimState.p2, dimState.offsetVec, true);
-    dimPreviewLabel.textContent = fmtLenUnit(dimState.p1.distanceTo(dimState.p2));
+    const mid = dimState.radial ? addRadialDimension(dimsGroup, dimState, true) : addCadDimension(dimsGroup, dimState.p1, dimState.p2, dimState.offsetVec, true);
+    dimPreviewLabel.textContent = dimState.radial ? radialLabelText(dimState) : fmtLenUnit(dimState.p1.distanceTo(dimState.p2));
     const sc = projectToScreen(mid);
     dimPreviewLabel.style.display = sc ? 'inline-flex' : 'none';
     if (sc) { dimPreviewLabel.style.left = sc.x + 'px'; dimPreviewLabel.style.top = sc.y + 'px'; }
@@ -2197,6 +2703,10 @@ function updateDimensionOverlays() {
 
 // ---- Inline editing + mouse-wheel adjust ----
 function dimEditCurrentMm(rec) {
+  if (rec.kind === 'placed' && rec.ref?.radial) {
+    const r = rec.ref.p1.distanceTo(rec.ref.p2);
+    return rec.ref.radialMode === 'rad' ? r : r * 2;
+  }
   if (rec.kind === 'placed') return rec.ref.p1.distanceTo(rec.ref.p2);
   const g = currentDimGeometry(rec);
   return g ? g.p1.distanceTo(g.p2) : NaN;
@@ -2204,7 +2714,10 @@ function dimEditCurrentMm(rec) {
 
 async function applyDimEditValue(rec, targetMm) {
   if (rec.kind === 'placed') {
-    if (placedDims.includes(rec.ref)) await applyDrivingDimension(rec.ref, targetMm);
+    if (placedDims.includes(rec.ref)) {
+      if (rec.ref.radial) await applyRadialDimensionEdit(rec.ref, targetMm);
+      else await applyDrivingDimension(rec.ref, targetMm);
+    }
   } else {
     await applyLiveDimEdit(rec.partId, rec.axis, targetMm);
   }
@@ -2294,7 +2807,19 @@ function startInlineDimEdit(rec) {
     rec.finish = null;
     while (applying) await new Promise(r => setTimeout(r, 30));
     if (commit) {
-      const targetMm = parseLenMm(raw);
+      let targetMm = parseLenMm(raw);
+      if (rec.kind === 'placed' && rec.ref?.radial) {
+        const m = String(raw).trim().match(/^([rRØø]|dia|diam)?\s*(.+)$/);
+        if (m) {
+          const pfx = (m[1] || '').toLowerCase();
+          const v = parseLenMm(m[2]);
+          if (Number.isFinite(v)) {
+            if (pfx === 'r') { rec.ref.radialMode = 'rad'; targetMm = v; }
+            else if (pfx) { rec.ref.radialMode = 'dia'; targetMm = v; }
+            else targetMm = v;
+          }
+        }
+      }
       if (Number.isFinite(targetMm) && targetMm >= 0.5 && Math.abs(targetMm - lastAppliedMm) > 0.005) {
         await applyDimEditValue(rec, targetMm);
       } else if (!Number.isFinite(targetMm) && Math.abs(lastAppliedMm - startMm) > 1e-6) {
@@ -2348,6 +2873,24 @@ window.addEventListener('wheel', (e) => {
   if (dimEditRec.el === e.target || dimEditRec.el.contains(e.target)) return;
   dimEditRec.wheelHandler(e); // block camera zoom and adjust value while editor is open
 }, { passive: false, capture: true });
+
+async function applyRadialDimensionEdit(d, targetMm) {
+  const part = appState?.parts.find(p => p.id === d.partId);
+  if (!part) return;
+  const dia = d.radialMode === 'rad' ? targetMm * 2 : targetMm;
+  if (dia < 0.5) { showToast('That size is too small.', true); return; }
+  if (part.base.kind === 'cylinder' && part.steps.length === 0) {
+    const nb = { ...part.base };
+    nb.diameter = dia;
+    const ok = await apiCall('/api/parts/' + part.id, {
+      method: 'PATCH',
+      body: { base: { kind: 'cylinder', diameter: nb.diameter, height: nb.height, origin: nb.origin } },
+    });
+    if (ok) showToast('Diameter set to ' + fmtLenUnit(dia));
+    return;
+  }
+  showToast('Only cylinder diameters can be driven from a radial dimension right now.', true);
+}
 
 async function applyDrivingDimension(d, targetMm) {
   const part = appState?.parts.find(p => p.id === d.partId);
@@ -2422,6 +2965,125 @@ async function applyDrivingDimension(d, targetMm) {
   }
 }
 
+
+// ---- Radial / diameter dimensions on circular edges (SketchUp-style leader) ----
+function detectCircleFromSeg(seg) {
+  if (!seg) return null;
+  const segs = snapSegments.filter(s => s.partId === seg.partId);
+  const key = (p) => `${Math.round(p.x * 20)},${Math.round(p.y * 20)},${Math.round(p.z * 20)}`;
+  const adj = new Map();
+  segs.forEach((s, i) => {
+    for (const p of [s.a, s.b]) {
+      const k = key(p);
+      if (!adj.has(k)) adj.set(k, []);
+      adj.get(k).push(i);
+    }
+  });
+  const start = segs.indexOf(seg);
+  if (start < 0) return null;
+  const seen = new Set([start]);
+  const stack = [start];
+  while (stack.length) {
+    const i = stack.pop();
+    for (const p of [segs[i].a, segs[i].b]) {
+      for (const j of adj.get(key(p)) || []) {
+        if (!seen.has(j)) { seen.add(j); stack.push(j); }
+      }
+    }
+  }
+  if (seen.size < 8) return null;
+  const pts = [];
+  const pk = new Set();
+  for (const i of seen) for (const p of [segs[i].a, segs[i].b]) { const k = key(p); if (!pk.has(k)) { pk.add(k); pts.push(p); } }
+  const center = new THREE.Vector3();
+  pts.forEach(p => center.add(p));
+  center.multiplyScalar(1 / pts.length);
+  // plane normal from first non-collinear triple
+  let normal = null;
+  for (let i = 2; i < pts.length && !normal; i++) {
+    const n = new THREE.Vector3().crossVectors(pts[1].clone().sub(pts[0]), pts[i].clone().sub(pts[0]));
+    if (n.length() > 1e-6) normal = n.normalize();
+  }
+  if (!normal) return null;
+  const radii = pts.map(p => p.distanceTo(center));
+  const r = radii.reduce((a, b) => a + b, 0) / radii.length;
+  if (r < 0.2) return null;
+  if (radii.some(x => Math.abs(x - r) > r * 0.03 + 0.05)) return null;
+  if (pts.some(p => Math.abs(p.clone().sub(center).dot(normal)) > r * 0.03 + 0.05)) return null;
+  // Must span a substantial arc (>= ~120 degrees) to be a circle/rim rather than a rounded corner chain
+  const angles = pts.map(p => { const v = p.clone().sub(center); const b = makePlaneBasis([normal.x, normal.y, normal.z]); return Math.atan2(v.dot(b.v), v.dot(b.u)); }).sort((a, b) => a - b);
+  let maxGap = (angles[0] + Math.PI * 2) - angles[angles.length - 1];
+  for (let i = 1; i < angles.length; i++) maxGap = Math.max(maxGap, angles[i] - angles[i - 1]);
+  if (Math.PI * 2 - maxGap < (Math.PI * 2) / 3) return null;
+  return { center, normal, radius: r, partId: seg.partId };
+}
+
+function beginRadialPullOut(circ, rimPt) {
+  const rim = rimPt.clone().sub(circ.center);
+  rim.addScaledVector(circ.normal, -rim.dot(circ.normal));
+  if (rim.lengthSq() < 1e-9) rim.copy(makePlaneBasis([circ.normal.x, circ.normal.y, circ.normal.z]).u);
+  rim.normalize().multiplyScalar(circ.radius);
+  const p2 = circ.center.clone().add(rim);
+  dimState = { phase: 'pull', radial: true, radialMode: 'dia', normal: circ.normal.clone(), p1: circ.center.clone(), p2, partId: circ.partId, offsetVec: null, leaderEnd: null };
+  clearGroup(toolPreviewGroup);
+  statusHintEl.textContent = 'Radial dimension: move the mouse to pull the leader out, then click to place. Esc cancels.';
+}
+
+function radialLeaderFromCursor(e, d) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNdc, camera);
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(d.normal, d.p1);
+  const hit = new THREE.Vector3();
+  const r = d.p1.distanceTo(d.p2);
+  let dir = d.p2.clone().sub(d.p1).normalize();
+  let len = r * 1.6;
+  if (raycaster.ray.intersectPlane(plane, hit)) {
+    const v = hit.sub(d.p1);
+    if (v.length() > 1e-6) { dir = v.normalize(); len = Math.max(hit.distanceTo(d.p1) + r * 0.0, r * 1.15); }
+  }
+  return d.p1.clone().addScaledVector(dir, Math.max(len, r + dimWorldPerPx(d.p1) * 30));
+}
+
+function addRadialDimension(group, d, hot) {
+  const color = hot ? DIM_COLOR_HOT : DIM_COLOR;
+  const mat = new THREE.LineBasicMaterial({ color, depthTest: !hot, depthWrite: false, transparent: true, opacity: 0.95 });
+  const center = d.p1, rim = d.p2;
+  const r = center.distanceTo(rim);
+  let end = d.leaderEnd ? d.leaderEnd.clone() : rim.clone().add(d.p2.clone().sub(center).normalize().multiplyScalar(r * 0.6));
+  const dir = end.clone().sub(center);
+  if (dir.lengthSq() < 1e-9) dir.copy(rim.clone().sub(center));
+  dir.normalize();
+  const rimOnLeader = center.clone().addScaledVector(dir, r);
+  group.add(dimLine(center, end, mat));
+  // small center cross
+  const b = makePlaneBasis([d.normal.x, d.normal.y, d.normal.z]);
+  const cs = Math.max(dimWorldPerPx(center) * 5, r * 0.08);
+  group.add(dimLine(center.clone().addScaledVector(b.u, -cs), center.clone().addScaledVector(b.u, cs), mat));
+  group.add(dimLine(center.clone().addScaledVector(b.v, -cs), center.clone().addScaledVector(b.v, cs), mat));
+  const wpp = dimWorldPerPx(rimOnLeader);
+  const arrowLen = Math.max(Math.min(wpp * 13, r * 0.5), wpp * 5);
+  const arrowW = arrowLen * 0.34;
+  let side = new THREE.Vector3().crossVectors(dir, d.normal);
+  if (side.lengthSq() < 1e-10) side = b.v.clone();
+  side.normalize();
+  const outside = end.distanceTo(center) < r + arrowLen * 1.2;
+  const tip = rimOnLeader;
+  const base = outside ? tip.clone().addScaledVector(dir, arrowLen) : tip.clone().addScaledVector(dir, -arrowLen);
+  const m = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([
+    tip, base.clone().addScaledVector(side, arrowW * 0.5), base.clone().addScaledVector(side, -arrowW * 0.5),
+  ]), new THREE.MeshBasicMaterial({ color, depthTest: !hot, depthWrite: false, side: THREE.DoubleSide, transparent: true }));
+  m.renderOrder = 932;
+  group.add(m);
+  return end.clone().addScaledVector(dir, dimWorldPerPx(end) * 22);
+}
+
+function radialLabelText(d) {
+  const r = d.p1.distanceTo(d.p2);
+  return d.radialMode === 'rad' ? 'R ' + fmtLenUnit(r) : '\u00d8 ' + fmtLenUnit(r * 2);
+}
+
 function beginDimPullOut(p1, p2, partId) {
   dimState = { phase: 'pull', p1: p1.clone(), p2: p2.clone(), partId, offsetVec: null };
   clearGroup(toolPreviewGroup);
@@ -2431,6 +3093,7 @@ function beginDimPullOut(p1, p2, partId) {
 // ---- Render Loop ----
 function animate() {
   requestAnimationFrame(animate);
+  syncGuideLabels();
   if (camAnim) {
     camAnim.t = Math.min(1, camAnim.t + 0.16);
     const s = 1 - Math.pow(1 - camAnim.t, 3);
@@ -2608,7 +3271,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     const rel = snap.pos.clone().sub(drawState.planeOrigin);
     let u1 = rel.dot(drawState.uAxis);
     let v1 = rel.dot(drawState.vAxis);
-    if (!e.altKey && snap.kind !== 'endpoint' && snap.kind !== 'midpoint') {
+    if (!e.altKey && snap.kind !== 'endpoint' && snap.kind !== 'midpoint' && snap.kind !== 'face_center') {
       const step = prefs.units === 'in' ? 3.175 : 1.0;
       u1 = Math.round(u1 / step) * step;
       v1 = Math.round(v1 / step) * step;
@@ -2637,36 +3300,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   }
 
   if (activeTool === 'move' && moveState) {
-    const snap = findSnap(e, { excludePartId: moveState.partId });
-    let targetPt = snap ? snap.pos.clone() : rayIntersectPlane(e, moveState.basePt, new THREE.Vector3(0, 0, 1));
-    if (!targetPt) return;
-    let delta = targetPt.clone().sub(moveState.basePt);
-    let axisColor = 0x2563eb;
-    let axisTag = '';
-
-    if (moveState.axisLock === 'x') { delta.y = 0; delta.z = 0; axisColor = 0xe05252; axisTag = ' · X Lock'; }
-    else if (moveState.axisLock === 'y') { delta.x = 0; delta.z = 0; axisColor = 0x42a85f; axisTag = ' · Y Lock'; }
-    else if (moveState.axisLock === 'z') { delta.x = 0; delta.y = 0; axisColor = 0x3b82f6; axisTag = ' · Z Lock'; }
-    else if (snap?.kind !== 'endpoint' && snap?.kind !== 'midpoint') {
-      const len = delta.length();
-      if (len > 1) {
-        const dir = delta.clone().divideScalar(len);
-        if (Math.abs(dir.x) > 0.978) { delta.y = 0; delta.z = 0; axisColor = 0xe05252; axisTag = ' · On X'; }
-        else if (Math.abs(dir.y) > 0.978) { delta.x = 0; delta.z = 0; axisColor = 0x42a85f; axisTag = ' · On Y'; }
-        else if (Math.abs(dir.z) > 0.978) { delta.x = 0; delta.y = 0; axisColor = 0x3b82f6; axisTag = ' · On Z'; }
-      }
-      if (!e.altKey) {
-        const step = prefs.units === 'in' ? 3.175 : 1.0;
-        delta.x = Math.round(delta.x / step) * step;
-        delta.y = Math.round(delta.y / step) * step;
-        delta.z = Math.round(delta.z / step) * step;
-      }
-    }
-    moveState.curDelta.copy(delta);
-    showSnapVisual(snap, e);
-    renderMovePreview(moveState.basePt, delta, axisColor);
-    const copyTag = moveState.copy ? ' (+ Copy)' : '';
-    setDragReadout(`${fmtLenUnit(delta.length())}${axisTag}${copyTag}`, e);
+    updateMoveFromEvent(e);
     return;
   }
 
@@ -2726,18 +3360,28 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       );
       ln.computeLineDistances();
       toolPreviewGroup.add(ln);
+      const mcol = axisColorForDir(tapeState.perpDir);
+      const mline = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([tapeState.startPt, gOrigin]),
+        new THREE.LineBasicMaterial({ color: mcol, depthTest: false })
+      );
+      mline.renderOrder = 965;
+      toolPreviewGroup.add(mline);
+      showTapePreviewLabel(tapeState.startPt.clone().add(gOrigin).multiplyScalar(0.5), dist);
       setDragReadout(`Guide: ${fmtLenUnit(Math.abs(dist))}`, e);
     } else {
       const snap = findSnap(e);
       showSnapVisual(snap, e);
       if (!snap) return;
-      const d = tapeState.startPt.distanceTo(snap.pos);
+      const ac = e.altKey ? { pt: snap.pos.clone(), axis: null } : axisConstrainMeasure(tapeState.startPt, snap.pos);
+      tapeState.curEnd = ac.pt.clone();
+      const d = tapeState.startPt.distanceTo(ac.pt);
       const ln = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([tapeState.startPt, snap.pos]),
-        new THREE.LineBasicMaterial({ color: 0xd946ef, depthTest: false })
+        new THREE.BufferGeometry().setFromPoints([tapeState.startPt, ac.pt]),
+        new THREE.LineBasicMaterial({ color: ac.axis ? MOVE_AXIS_INFO[ac.axis].color : 0xd946ef, depthTest: false })
       );
       toolPreviewGroup.add(ln);
-      setDragReadout(`Measure: ${fmtLenUnit(d)}`, e);
+      setDragReadout(`Measure: ${fmtLenUnit(d)}${ac.axis ? ' · ' + MOVE_AXIS_INFO[ac.axis].label : ''}`, e);
     }
     return;
   }
@@ -2747,17 +3391,25 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     showSnapVisual(snap, e);
     if (activeTool === 'dim' && dimState) {
       clearGroup(toolPreviewGroup);
-      if (dimState.phase === 'pull') {
+      if (dimState.phase === 'pull' && dimState.radial) {
+        dimState.leaderEnd = radialLeaderFromCursor(e, dimState);
+        dimState.offsetVec = dimState.leaderEnd.clone().sub(dimState.p2);
+        showSnapVisual(null);
+        setDragReadout('Pull leader out — ' + radialLabelText(dimState) + ' — click to place', e);
+      } else if (dimState.phase === 'pull') {
         dimState.offsetVec = computeDimOffsetFromCursor(e, dimState.p1, dimState.p2);
         showSnapVisual(null);
         setDragReadout('Pull out (' + describeOffset(dimState.offsetVec) + ') ' + fmtLenUnit(dimState.offsetVec.length()) + ' — click to place', e);
       } else if (dimState.phase === 'second' && snap) {
+        const ac = e.altKey ? { pt: snap.pos.clone(), axis: null } : axisConstrainMeasure(dimState.p1, snap.pos);
+        dimState.curEnd = ac.pt.clone();
         const ln = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints([dimState.p1, snap.pos]),
+          new THREE.BufferGeometry().setFromPoints([dimState.p1, ac.pt]),
           new THREE.LineBasicMaterial({ color: 0xe2e8f0, depthTest: false })
         );
         toolPreviewGroup.add(ln);
-        setDragReadout('Dim: ' + fmtLenUnit(dimState.p1.distanceTo(snap.pos)), e);
+        ln.material.color.setHex(ac.axis ? MOVE_AXIS_INFO[ac.axis].color : 0xe2e8f0);
+        setDragReadout('Dim: ' + fmtLenUnit(dimState.p1.distanceTo(ac.pt)) + (ac.axis ? ' · ' + MOVE_AXIS_INFO[ac.axis].label : ''), e);
       }
     }
     return;
@@ -2922,12 +3574,17 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     } else {
       if (tapeState.kind === 'guide') {
         const gOrigin = tapeState.startPt.clone().addScaledVector(tapeState.perpDir, tapeState.curDist);
-        constructionGuides.push({ id: `g_${nextLocalId++}`, origin: gOrigin, dir: tapeState.edgeDir.clone() });
+        const g = { id: `g_${nextLocalId++}`, origin: gOrigin, dir: tapeState.edgeDir.clone(), refPt: tapeState.startPt.clone(), offset: tapeState.curDist, perpDir: tapeState.perpDir.clone() };
+        constructionGuides.push(g);
+        lastPlacedGuide = { guide: g, sign: tapeState.curDist < 0 ? -1 : 1 };
         renderGuides3D();
-        showToast(`Placed guide at ${fmtLenUnit(Math.abs(tapeState.curDist))}`);
+        showToast(`Placed guide at ${fmtLenUnit(Math.abs(tapeState.curDist))} — type a distance + Enter to adjust`);
       } else {
         const snap = findSnap(e);
-        if (snap) showToast(`Distance: ${fmtLenUnit(tapeState.startPt.distanceTo(snap.pos))}`);
+        if (snap) {
+          const endPt = (!e.altKey && tapeState.curEnd) ? tapeState.curEnd : snap.pos;
+          showToast(`Distance: ${fmtLenUnit(tapeState.startPt.distanceTo(endPt))}`);
+        }
       }
       tapeState = null;
       clearGroup(toolPreviewGroup);
@@ -2938,6 +3595,28 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
 
   if (activeTool === 'dim') {
     if (dimState && dimState.phase === 'pull') {
+      if (dimState.radial) {
+        const d = {
+          id: 'dim_' + (nextLocalId++),
+          partId: dimState.partId,
+          radial: true,
+          radialMode: dimState.radialMode || 'dia',
+          normal: dimState.normal.clone(),
+          p1: dimState.p1.clone(),
+          p2: dimState.p2.clone(),
+          leaderEnd: (dimState.leaderEnd || dimState.p2).clone(),
+          offsetVec: new THREE.Vector3(),
+        };
+        anchorDimToPart(d);
+        if (d.leaderEnd) d.leaderN = bboxNorm(d.leaderEnd, appState.parts.find(p => p.id === d.partId) || { bbox_min: [0,0,0], bbox_max: [0,0,0] });
+        placedDims.push(d);
+        dimState = null;
+        clearGroup(toolPreviewGroup);
+        setDragReadout(null);
+        updateDimensionOverlays();
+        showToast('Placed ' + (d.radialMode === 'rad' ? 'radius' : 'diameter') + ' dimension (' + radialLabelText(d) + ') — click label to edit, right-click label to switch Ø / R');
+        return;
+      }
       const off = computeDimOffsetFromCursor(e, dimState.p1, dimState.p2);
       const d = {
         id: 'dim_' + (nextLocalId++),
@@ -2958,6 +3637,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     const snap = findSnap(e);
     if (!snap) return;
     if (!dimState && (snap.kind === 'edge' || snap.kind === 'midpoint') && snap.seg) {
+      const circ = detectCircleFromSeg(snap.seg);
+      if (circ) { beginRadialPullOut(circ, snap.kind === 'edge' ? snap.pos : snap.seg.mid); return; }
       beginDimPullOut(snap.seg.a, snap.seg.b, snap.seg.partId);
       return;
     }
@@ -2965,7 +3646,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       dimState = { phase: 'second', p1: snap.pos.clone(), partId: snap.partId || selectedPartId };
       statusHintEl.textContent = 'Dimension: Click second endpoint.';
     } else {
-      const p1 = dimState.p1, p2 = snap.pos.clone();
+      const p1 = dimState.p1;
+      const p2 = (!e.altKey ? (dimState.curEnd ? dimState.curEnd.clone() : axisConstrainMeasure(p1, snap.pos).pt) : snap.pos.clone());
       const pid = dimState.partId || snap.partId || selectedPartId;
       clearGroup(toolPreviewGroup);
       setDragReadout(null);
@@ -3026,8 +3708,7 @@ function hideHuds() {
 }
 
 function syncPpModeUi() {
-  document.getElementById('pp-mode-auto').classList.toggle('active', ppMode === 'auto');
-  document.getElementById('pp-mode-new').classList.toggle('active', ppMode === 'new');
+  document.querySelectorAll('[data-ppmode]').forEach(b => b.classList.toggle('active', b.dataset.ppmode === ppMode));
 }
 
 function openPushPullHud(sel) {
@@ -3054,7 +3735,8 @@ function openPushPullHudForSketch(sk) {
   ppSlider.step = prefs.units === 'in' ? 0.05 : 1;
   ppSlider.value = defVal;
   ppDistInput.value = fmtLen(10);
-  ppThroughRow.classList.toggle('hidden', !sk.targetPartId);
+  ppThroughRow.classList.add('hidden');
+  if (sk.targetPartId || ppMode === 'cut') ppThroughRow.classList.remove('hidden');
   ppThroughInput.checked = false;
   syncPpModeUi();
   hudPushPull.classList.remove('hidden');
@@ -3200,6 +3882,77 @@ function startInlinePartRename(part, nameSpan) {
   inp.onblur = () => finish(true);
 }
 
+// ---- Linked replicas (SketchUp-style components) ----
+function replicaCount(part) {
+  if (!part?.replica_group || !appState) return 0;
+  if (typeof part.replica_count === 'number' && part.replica_count > 0) return part.replica_count;
+  return appState.parts.filter(p => p.replica_group === part.replica_group).length;
+}
+function isLinkedReplica(part) { return replicaCount(part) >= 2; }
+async function makePartUnique(partId) {
+  const ok = await apiCall(`/api/parts/${partId}/make_unique`, { method: 'POST', body: {} });
+  if (ok) showToast('Made unique — edits no longer sync to the other replicas');
+}
+async function deletePartById(partId) {
+  if (selectedPartId === partId) selectedPartId = null;
+  if (selectedFace?.partId === partId) { selectedFace = null; hideHuds(); }
+  placedDims = placedDims.filter(d => d.partId !== partId);
+  renderPlacedDims3D();
+  await apiCall(`/api/parts/${partId}`, { method: 'DELETE' });
+}
+
+let ctxMenuEl = null;
+function closePartContextMenu() {
+  if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; }
+}
+function openPartContextMenu(clientX, clientY, partId) {
+  closePartContextMenu();
+  const part = appState?.parts.find(p => p.id === partId);
+  if (!part) return;
+  selectedPartId = partId;
+  renderPartsList(); renderInspector(); rebuildScene();
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu';
+  const addItem = (label, fn) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); };
+    menu.appendChild(b);
+  };
+  if (isLinkedReplica(part)) addItem(`Make Unique (Linked ×${replicaCount(part)})`, () => makePartUnique(part.id));
+  addItem('Rename', () => {
+    selectedPartId = part.id;
+    renderPartsList();
+    const row = partsListEl.querySelector(`.part-row[data-part-id="${part.id}"] .part-name`);
+    if (row) startInlinePartRename(part, row);
+    else { const v = prompt('Rename part', part.name); if (v && v.trim()) apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { name: v.trim() } }); }
+  });
+  addItem('Delete', () => deletePartById(part.id));
+  document.body.appendChild(menu);
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = `${Math.min(clientX, window.innerWidth - w - 6)}px`;
+  menu.style.top = `${Math.min(clientY, window.innerHeight - h - 6)}px`;
+  ctxMenuEl = menu;
+}
+(function setupPartContextMenu() {
+  let down = null;
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    if (e.button === 2) down = { x: e.clientX, y: e.clientY };
+    if (ctxMenuEl && !ctxMenuEl.contains(e.target)) closePartContextMenu();
+  });
+  renderer.domElement.addEventListener('pointerup', (e) => {
+    if (e.button !== 2 || !down) return;
+    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+    down = null;
+    if (moved >= 4) return; // right-drag orbit
+    const hit = pickFaceAtEvent(e);
+    if (hit) openPartContextMenu(e.clientX, e.clientY, hit.partId);
+    else closePartContextMenu();
+  });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePartContextMenu(); });
+  window.addEventListener('wheel', () => closePartContextMenu(), { passive: true });
+})();
+
 function renderPartsList() {
   if (!appState) return;
   partCountEl.textContent = String(appState.parts.length);
@@ -3267,7 +4020,22 @@ function renderPartsList() {
       rebuildScene();
     };
 
-    row.append(swatch, nameSpan, renBtn, visBtn, delBtn);
+    row.dataset.partId = part.id;
+    if (isLinkedReplica(part)) {
+      const lb = document.createElement('span');
+      lb.className = 'linked-badge';
+      lb.textContent = `Linked ×${replicaCount(part)}`;
+      lb.title = 'Linked replica — geometry edits sync to all linked replicas';
+      nameSpan.after(lb);
+      const uq = document.createElement('button');
+      uq.className = 'part-icon-btn uniq';
+      uq.title = 'Make Unique (unlink this replica)';
+      uq.textContent = '◇';
+      uq.onclick = (e) => { e.stopPropagation(); makePartUnique(part.id); };
+      row.append(swatch, nameSpan, lb, uq, renBtn, visBtn, delBtn);
+    } else {
+      row.append(swatch, nameSpan, renBtn, visBtn, delBtn);
+    }
     partsListEl.appendChild(row);
   }
 }
@@ -3405,6 +4173,7 @@ function renderInspector() {
     <div class="insp-section">
       <div class="insp-title"><span>Selected Part</span></div>
       <input id="insp-name" class="insp-name-input" value="${escapeHtml(part.name)}" />
+      ${isLinkedReplica(part) ? `<div class="insp-linked-row" style="margin-top:6px;display:flex;align-items:center"><span class="linked-badge">Linked ×${replicaCount(part)}</span><button id="insp-make-unique" class="make-unique-btn" title="Unlink this replica so edits only affect it">Make Unique</button></div>` : ''}
       <div class="insp-mat-row">
         <input id="insp-color" type="color" value="${part.color || '#4f86c6'}" class="color-picker-inp" title="Part color" />
         <select id="insp-material" class="insp-select" title="Part material">${matOptions}</select>
@@ -3432,6 +4201,8 @@ function renderInspector() {
     </div>
   `;
 
+  const muBtn = document.getElementById('insp-make-unique');
+  if (muBtn) muBtn.onclick = () => makePartUnique(part.id);
   const nameInput = document.getElementById('insp-name');
   const commitName = () => {
     const v = nameInput.value.trim();
@@ -3522,7 +4293,9 @@ async function apiCall(url, opts = {}) {
 }
 
 function applyState(state, focusPartId = null) {
+  const prevDimParts = snapshotPartsForDims();
   appState = state;
+  reconcileDimsForParts(prevDimParts);
   if (focusPartId) {
     selectedPartId = focusPartId;
   } else if (!selectedPartId || !appState.parts.some(p => p.id === selectedPartId)) {
@@ -3609,15 +4382,15 @@ document.querySelectorAll('.tool-btn').forEach(btn => {
   btn.onclick = () => setTool(btn.dataset.tool);
 });
 
-document.getElementById('btn-add-box').onclick = () => {
+document.getElementById('btn-add-box') && (document.getElementById('btn-add-box').onclick = () => {
   const offset = (appState?.parts.length || 0) * 120;
   apiCall('/api/parts/box', { method: 'POST', body: { width: 80, depth: 60, height: 25, origin: [offset, 0, 0] } });
-};
+});
 
-document.getElementById('btn-add-cyl').onclick = () => {
+document.getElementById('btn-add-cyl') && (document.getElementById('btn-add-cyl').onclick = () => {
   const offset = (appState?.parts.length || 0) * 120;
   apiCall('/api/parts/cylinder', { method: 'POST', body: { diameter: 50, height: 40, origin: [offset + 25, 30, 0] } });
-};
+});
 
 document.getElementById('btn-undo').onclick = () => apiCall('/api/undo', { method: 'POST' });
 document.getElementById('btn-redo').onclick = () => apiCall('/api/redo', { method: 'POST' });
@@ -3644,6 +4417,7 @@ document.getElementById('toggle-livedims')?.addEventListener('click', () => {
 });
 document.getElementById('btn-clear-guides')?.addEventListener('click', () => {
   constructionGuides = [];
+  lastPlacedGuide = null;
   renderGuides3D();
   showToast('Cleared construction guides');
 });
@@ -3879,12 +4653,27 @@ async function commitVcbBuffer() {
     return;
   }
 
+  if (!tapeState && lastPlacedGuide && constructionGuides.includes(lastPlacedGuide.guide)) {
+    const d = parseLenMm(raw);
+    if (Number.isFinite(d)) {
+      const g = lastPlacedGuide.guide;
+      const signed = lastPlacedGuide.sign * Math.abs(d);
+      g.origin.copy(g.refPt).addScaledVector(g.perpDir, signed);
+      g.offset = signed;
+      renderGuides3D();
+      showToast(`Guide offset set to ${fmtLenUnit(Math.abs(d))}`);
+    }
+    return;
+  }
+
   if (tapeState && tapeState.kind === 'guide') {
     const d = parseLenMm(raw);
     if (Number.isFinite(d)) {
       const sign = tapeState.curDist < 0 ? -1 : 1;
       const gOrigin = tapeState.startPt.clone().addScaledVector(tapeState.perpDir, sign * Math.abs(d));
-      constructionGuides.push({ id: `g_${nextLocalId++}`, origin: gOrigin, dir: tapeState.edgeDir.clone() });
+      const g = { id: `g_${nextLocalId++}`, origin: gOrigin, dir: tapeState.edgeDir.clone(), refPt: tapeState.startPt.clone(), offset: sign * Math.abs(d), perpDir: tapeState.perpDir.clone() };
+      constructionGuides.push(g);
+      lastPlacedGuide = { guide: g, sign };
       renderGuides3D();
       showToast(`Placed guide at ${fmtLenUnit(Math.abs(d))}`);
       tapeState = null;
@@ -3897,7 +4686,7 @@ async function commitVcbBuffer() {
 document.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
 
-  const vcbActive = drawState || activeSketch || (activeTool === 'push_pull' && selectedFace) || moveState || (rotState && rotState.phase === 'angle') || (tapeState && tapeState.kind === 'guide');
+  const vcbActive = drawState || activeSketch || (activeTool === 'push_pull' && selectedFace) || moveState || (rotState && rotState.phase === 'angle') || (tapeState && tapeState.kind === 'guide') || (!tapeState && lastPlacedGuide);
   if (vcbActive) {
     if (/^[0-9.,\-"xX]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
       vcbBuffer += e.key;
@@ -3922,7 +4711,7 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowRight') { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'x' ? null : 'x'; return; }
     if (e.key === 'ArrowLeft')  { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'y' ? null : 'y'; return; }
     if (e.key === 'ArrowUp')    { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'z' ? null : 'z'; return; }
-    if (e.key === 'Control')    { moveState.copy = !moveState.copy; showToast(moveState.copy ? 'Move: Copy ON' : 'Move: Copy OFF'); return; }
+    if (e.key === 'Control')    { moveState.copy = !moveState.copy; showToast(moveState.copy ? '+ Copy / Replica ON (original stays)' : 'Copy / Replica OFF'); renderMovePreview(moveState.basePt, moveState.curDelta, moveState.axisKey ? MOVE_AXIS_INFO[moveState.axisKey].color : 0x94a3b8, moveState.axisKey); return; }
   }
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {

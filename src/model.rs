@@ -193,6 +193,157 @@ pub struct Part {
     pub base: PartBase,
     #[serde(default)]
     pub steps: Vec<PartOp>,
+    /// Linked replica group (SketchUp-style component instances). Parts sharing a
+    /// group keep identical geometry; each keeps its own position/rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica_group: Option<String>,
+    /// Rigid placement of this replica relative to the group's definition frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica_pose: Option<ReplicaPose>,
+}
+
+/// Rigid transform: x' = R * x + t, with R stored row-major.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReplicaPose {
+    pub r: [[f64; 3]; 3],
+    pub t: [f64; 3],
+}
+
+impl Default for ReplicaPose {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+impl ReplicaPose {
+    pub fn identity() -> Self {
+        Self { r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] }
+    }
+    pub fn apply_point(&self, p: [f64; 3]) -> [f64; 3] {
+        let mut o = self.t;
+        for i in 0..3 {
+            for j in 0..3 {
+                o[i] += self.r[i][j] * p[j];
+            }
+        }
+        o
+    }
+    pub fn apply_dir(&self, v: [f64; 3]) -> [f64; 3] {
+        let mut o = [0.0; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                o[i] += self.r[i][j] * v[j];
+            }
+        }
+        o
+    }
+    pub fn inverse(&self) -> Self {
+        let mut rt = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                rt[i][j] = self.r[j][i];
+            }
+        }
+        let tmp = Self { r: rt, t: [0.0; 3] };
+        let ti = tmp.apply_dir(self.t);
+        Self { r: rt, t: [-ti[0], -ti[1], -ti[2]] }
+    }
+    pub fn is_identity(&self) -> bool {
+        let id = Self::identity();
+        for i in 0..3 {
+            for j in 0..3 {
+                if (self.r[i][j] - id.r[i][j]).abs() > 1e-9 {
+                    return false;
+                }
+            }
+            if self.t[i].abs() > 1e-9 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn rotation_is_identity(&self) -> bool {
+        let id = Self::identity();
+        (0..3).all(|i| (0..3).all(|j| (self.r[i][j] - id.r[i][j]).abs() < 1e-9))
+    }
+
+    /// Express as a Transform step: rotate about `pivot` along `axis` by angle, then translate.
+    pub fn to_transform_step(&self) -> ([f64; 3], [f64; 3], f64, [f64; 3]) {
+        if self.rotation_is_identity() {
+            return ([0.0; 3], [0.0, 0.0, 1.0], 0.0, self.t);
+        }
+        let r = self.r;
+        let trace = r[0][0] + r[1][1] + r[2][2];
+        let cos_a = ((trace - 1.0) / 2.0).clamp(-1.0, 1.0);
+        let angle = cos_a.acos();
+        let axis;
+        if (std::f64::consts::PI - angle).abs() < 1e-6 {
+            // 180 degrees: axis from the symmetric part (R + I) / 2 = a a^T.
+            let mut best = 0;
+            for i in 1..3 {
+                if r[i][i] > r[best][best] {
+                    best = i;
+                }
+            }
+            let mut a = [0.0; 3];
+            let d = ((r[best][best] + 1.0) / 2.0).max(0.0).sqrt();
+            a[best] = d;
+            if d > 1e-9 {
+                for j in 0..3 {
+                    if j != best {
+                        a[j] = (r[best][j] + r[j][best]) / (4.0 * d);
+                    }
+                }
+            }
+            axis = normalize3(a).unwrap_or([0.0, 0.0, 1.0]);
+        } else {
+            let s = 2.0 * angle.sin();
+            axis = normalize3([(r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s])
+                .unwrap_or([0.0, 0.0, 1.0]);
+        }
+        // pivot 0: translation of the step equals t.
+        ([0.0; 3], axis, angle.to_degrees(), self.t)
+    }
+
+    /// self ∘ other (apply other first, then self).
+    pub fn compose(&self, other: &Self) -> Self {
+        let mut r = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                for k in 0..3 {
+                    r[i][j] += self.r[i][k] * other.r[k][j];
+                }
+            }
+        }
+        Self { r, t: self.apply_point(other.t) }
+    }
+    pub fn translation(d: [f64; 3]) -> Self {
+        Self { t: d, ..Self::identity() }
+    }
+    /// Rotate about the line through `pivot` along `axis` by `angle` (radians), then translate.
+    /// Mirrors solidcraft's `transform` convention (rotate first, then translate).
+    pub fn rigid(translate: [f64; 3], pivot: [f64; 3], axis: [f64; 3], angle: f64) -> Self {
+        let ax = if angle.abs() > 1e-12 { normalize3(axis).unwrap_or([0.0, 0.0, 1.0]) } else { [0.0, 0.0, 1.0] };
+        let (c, s) = (angle.cos(), angle.sin());
+        let k = 1.0 - c;
+        let (x, y, z) = (ax[0], ax[1], ax[2]);
+        let r = [
+            [k * x * x + c, k * x * y - z * s, k * x * z + y * s],
+            [k * x * y + z * s, k * y * y + c, k * y * z - x * s],
+            [k * x * z - y * s, k * y * z + x * s, k * z * z + c],
+        ];
+        let rot = Self { r, t: [0.0; 3] };
+        let rp = rot.apply_dir(pivot);
+        Self {
+            r,
+            t: [
+                pivot[0] - rp[0] + translate[0],
+                pivot[1] - rp[1] + translate[1],
+                pivot[2] - rp[2] + translate[2],
+            ],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -229,6 +380,8 @@ impl Project {
                 origin: [0.0, 0.0, 0.0],
             },
             steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
         });
         p
     }
@@ -282,6 +435,10 @@ pub struct PartStateDto {
     pub history_enabled: bool,
     pub base: PartBaseSummary,
     pub steps: Vec<PartOp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replica_group: Option<String>,
+    /// Number of parts in this part's replica group (0 when not linked).
+    pub replica_count: usize,
     pub volume: f64,
     pub bbox_min: [f64; 3],
     pub bbox_max: [f64; 3],
@@ -389,6 +546,12 @@ impl AppState {
                     history_enabled: p.history_enabled,
                     base: p.base.summary(),
                     steps: p.steps.clone(),
+                    replica_group: p.replica_group.clone(),
+                    replica_count: p
+                        .replica_group
+                        .as_ref()
+                        .map(|g| self.project.parts.iter().filter(|q| q.replica_group.as_ref() == Some(g)).count())
+                        .unwrap_or(0),
                     volume: ev.volume,
                     bbox_min: ev.bbox_min,
                     bbox_max: ev.bbox_max,
@@ -406,6 +569,12 @@ impl AppState {
                     history_enabled: p.history_enabled,
                     base: p.base.summary(),
                     steps: p.steps.clone(),
+                    replica_group: p.replica_group.clone(),
+                    replica_count: p
+                        .replica_group
+                        .as_ref()
+                        .map(|g| self.project.parts.iter().filter(|q| q.replica_group.as_ref() == Some(g)).count())
+                        .unwrap_or(0),
                     volume: 0.0,
                     bbox_min: [0.0; 3],
                     bbox_max: [0.0; 3],
@@ -423,6 +592,12 @@ impl AppState {
                     history_enabled: p.history_enabled,
                     base: p.base.summary(),
                     steps: p.steps.clone(),
+                    replica_group: p.replica_group.clone(),
+                    replica_count: p
+                        .replica_group
+                        .as_ref()
+                        .map(|g| self.project.parts.iter().filter(|q| q.replica_group.as_ref() == Some(g)).count())
+                        .unwrap_or(0),
                     volume: 0.0,
                     bbox_min: [0.0; 3],
                     bbox_max: [0.0; 3],
@@ -459,6 +634,8 @@ impl AppState {
             history_enabled: true,
             base: PartBase::Box { width, depth, height, origin },
             steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
         });
         if let Err(e) = self.rebuild_part(&id) {
             self.undo().ok();
@@ -484,6 +661,8 @@ impl AppState {
             history_enabled: true,
             base: PartBase::Cylinder { diameter, height, origin },
             steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
         });
         if let Err(e) = self.rebuild_part(&id) {
             self.undo().ok();
@@ -513,6 +692,8 @@ impl AppState {
                     source_name: filename.to_string(),
                 },
                 steps: Vec::new(),
+                replica_group: None,
+                replica_pose: None,
             });
             self.cache.insert(id.clone(), Ok(ev));
             ids.push(id);
@@ -521,6 +702,158 @@ impl AppState {
     }
 
     pub fn apply_op(&mut self, part_id: &str, op: PartOp) -> Result<(), String> {
+        let undo_before = self.undo_stack.len();
+        self.apply_op_inner(part_id, op)?;
+        if self.undo_stack.len() != undo_before {
+            self.sync_replicas_or_undo(part_id)?;
+        }
+        Ok(())
+    }
+
+    fn pose_of(&self, idx: usize) -> ReplicaPose {
+        self.project.parts[idx].replica_pose.clone().unwrap_or_default()
+    }
+
+    fn group_members(&self, gid: &str) -> Vec<usize> {
+        self.project
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.replica_group.as_deref() == Some(gid))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Drop replica links from groups that have fewer than 2 members left.
+    pub fn cleanup_replica_groups(&mut self) {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for p in &self.project.parts {
+            if let Some(g) = &p.replica_group {
+                *counts.entry(g.clone()).or_insert(0) += 1;
+            }
+        }
+        for p in &mut self.project.parts {
+            if let Some(g) = &p.replica_group {
+                if counts.get(g).copied().unwrap_or(0) < 2 {
+                    p.replica_group = None;
+                    p.replica_pose = None;
+                }
+            }
+        }
+    }
+
+    fn sync_replicas_or_undo(&mut self, part_id: &str) -> Result<(), String> {
+        if let Err(e) = self.sync_replicas_from(part_id) {
+            self.undo().ok();
+            return Err(format!("Linked replica update failed: {e}"));
+        }
+        Ok(())
+    }
+
+    /// Copy the geometry of `part_id` onto every other member of its replica group,
+    /// re-applying each member's own placement relative to the source.
+    pub fn sync_replicas_from(&mut self, part_id: &str) -> Result<(), String> {
+        let Some(sidx) = self.project.parts.iter().position(|p| p.id == part_id) else {
+            return Ok(());
+        };
+        let Some(gid) = self.project.parts[sidx].replica_group.clone() else {
+            return Ok(());
+        };
+        let members = self.group_members(&gid);
+        if members.len() < 2 {
+            return Ok(());
+        }
+        let src = self.project.parts[sidx].clone();
+        let src_inv = self.pose_of(sidx).inverse();
+        for tidx in members {
+            if tidx == sidx {
+                continue;
+            }
+            let m = self.pose_of(tidx).compose(&src_inv);
+            let t = &mut self.project.parts[tidx];
+            t.base = src.base.clone();
+            t.steps = src.steps.clone();
+            t.history_enabled = src.history_enabled;
+            if !m.is_identity() {
+                let (pivot, axis, angle_deg, translate) = m.to_transform_step();
+                let op_id = format!("replica_place_{}", t.id);
+                t.steps.push(PartOp::Transform {
+                    id: op_id,
+                    dx: translate[0],
+                    dy: translate[1],
+                    dz: translate[2],
+                    rotate_pivot: if angle_deg.abs() > 1e-9 { Some(pivot) } else { None },
+                    rotate_axis: if angle_deg.abs() > 1e-9 { Some(axis) } else { None },
+                    rotate_angle_deg: angle_deg,
+                });
+            }
+            let tid = t.id.clone();
+            self.rebuild_part(&tid)?;
+        }
+        Ok(())
+    }
+
+    /// A linked replica's base origin was edited (placement change): fold the world
+    /// displacement into its pose so later linked geometry edits keep it in place.
+    pub fn note_base_origin_shift(&mut self, part_id: &str, old_origin: [f64; 3], new_origin: [f64; 3]) {
+        let Some(idx) = self.project.parts.iter().position(|p| p.id == part_id) else { return };
+        if self.project.parts[idx].replica_group.is_none() {
+            return;
+        }
+        let d = [new_origin[0] - old_origin[0], new_origin[1] - old_origin[1], new_origin[2] - old_origin[2]];
+        if d.iter().all(|v| v.abs() < 1e-12) {
+            return;
+        }
+        // Rotation accumulated by transform steps after the base.
+        let mut rot = ReplicaPose::identity();
+        for st in &self.project.parts[idx].steps {
+            if let PartOp::Transform { rotate_pivot, rotate_axis, rotate_angle_deg, .. } = st {
+                if rotate_angle_deg.abs() > 1e-9 {
+                    let rp = rotate_pivot.unwrap_or([0.0; 3]);
+                    let ra = rotate_axis.unwrap_or([0.0, 0.0, 1.0]);
+                    let rr = ReplicaPose::rigid([0.0; 3], rp, ra, rotate_angle_deg.to_radians());
+                    rot = ReplicaPose { r: rr.r, t: [0.0; 3] }.compose(&rot);
+                }
+            }
+        }
+        let w = rot.apply_dir(d);
+        let mut pose = self.pose_of(idx);
+        pose.t = [pose.t[0] + w[0], pose.t[1] + w[1], pose.t[2] + w[2]];
+        self.project.parts[idx].replica_pose = Some(pose);
+    }
+
+    pub fn make_unique(&mut self, part_id: &str) -> Result<(), String> {
+        let idx = self
+            .project
+            .parts
+            .iter()
+            .position(|p| p.id == part_id)
+            .ok_or_else(|| format!("Part not found: {part_id}"))?;
+        if self.project.parts[idx].replica_group.is_none() {
+            return Ok(());
+        }
+        self.push_undo();
+        self.project.parts[idx].replica_group = None;
+        self.project.parts[idx].replica_pose = None;
+        self.cleanup_replica_groups();
+        Ok(())
+    }
+
+    pub fn delete_part(&mut self, part_id: &str) -> Result<(), String> {
+        let idx = self
+            .project
+            .parts
+            .iter()
+            .position(|p| p.id == part_id)
+            .ok_or_else(|| format!("Part not found: {part_id}"))?;
+        self.push_undo();
+        self.project.parts.remove(idx);
+        self.cache.remove(part_id);
+        self.cleanup_replica_groups();
+        Ok(())
+    }
+
+    fn apply_op_inner(&mut self, part_id: &str, op: PartOp) -> Result<(), String> {
         let idx = self
             .project
             .parts
@@ -688,6 +1021,46 @@ impl AppState {
         Ok(())
     }
 
+    /// Parts whose bounding box overlaps the solid produced by extruding `shape`.
+    fn overlapping_parts(
+        &self,
+        shape: &SketchShape,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        distance: f64,
+        through: bool,
+    ) -> Result<Vec<String>, String> {
+        if distance.abs() < 1e-4 && !through {
+            return Ok(vec![]);
+        }
+        let (s0, e0) = if through {
+            (-100000.0, 1.0)
+        } else if distance < 0.0 {
+            (distance, 0.5)
+        } else {
+            (-0.5, distance.max(0.5))
+        };
+        let tool = build_sketch_body(shape, plane_origin, u_axis, v_axis, normal, s0, e0)?;
+        let tm = measure(&tool).map_err(|e| format!("Measure failed: {e:?}"))?;
+        let tmin = [tm.bbox.min.x, tm.bbox.min.y, tm.bbox.min.z];
+        let tmax = [tm.bbox.max.x, tm.bbox.max.y, tm.bbox.max.z];
+        let mut hits = Vec::new();
+        for p in &self.project.parts {
+            if !p.visible {
+                continue;
+            }
+            if let Some(Ok(ev)) = self.cache.get(&p.id) {
+                let overlap = (0..3).all(|i| tmin[i] < ev.bbox_max[i] - 1e-6 && ev.bbox_min[i] < tmax[i] - 1e-6);
+                if overlap {
+                    hits.push(p.id.clone());
+                }
+            }
+        }
+        Ok(hits)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn sketch_extrude(
         &mut self,
@@ -702,7 +1075,74 @@ impl AppState {
         through: bool,
         name: Option<String>,
     ) -> Result<String, String> {
-        match mode {
+        // Resolve Auto / overlapping-part targets (sketch drawn on ground or straddling an edge/corner).
+        let mut mode = mode.to_string();
+        let mut target_part_id = target_part_id;
+        let mut distance = distance;
+        if mode == "join" {
+            mode = "add".into();
+        }
+        if mode == "auto" && target_part_id.is_none() {
+            // Auto on ground: pushing down into an overlapped part cuts it; otherwise new part.
+            let hits = self.overlapping_parts(&shape, plane_origin, u_axis, v_axis, normal, distance, false)?;
+            mode = if !hits.is_empty() && distance < 0.0 { "cut".into() } else { "new".into() };
+            if mode == "cut" {
+                target_part_id = None;
+            }
+        } else if mode == "auto" {
+            mode = if distance < 0.0 { "cut".into() } else { "add".into() };
+        }
+        if (mode == "cut" || mode == "add") && target_part_id.is_none() {
+            let mut hits = self.overlapping_parts(&shape, plane_origin, u_axis, v_axis, normal, distance, through && mode == "cut")?;
+            if hits.is_empty() && mode == "cut" && !through {
+                // Ground sketch extruded the other way: try the opposite direction.
+                let flipped = self.overlapping_parts(&shape, plane_origin, u_axis, v_axis, normal, -distance, false)?;
+                if !flipped.is_empty() {
+                    distance = -distance;
+                    hits = flipped;
+                }
+            }
+            if hits.is_empty() {
+                return Err(if mode == "cut" {
+                    "Cut: the extruded shape does not overlap any part".into()
+                } else {
+                    "Join: the extruded shape does not overlap any part".into()
+                });
+            }
+            if mode == "cut" && hits.len() > 1 {
+                self.push_undo();
+                let undo_len = self.undo_stack.len();
+                for pid in &hits {
+                    let op_id = self.project.alloc_id("op");
+                    let op = PartOp::SketchExtrude {
+                        id: op_id,
+                        shape: shape.clone(),
+                        plane_origin,
+                        u_axis,
+                        v_axis,
+                        normal,
+                        distance,
+                        is_cut: true,
+                        through,
+                    };
+                    let res = self.apply_op_inner(pid, op);
+                    while self.undo_stack.len() > undo_len {
+                        self.undo_stack.pop();
+                    }
+                    if let Err(e) = res {
+                        self.undo().ok();
+                        return Err(e);
+                    }
+                    if let Err(e) = self.sync_replicas_from(pid) {
+                        self.undo().ok();
+                        return Err(e);
+                    }
+                }
+                return Ok(hits[0].clone());
+            }
+            target_part_id = Some(hits[0].clone());
+        }
+        match mode.as_str() {
             "new" => {
                 if distance.abs() < 1e-4 {
                     return Err("Extrude distance must be non-zero".into());
@@ -746,6 +1186,9 @@ impl AppState {
                     history_enabled: true,
                     base,
                     steps: Vec::new(),
+                    replica_group: None,
+                    replica_pose: None,
+
                 });
                 if let Err(e) = self.rebuild_part(&id) {
                     self.undo().ok();
@@ -783,6 +1226,54 @@ impl AppState {
     }
 
     pub fn transform_part(
+        &mut self,
+        part_id: &str,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        rotate: Option<RotateSpec>,
+        copy: bool,
+    ) -> Result<String, String> {
+        let undo_before = self.undo_stack.len();
+        let target_id = self.transform_part_inner(part_id, dx, dy, dz, rotate.clone(), copy)?;
+        if self.undo_stack.len() == undo_before {
+            return Ok(target_id);
+        }
+        // Track replica links + placement (placement only; geometry stays linked).
+        let motion = match &rotate {
+            Some(r) if r.angle_deg.abs() > 1e-6 => {
+                ReplicaPose::rigid([dx, dy, dz], r.pivot, r.axis, r.angle_deg.to_radians())
+            }
+            _ => ReplicaPose::translation([dx, dy, dz]),
+        };
+        if copy {
+            let Some(sidx) = self.project.parts.iter().position(|p| p.id == part_id) else {
+                return Ok(target_id);
+            };
+            if self.project.parts[sidx].replica_group.is_none() {
+                let gid = self.project.alloc_id("replica");
+                self.project.parts[sidx].replica_group = Some(gid);
+                self.project.parts[sidx].replica_pose = Some(ReplicaPose::identity());
+            }
+            let gid = self.project.parts[sidx].replica_group.clone();
+            let src_pose = self.pose_of(sidx);
+            if let Some(tidx) = self.project.parts.iter().position(|p| p.id == target_id) {
+                self.project.parts[tidx].replica_group = gid;
+                self.project.parts[tidx].replica_pose = Some(motion.compose(&src_pose));
+                // Keep linked replicas looking alike (same colour/material as the source).
+                self.project.parts[tidx].color = self.project.parts[sidx].color.clone();
+                self.project.parts[tidx].material = self.project.parts[sidx].material.clone();
+            }
+        } else if let Some(tidx) = self.project.parts.iter().position(|p| p.id == target_id) {
+            if self.project.parts[tidx].replica_group.is_some() {
+                let pose = self.pose_of(tidx);
+                self.project.parts[tidx].replica_pose = Some(motion.compose(&pose));
+            }
+        }
+        Ok(target_id)
+    }
+
+    fn transform_part_inner(
         &mut self,
         part_id: &str,
         dx: f64,
@@ -940,6 +1431,7 @@ impl AppState {
             self.undo().ok();
             return Err(e);
         }
+        self.sync_replicas_or_undo(part_id)?;
         Ok(())
     }
 
@@ -1740,5 +2232,113 @@ mod tests {
         let copy_dto = app.state_dto().parts.into_iter().find(|p| p.id == copy_id).unwrap();
         assert!(approx(copy_dto.volume, 120_000.0));
         assert!(approx(copy_dto.bbox_min[0], dto2.bbox_min[0] + 100.0));
+    }
+
+    fn dto_of(app: &AppState, id: &str) -> PartStateDto {
+        app.state_dto().parts.into_iter().find(|p| p.id == id).unwrap()
+    }
+
+    #[test]
+    fn move_copy_creates_linked_replica_and_syncs_geometry() {
+        let mut app = AppState::new();
+        let a = app.project.parts[0].id.clone(); // 100 x 60 x 20 box
+        let b = app.transform_part(&a, 200.0, 0.0, 0.0, None, true).unwrap();
+        let ga = app.project.parts.iter().find(|p| p.id == a).unwrap().replica_group.clone();
+        let gb = app.project.parts.iter().find(|p| p.id == b).unwrap().replica_group.clone();
+        assert!(ga.is_some());
+        assert_eq!(ga, gb);
+        assert_eq!(dto_of(&app, &b).replica_count, 2);
+        let b_before = dto_of(&app, &b);
+
+        // Push/Pull the top (+Z) of A up by 10 -> both get taller, B stays at x=200.
+        app.apply_op(&a, PartOp::PushPull { id: "pp1".into(), face_point: [50.0, 30.0, 20.0], normal: [0.0, 0.0, 1.0], distance: 10.0 }).unwrap();
+        let da = dto_of(&app, &a);
+        let db = dto_of(&app, &b);
+        assert!(approx(da.bbox_max[2] - da.bbox_min[2], 30.0));
+        assert!(approx(db.bbox_max[2] - db.bbox_min[2], 30.0));
+        assert!(approx(db.bbox_min[0], b_before.bbox_min[0]));
+        assert!(approx(db.volume, 100.0 * 60.0 * 30.0));
+
+        // Resize B via base patch -> A follows, positions preserved.
+        let idx_b = app.project.parts.iter().position(|p| p.id == b).unwrap();
+        if let PartBase::Box { width, .. } = &mut app.project.parts[idx_b].base {
+            *width = 150.0;
+        }
+        app.rebuild_part(&b).unwrap();
+        app.sync_replicas_from(&b).unwrap();
+        let da = dto_of(&app, &a);
+        assert!(approx(da.bbox_max[0] - da.bbox_min[0], 150.0));
+        assert!(approx(da.bbox_min[0], 0.0));
+
+        // Moving B only moves B.
+        app.transform_part(&b, 0.0, 100.0, 0.0, None, false).unwrap();
+        let da = dto_of(&app, &a);
+        let db = dto_of(&app, &b);
+        assert!(approx(da.bbox_min[1], 0.0));
+        assert!(approx(db.bbox_min[1], 100.0));
+
+        // Edit A after B moved: B follows geometry and keeps its moved position.
+        app.apply_op(&a, PartOp::PushPull { id: "pp2".into(), face_point: [50.0, 30.0, 30.0], normal: [0.0, 0.0, 1.0], distance: 5.0 }).unwrap();
+        let db = dto_of(&app, &b);
+        assert!(approx(db.bbox_max[2] - db.bbox_min[2], 35.0), "B height {:?}", db.bbox_max[2] - db.bbox_min[2]);
+        assert!(approx(db.bbox_min[1], 100.0));
+        assert!(approx(db.bbox_min[0], 200.0));
+
+        // Rotate B 90 deg about Z, then change height on A -> B keeps rotation (footprint swapped) and syncs height.
+        app.transform_part(&b, 0.0, 0.0, 0.0, Some(RotateSpec { pivot: [200.0, 100.0, 0.0], axis: [0.0, 0.0, 1.0], angle_deg: 90.0 }), false).unwrap();
+        let db_rot = dto_of(&app, &b);
+        app.apply_op(&a, PartOp::PushPull { id: "pp3".into(), face_point: [50.0, 30.0, 35.0], normal: [0.0, 0.0, 1.0], distance: 5.0 }).unwrap();
+        let db = dto_of(&app, &b);
+        assert!(approx(db.bbox_max[2] - db.bbox_min[2], 40.0), "B height after rotate {:?}", db.bbox_max[2] - db.bbox_min[2]);
+        assert!(approx(db.bbox_max[0] - db.bbox_min[0], db_rot.bbox_max[0] - db_rot.bbox_min[0]));
+        assert!(approx(db.bbox_max[1] - db.bbox_min[1], db_rot.bbox_max[1] - db_rot.bbox_min[1]));
+        assert!(approx(db.volume, dto_of(&app, &a).volume));
+
+        // Undo restores linked state consistently.
+        app.undo().unwrap();
+        assert!(approx(dto_of(&app, &b).bbox_max[2] - dto_of(&app, &b).bbox_min[2], 35.0));
+    }
+
+    #[test]
+    fn make_unique_detaches_replica() {
+        let mut app = AppState::new();
+        let a = app.project.parts[0].id.clone();
+        let b = app.transform_part(&a, 200.0, 0.0, 0.0, None, true).unwrap();
+        app.make_unique(&b).unwrap();
+        assert!(app.project.parts.iter().all(|p| p.replica_group.is_none()));
+        app.apply_op(&a, PartOp::PushPull { id: "pp1".into(), face_point: [50.0, 30.0, 20.0], normal: [0.0, 0.0, 1.0], distance: 10.0 }).unwrap();
+        let da = dto_of(&app, &a);
+        let db = dto_of(&app, &b);
+        assert!(approx(da.bbox_max[2] - da.bbox_min[2], 30.0));
+        assert!(approx(db.bbox_max[2] - db.bbox_min[2], 20.0));
+        app.undo().unwrap();
+        // Undo of the resize keeps them unlinked; undo again restores the link.
+        app.undo().unwrap();
+        assert!(app.project.parts.iter().all(|p| p.replica_group.is_some()));
+    }
+
+    #[test]
+    fn ground_circle_cut_straddling_box_corner_cuts_notch() {
+        let mut app = AppState::new();
+        let box_id = app.project.parts[0].id.clone(); // box 0..100 x 0..60 x 0..20
+        let v0 = dto_of(&app, &box_id).volume;
+        // Circle centered on the corner (100, 0) on the ground, radius 10, extruded up 30.
+        app.sketch_extrude(
+            SketchShape::Circle { u: 100.0, v: 0.0, radius: 10.0 },
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            30.0,
+            "cut",
+            None,
+            false,
+            None,
+        ).unwrap();
+        assert_eq!(app.project.parts.len(), 1);
+        let v1 = dto_of(&app, &box_id).volume;
+        let quarter = std::f64::consts::PI * 100.0 * 20.0 / 4.0;
+        assert!(v1 < v0);
+        assert!(approx(v0 - v1, quarter), "removed {}", v0 - v1);
     }
 }

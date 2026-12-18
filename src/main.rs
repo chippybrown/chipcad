@@ -343,7 +343,7 @@ fn handle_request(
 
     match (method, path) {
         (Method::Get, "/api/health") => {
-            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.1" }))
+            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.2" }))
         }
 
         (Method::Get, "/api/state") => {
@@ -573,6 +573,8 @@ fn handle_request(
                             if t.is_empty() { None } else { Some(t) }
                         });
                     }
+                    let old_base = st.project.parts[idx].base.clone();
+                    let base_changed = body.base.is_some();
                     if let Some(base) = body.base {
                         st.project.parts[idx].base = match base {
                             PatchBaseReq::Box { width, depth, height, origin } => PartBase::Box {
@@ -597,18 +599,44 @@ fn handle_request(
                             return json_err(400, e);
                         }
                     }
+                    if base_changed && needs_rebuild {
+                        fn base_origin(b: &PartBase) -> Option<[f64; 3]> {
+                            match b {
+                                PartBase::Box { origin, .. } | PartBase::Cylinder { origin, .. } => Some(*origin),
+                                _ => None,
+                            }
+                        }
+                        let new_base = st.project.parts[idx].base.clone();
+                        if let (Some(o0), Some(o1)) = (base_origin(&old_base), base_origin(&new_base)) {
+                            st.note_base_origin_shift(part_id, o0, o1);
+                        }
+                        if let Err(e) = st.sync_replicas_from(part_id) {
+                            if pushed_undo {
+                                st.undo().ok();
+                            }
+                            return json_err(400, e);
+                        }
+                    }
                     json_ok(&st.state_dto())
+                }
+
+                (Method::Post, [part_id, "make_unique"]) | (Method::Post, [part_id, "make-unique"]) => {
+                    let mut st = state.lock().unwrap();
+                    match st.make_unique(part_id) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
                 }
 
                 (Method::Delete, [part_id]) => {
                     let mut st = state.lock().unwrap();
-                    let Some(idx) = st.project.parts.iter().position(|x| x.id == *part_id) else {
+                    let Some(_idx) = st.project.parts.iter().position(|x| x.id == *part_id) else {
                         return json_err(404, "Part not found");
                     };
-                    st.push_undo();
-                    st.project.parts.remove(idx);
-                    st.cache.remove(*part_id);
-                    json_ok(&st.state_dto())
+                    match st.delete_part(part_id) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
                 }
 
                 (Method::Post, [part_id, "freeze"]) => {
@@ -757,6 +785,10 @@ fn handle_request(
                         PartOp::Transform { .. } => {}
                     }
                     if let Err(e) = st.rebuild_part(part_id) {
+                        st.undo().ok();
+                        return json_err(400, e);
+                    }
+                    if let Err(e) = st.sync_replicas_from(part_id) {
                         st.undo().ok();
                         return json_err(400, e);
                     }

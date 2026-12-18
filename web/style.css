@@ -703,3 +703,44 @@ body { display: flex; flex-direction: column; }
 .sp-bg-slider { display: flex; align-items: center; gap: 8px; margin: 2px 0 4px; }
 .sp-bg-slider input[type="range"] { flex: 1; accent-color: #2563eb; cursor: pointer; }
 .sp-bg-end { font-size: 10.5px; color: var(--muted, #64748b); }
+
+/* Tape guide offset labels (v0.1.2) */
+.guide-offset-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  font: 600 11px/1.2 system-ui, sans-serif;
+  color: #fbbf24;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(245, 158, 11, 0.7);
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  z-index: 6;
+}
+.guide-offset-label.preview { color: #fff; background: rgba(217, 70, 239, 0.85); border-color: #d946ef; }
+
+/* Linked replica badges + Make Unique */
+.linked-badge {
+  display: inline-flex; align-items: center; gap: 2px;
+  font-size: 10px; font-weight: 700; color: #1d4ed8;
+  background: #dbeafe; border: 1px solid #93c5fd; border-radius: 8px;
+  padding: 0 5px; margin-left: 4px; white-space: nowrap;
+}
+.make-unique-btn {
+  font-size: 11px; font-weight: 600; cursor: pointer;
+  border: 1px solid #93c5fd; background: #eff6ff; color: #1d4ed8;
+  border-radius: 5px; padding: 2px 6px; margin-left: 4px;
+}
+.make-unique-btn:hover { background: #dbeafe; }
+.part-icon-btn.uniq { color: #1d4ed8; font-weight: 700; }
+.ctx-menu {
+  position: fixed; z-index: 1000; min-width: 150px;
+  background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;
+  border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.25); padding: 4px;
+}
+.ctx-menu button {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 6px 10px; font-size: 13px; cursor: pointer; border-radius: 5px; color: inherit;
+}
+.ctx-menu button:hover { background: #e0ecff; }
