@@ -570,24 +570,7 @@ impl Project {
             next_id: 1,
             scene_meta: None,
         };
-        let id = p.alloc_id("part");
-        p.parts.push(Part {
-            id,
-            name: "Box 1".into(),
-            visible: true,
-            color: PALETTE[0].into(),
-            material: None,
-            history_enabled: true,
-            base: PartBase::Box {
-                width: 100.0,
-                depth: 60.0,
-                height: 20.0,
-                origin: [0.0, 0.0, 0.0],
-            },
-            steps: Vec::new(),
-            replica_group: None,
-            replica_pose: None,
-        });
+        // v0.1.4c: clean empty slate on startup (no starter box), like SketchUp.
         p
     }
 
@@ -687,6 +670,32 @@ impl AppState {
             redo_stack: Vec::new(),
             cache: HashMap::new(),
         };
+        s.rebuild_all();
+        s
+    }
+
+    /// Test helper: state pre-seeded with the former 100 x 60 x 20 starter box (no undo entry).
+    #[cfg(test)]
+    pub(crate) fn new_with_starter_box() -> Self {
+        let mut s = Self::new();
+        let id = s.project.alloc_id("part");
+        s.project.parts.push(Part {
+            id,
+            name: "Box 1".into(),
+            visible: true,
+            color: PALETTE[0].into(),
+            material: None,
+            history_enabled: true,
+            base: PartBase::Box {
+                width: 100.0,
+                depth: 60.0,
+                height: 20.0,
+                origin: [0.0, 0.0, 0.0],
+            },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
         s.rebuild_all();
         s
     }
@@ -2688,8 +2697,27 @@ mod tests {
     }
 
     #[test]
-    fn full_direct_and_parametric_workflow() {
+    fn starts_with_clean_empty_slate() {
+        let app = AppState::new();
+        assert_eq!(app.project.parts.len(), 0);
+        assert!(app.state_dto().parts.is_empty());
+    }
+
+    #[test]
+    fn ground_rect_push_pull_on_empty_scene() {
         let mut app = AppState::new();
+        let id = app.sketch_extrude(
+            SketchShape::Rect { u_min: 0.0, u_max: 40.0, v_min: 0.0, v_max: 30.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            15.0, "auto", None, false, None,
+        ).unwrap();
+        assert_eq!(app.project.parts.len(), 1);
+        assert!(approx(dto_of(&app, &id).volume, 18_000.0));
+    }
+
+    #[test]
+    fn full_direct_and_parametric_workflow() {
+        let mut app = AppState::new_with_starter_box();
         assert_eq!(app.project.parts.len(), 1);
         let box_id = app.project.parts[0].id.clone();
 
@@ -2806,7 +2834,7 @@ mod tests {
 
     #[test]
     fn box_push_pull_five_times_has_zero_steps() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone();
 
         // 5 push/pulls on +X, -X, +Y, +Z, -Z
@@ -2838,7 +2866,7 @@ mod tests {
 
     #[test]
     fn sketch_extrude_new_add_and_cut() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone();
 
         // 1. New Rect on ground -> 40 x 30 x 15 = 18,000 mm^3
@@ -2914,7 +2942,7 @@ mod tests {
 
     #[test]
     fn transform_translate_rotate_and_copy() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone();
 
         // Translate by (+50, +25, +10) -> updates origin with 0 steps
@@ -2955,7 +2983,7 @@ mod tests {
 
     #[test]
     fn move_copy_creates_linked_replica_and_syncs_geometry() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let a = app.project.parts[0].id.clone(); // 100 x 60 x 20 box
         let b = app.transform_part(&a, 200.0, 0.0, 0.0, None, true).unwrap();
         let ga = app.project.parts.iter().find(|p| p.id == a).unwrap().replica_group.clone();
@@ -3016,7 +3044,7 @@ mod tests {
 
     #[test]
     fn make_unique_detaches_replica() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let a = app.project.parts[0].id.clone();
         let b = app.transform_part(&a, 200.0, 0.0, 0.0, None, true).unwrap();
         app.make_unique(&b).unwrap();
@@ -3034,7 +3062,7 @@ mod tests {
 
     #[test]
     fn ground_circle_cut_straddling_box_corner_cuts_notch() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone(); // box 0..100 x 0..60 x 0..20
         let v0 = dto_of(&app, &box_id).volume;
         // Circle centered on the corner (100, 0) on the ground, radius 10, extruded up 30.
@@ -3172,7 +3200,7 @@ mod tests {
 
     #[test]
     fn fillet_and_chamfer_with_graceful_error() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone(); // 100x60x20
         let v0 = dto_of(&app, &box_id).volume;
         // Fillet one top edge (midpoint [50, 0, 20]) with radius 4
@@ -3193,7 +3221,7 @@ mod tests {
 
     #[test]
     fn scale_uniform_nonuniform_and_mirror() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone(); // 100x60x20, vol 120000
         // 1-axis scale along X by 1.5 around origin
         app.scale_part(&box_id, [0.0, 0.0, 0.0], [1.5, 1.0, 1.0]).unwrap();

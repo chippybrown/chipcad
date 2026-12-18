@@ -1772,7 +1772,7 @@ mod tests_v014 {
 
     #[test]
     fn shell_and_hole_wizard() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone(); // 100x60x20
         let v0 = app.cache.get(&box_id).unwrap().as_ref().unwrap().volume;
         app.shell_part(&box_id, vec![[50.0, 30.0, 20.0]], 3.0).unwrap();
@@ -1802,7 +1802,7 @@ mod tests_v014 {
 
     #[test]
     fn boolean_split_mirror_pattern_align() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let a = app.project.parts[0].id.clone(); // 100x60x20 at [0,0,0]
         let b = app.add_box(Some("Overlap".into()), 40.0, 40.0, 40.0, [30.0, 10.0, -5.0]).unwrap();
         let v_before = app.cache.get(&a).unwrap().as_ref().unwrap().volume;
@@ -1822,7 +1822,7 @@ mod tests_v014 {
 
     #[test]
     fn woodwork_mass_dxf_svg_mesh_params() {
-        let mut app = AppState::new();
+        let mut app = AppState::new_with_starter_box();
         let a = app.project.parts[0].id.clone();
         let v0 = app.cache.get(&a).unwrap().as_ref().unwrap().volume;
         app.woodwork_joint("dogbone", &a, None, 6.35, 5, 19.0, 0.1, "x", &[]).unwrap();

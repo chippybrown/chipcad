@@ -1125,12 +1125,63 @@ function makePlaneBasis(normalArr) {
   return { u, v, n };
 }
 
+// v0.1.4c: magnetic world-Origin (0,0,0) snap + ground axis (X: y=0 / Y: x=0) inference.
+const ORIGIN_SNAP_PX = 16;
+const AXIS_SNAP_PX = 10;
+function originAxisSnap(e, mx, my, planeOrigin, planeNormal, hitFace) {
+  let pO = null, pN = null;
+  if (planeOrigin && planeNormal) { pO = planeOrigin; pN = planeNormal; }
+  else if (hitFace && hitFace.face && hitFace.face.normal) {
+    pN = new THREE.Vector3(...hitFace.face.normal);
+    pO = hitFace.point ? hitFace.point.clone() : new THREE.Vector3(...(hitFace.face.centroid || [0, 0, 0]));
+  }
+  const onPlane = (pt) => {
+    if (!pO || !pN) return Math.abs(pt.z) < 1e-6;
+    const n = pN.clone().normalize();
+    return Math.abs(pt.clone().sub(pO).dot(n)) < 0.05;
+  };
+  const origin = new THREE.Vector3(0, 0, 0);
+  if (onPlane(origin)) {
+    const sc = projectToScreen(origin);
+    if (sc && Math.hypot(sc.x - mx, sc.y - my) <= ORIGIN_SNAP_PX) {
+      return { pos: origin, kind: 'origin', label: 'Origin', color: 0x111827, partId: null, faceHit: hitFace || null };
+    }
+  }
+  const groundActive = (!pN) || (Math.abs(Math.abs(pN.clone().normalize().z) - 1) < 1e-3 && (!pO || Math.abs(pO.z) < 1e-6));
+  if (!groundActive) return null;
+  const gp = rayIntersectPlane(e, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
+  if (!gp) return null;
+  const cands = [
+    { pos: new THREE.Vector3(gp.x, 0, 0), label: 'On Red Axis', color: 0xef4444 },
+    { pos: new THREE.Vector3(0, gp.y, 0), label: 'On Green Axis', color: 0x22c55e },
+  ];
+  let best = null, bd = AXIS_SNAP_PX;
+  for (const c of cands) {
+    const sc = projectToScreen(c.pos);
+    if (!sc) continue;
+    const d = Math.hypot(sc.x - mx, sc.y - my);
+    if (d < bd) { bd = d; best = c; }
+  }
+  if (best) return { pos: best.pos, kind: 'axis', label: best.label, color: best.color, partId: null, faceHit: hitFace || null };
+  return null;
+}
+
 function findSnap(e, opts = {}) {
   const rect = renderer.domElement.getBoundingClientRect();
   const mx = e.clientX - rect.left;
   const my = e.clientY - rect.top;
   const pxTol = opts.pxTol || 13;
   const excludePartId = opts.excludePartId || null;
+
+  {
+    let hf = null;
+    if (!(opts.planeOrigin && opts.planeNormal)) {
+      const fh0 = pickFaceAtEvent(e);
+      if (fh0 && (!excludePartId || fh0.partId !== excludePartId)) hf = fh0;
+    }
+    const o = originAxisSnap(e, mx, my, opts.planeOrigin, opts.planeNormal, hf);
+    if (o && o.kind === 'origin') return o;
+  }
 
   let best = null;
   let bestDist = pxTol;
@@ -1247,6 +1298,11 @@ function findSnap(e, opts = {}) {
       if (sc && Math.hypot(sc.x - mx, sc.y - my) < pxTol) {
         return { pos: cp, kind: 'guide', label: 'On Guide', color: 0xd946ef, faceHit: hitFace };
       }
+    }
+
+    {
+      const ax = originAxisSnap(e, mx, my, opts.planeOrigin, opts.planeNormal, hitFace);
+      if (ax && ax.kind === 'axis') return ax;
     }
 
     if (!e.altKey) {
@@ -5048,7 +5104,7 @@ function worldToUV(sk, pt) {
 }
 
 function snapUVStep(u, v, e, snap) {
-  if (!e.altKey && snap && !['endpoint', 'midpoint', 'face_center'].includes(snap.kind)) {
+  if (!e.altKey && snap && !['endpoint', 'midpoint', 'face_center', 'origin', 'axis'].includes(snap.kind)) {
     const step = prefs.units === 'in' ? 3.175 : 1.0;
     return [Math.round(u / step) * step, Math.round(v / step) * step];
   }
@@ -6004,7 +6060,9 @@ function handleV013PointerMove(e) {
     if (!lineState || !snap) return true;
     const raw = snapUVStep(...worldToUV(lineState, snap.pos), e, snap);
     const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
-    const { uv, axis } = constrainUVToAxis(lineState, prev, raw, lineState.axisLock, e);
+    const { uv, axis } = (snap.kind === 'origin' && !lineState.axisLock)
+      ? { uv: raw, axis: null }
+      : constrainUVToAxis(lineState, prev, raw, lineState.axisLock, e);
     lineState.curUV = uv;
     clearGroup(toolPreviewGroup);
     const pts3 = lineState.ptsUV.map(([u, v]) => uvToWorld(lineState, u, v, 0.18));
@@ -6785,7 +6843,7 @@ window.ChipCAD = {
 // Capture face picks & dispatch v0.1.4 viewport clicks (Align, Hole Wizard, Protractor)
 renderer.domElement.addEventListener('pointerup', async (e) => {
   if (e.button !== 0) return;
-  const hit = pickFaceAt ? pickFaceAt(e) : null;
+  const hit = pickFaceAtEvent(e);
   if (hit && hit.partId && hit.face) {
     lastFacePickV014 = {
       partId: hit.partId,
@@ -6796,7 +6854,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   }
   if (v014Ctrl) {
     const snap = findSnap(e);
-    const wpt = snap?.point ? [snap.point.x, snap.point.y, snap.point.z] : (lastFacePickV014?.point || null);
+    const wpt = snap?.pos ? [snap.pos.x, snap.pos.y, snap.pos.z] : (lastFacePickV014?.point || null);
     await v014Ctrl.onViewportClick(activeTool, lastFacePickV014, wpt);
   }
 });
@@ -6818,5 +6876,5 @@ setTimeout(() => {
 // module evaluation, so the toolbar never initialised).
 initPaintBucketUi();
 syncPrefsUi();
-setTool('push_pull');
+setTool('select'); // v0.1.4c: clean slate starts in Select (SketchUp default)
 apiCall('/api/state');
