@@ -7,16 +7,24 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
-use model::{AppState, PartBase, PartOp, Project};
+use model::{AppState, PALETTE, PartBase, PartOp, Project, RotateSpec, SketchShape};
 
 const EMBED_INDEX: &str = include_str!("../web/index.html");
 const EMBED_STYLE: &str = include_str!("../web/style.css");
 const EMBED_APP: &str = include_str!("../web/app.js");
 const EMBED_THREE: &str = include_str!("../web/vendor/three.module.min.js");
 const EMBED_ORBIT: &str = include_str!("../web/vendor/OrbitControls.js");
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
 
 struct Config {
     port: u16,
@@ -49,7 +57,7 @@ fn parse_args() -> Config {
                 }
             }
             "--help" | "-h" => {
-                println!("ChipCAD v0.1.0");
+                println!("ChipCAD v0.1.1");
                 println!("Usage: chipcad [--port <PORT>] [--no-open] [--web-dir <DIR>]");
                 std::process::exit(0);
             }
@@ -201,7 +209,10 @@ struct AddCylinderReq {
 struct PatchPartReq {
     name: Option<String>,
     visible: Option<bool>,
-    color: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    color: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    material: Option<Option<String>>,
     base: Option<PatchBaseReq>,
 }
 
@@ -255,6 +266,48 @@ struct CutPocketReq {
 }
 
 #[derive(Deserialize)]
+struct SketchExtrudeReq {
+    shape: String,
+    u_min: Option<f64>,
+    u_max: Option<f64>,
+    v_min: Option<f64>,
+    v_max: Option<f64>,
+    u: Option<f64>,
+    v: Option<f64>,
+    radius: Option<f64>,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    distance: f64,
+    mode: String,
+    target_part_id: Option<String>,
+    #[serde(default)]
+    through: bool,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RotateReq {
+    pivot: [f64; 3],
+    axis: [f64; 3],
+    angle_deg: f64,
+}
+
+#[derive(Deserialize)]
+struct TransformReq {
+    #[serde(default)]
+    dx: f64,
+    #[serde(default)]
+    dy: f64,
+    #[serde(default)]
+    dz: f64,
+    rotate: Option<RotateReq>,
+    #[serde(default)]
+    copy: bool,
+}
+
+#[derive(Deserialize)]
 struct PatchStepReq {
     distance: Option<f64>,
     diameter: Option<f64>,
@@ -289,7 +342,9 @@ fn handle_request(
     }
 
     match (method, path) {
-        (Method::Get, "/api/health") => json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.0" })),
+        (Method::Get, "/api/health") => {
+            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.1" }))
+        }
 
         (Method::Get, "/api/state") => {
             let st = state.lock().unwrap();
@@ -315,6 +370,43 @@ fn handle_request(
             };
             let mut st = state.lock().unwrap();
             match st.add_cylinder(body.name, body.diameter, body.height, body.origin) {
+                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/sketch/extrude") => {
+            let body: SketchExtrudeReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let shape = match body.shape.as_str() {
+                "rect" => SketchShape::Rect {
+                    u_min: body.u_min.unwrap_or(0.0),
+                    u_max: body.u_max.unwrap_or(0.0),
+                    v_min: body.v_min.unwrap_or(0.0),
+                    v_max: body.v_max.unwrap_or(0.0),
+                },
+                "circle" => SketchShape::Circle {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    radius: body.radius.unwrap_or(0.0),
+                },
+                other => return json_err(400, format!("Unknown shape: {other}")),
+            };
+            let mut st = state.lock().unwrap();
+            match st.sketch_extrude(
+                shape,
+                body.plane_origin,
+                body.u_axis,
+                body.v_axis,
+                body.normal,
+                body.distance,
+                &body.mode,
+                body.target_part_id,
+                body.through,
+                body.name,
+            ) {
                 Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
                 Err(e) => json_err(400, e),
             }
@@ -436,7 +528,7 @@ fn handle_request(
             let rest = &p["/api/parts/".len()..];
             let segs: Vec<&str> = rest.split('/').collect();
             match (m, segs.as_slice()) {
-                (Method::Patch, [part_id]) => {
+                (Method::Patch, [part_id]) | (Method::Post, [part_id, "meta"]) => {
                     let body: PatchPartReq = match read_json(req) {
                         Ok(v) => v,
                         Err(e) => return json_err(400, e),
@@ -447,7 +539,11 @@ fn handle_request(
                     };
                     let mut needs_rebuild = false;
                     let mut pushed_undo = false;
-                    if body.base.is_some() || body.name.is_some() || body.color.is_some() {
+                    if body.base.is_some()
+                        || body.name.is_some()
+                        || body.color.is_some()
+                        || body.material.is_some()
+                    {
                         st.push_undo();
                         pushed_undo = true;
                     }
@@ -460,8 +556,22 @@ fn handle_request(
                     if let Some(vis) = body.visible {
                         st.project.parts[idx].visible = vis;
                     }
-                    if let Some(col) = body.color {
-                        st.project.parts[idx].color = col;
+                    if let Some(col_opt) = body.color {
+                        match col_opt {
+                            Some(col) if !col.trim().is_empty() => {
+                                st.project.parts[idx].color = col.trim().to_string();
+                            }
+                            _ => {
+                                st.project.parts[idx].color =
+                                    PALETTE[idx % PALETTE.len()].to_string();
+                            }
+                        }
+                    }
+                    if let Some(mat_opt) = body.material {
+                        st.project.parts[idx].material = mat_opt.and_then(|s| {
+                            let t = s.trim().to_string();
+                            if t.is_empty() { None } else { Some(t) }
+                        });
                     }
                     if let Some(base) = body.base {
                         st.project.parts[idx].base = match base {
@@ -532,6 +642,23 @@ fn handle_request(
                     }
                 }
 
+                (Method::Post, [part_id, "transform"]) => {
+                    let body: TransformReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let rot = body.rotate.map(|r| RotateSpec {
+                        pivot: r.pivot,
+                        axis: r.axis,
+                        angle_deg: r.angle_deg,
+                    });
+                    let mut st = state.lock().unwrap();
+                    match st.transform_part(part_id, body.dx, body.dy, body.dz, rot, body.copy) {
+                        Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
                 (Method::Post, [part_id, "cut_hole"]) => {
                     let body: CutHoleReq = match read_json(req) {
                         Ok(v) => v,
@@ -594,6 +721,14 @@ fn handle_request(
                                 *distance = d;
                             }
                         }
+                        PartOp::SketchExtrude { distance, through, .. } => {
+                            if let Some(d) = body.distance {
+                                *distance = d;
+                            }
+                            if let Some(t) = body.through {
+                                *through = t;
+                            }
+                        }
                         PartOp::CutHole { diameter, depth, through, .. } => {
                             if let Some(v) = body.diameter {
                                 *diameter = v;
@@ -619,6 +754,7 @@ fn handle_request(
                                 *through = v;
                             }
                         }
+                        PartOp::Transform { .. } => {}
                     }
                     if let Err(e) = st.rebuild_part(part_id) {
                         st.undo().ok();
@@ -629,19 +765,10 @@ fn handle_request(
 
                 (Method::Delete, [part_id, "steps", step_id]) => {
                     let mut st = state.lock().unwrap();
-                    let Some(pidx) = st.project.parts.iter().position(|x| x.id == *part_id) else {
-                        return json_err(404, "Part not found");
-                    };
-                    let Some(sidx) = st.project.parts[pidx].steps.iter().position(|s| s.id() == *step_id) else {
-                        return json_err(404, "Step not found");
-                    };
-                    st.push_undo();
-                    st.project.parts[pidx].steps.remove(sidx);
-                    if let Err(e) = st.rebuild_part(part_id) {
-                        st.undo().ok();
-                        return json_err(400, e);
+                    match st.delete_step(part_id, step_id) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
                     }
-                    json_ok(&st.state_dto())
                 }
 
                 _ => json_err(404, "Not found"),
@@ -663,7 +790,7 @@ fn main() {
     });
 
     let state = Arc::new(Mutex::new(AppState::new()));
-    println!("ChipCAD v0.1.0 listening on {url}");
+    println!("ChipCAD v0.1.1 listening on {url}");
     if let Some(dir) = &cfg.web_dir {
         println!("Serving frontend from {}", dir.display());
     }

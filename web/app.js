@@ -2,15 +2,22 @@ import * as THREE from '/vendor/three.module.min.js';
 import { OrbitControls } from '/vendor/OrbitControls.js';
 
 const MM_PER_IN = 25.4;
-const PREFS_KEY = 'chipcad.prefs.v1';
+const PREFS_KEY = 'chipcad.prefs.v2';
 const NEUTRAL_GRAY = '#b8c2cc';
 
+const CURATED_COLORS = [
+  '#4f86c6', '#e07a5f', '#5fa777', '#d4a24c', '#8e7cc3', '#4ea8a8',
+  '#c96b8b', '#7a8fa6', '#e63946', '#2a9d8f', '#f4a261', '#334155',
+];
+
 const defaultPrefs = {
-  units: 'mm',          // 'mm' | 'in'
-  mouseMode: 'sketchup',// 'sketchup' | 'fusion'
-  componentColors: true,
+  units: 'mm',           // 'mm' | 'in'
+  mouseMode: 'sketchup', // 'sketchup' | 'fusion'
+  displayMode: 'colors', // 'colors' | 'materials'
   showGrid: true,
   showEdges: true,
+  showAxes: true,
+  showLiveDims: true,
 };
 
 function loadPrefs() {
@@ -32,14 +39,20 @@ function savePrefs() {
 let prefs = loadPrefs();
 let appState = null;
 let selectedPartId = null;
-let activeTool = 'push_pull'; // 'select' | 'push_pull' | 'cut'
-let cutSubMode = 'hole';      // 'hole' | 'pocket'
+// 'select' | 'rect' | 'circle' | 'push_pull' | 'move' | 'rotate' | 'tape' | 'dim' | 'paint'
+let activeTool = 'push_pull';
+let ppMode = 'auto';          // 'auto' | 'new'
 let hoveredFace = null;       // { partId, faceIndex }
 let selectedFace = null;      // { partId, faceIndex, face }
+let activeSketch = null;      // placed 2D rect/circle awaiting push/pull
 let hasFittedOnce = false;
 
 // DOM refs
 const viewportEl = document.getElementById('viewport');
+const overlayLayer = document.getElementById('overlay-layer');
+const snapBadgeEl = document.getElementById('snap-badge');
+const dragReadoutEl = document.getElementById('drag-readout');
+const vcbPillEl = document.getElementById('vcb-pill');
 const partsListEl = document.getElementById('parts-list');
 const partCountEl = document.getElementById('part-count');
 const inspectorEl = document.getElementById('inspector');
@@ -47,23 +60,18 @@ const statusHintEl = document.getElementById('status-hint');
 const statusMouseEl = document.getElementById('status-mouse');
 const statusFaceEl = document.getElementById('status-face');
 const toastEl = document.getElementById('toast');
-const viewcubeEl = document.getElementById('viewcube');
 
 const hudPushPull = document.getElementById('hud-pushpull');
+const ppHudTitle = document.getElementById('pp-hud-title');
 const ppNormalTag = document.getElementById('pp-normal-tag');
 const ppSlider = document.getElementById('pp-slider');
 const ppDistInput = document.getElementById('pp-dist');
+const ppThroughRow = document.getElementById('pp-through-row');
+const ppThroughInput = document.getElementById('pp-through');
 
-const hudCut = document.getElementById('hud-cut');
-const cutNormalTag = document.getElementById('cut-normal-tag');
-const cutDiaInput = document.getElementById('cut-dia');
-const cutHoleDepthInput = document.getElementById('cut-hole-depth');
-const cutPwInput = document.getElementById('cut-pw');
-const cutPhInput = document.getElementById('cut-ph');
-const cutPDepthInput = document.getElementById('cut-pdepth');
-const cutThroughInput = document.getElementById('cut-through');
+const hudPaint = document.getElementById('hud-paint');
 
-// ---- Units helpers ----
+// ---- Units & Smart Measurement Parser ----
 function toDisplay(mm) {
   return prefs.units === 'in' ? mm / MM_PER_IN : mm;
 }
@@ -73,6 +81,23 @@ function fromDisplay(val) {
 function fmtLen(mm, digits = null) {
   const d = digits ?? (prefs.units === 'in' ? 3 : 2);
   return Number(toDisplay(mm).toFixed(d)).toString();
+}
+function fmtLenUnit(mm, digits = null) {
+  return prefs.units === 'in' ? `${fmtLen(mm, digits)}"` : `${fmtLen(mm, digits)} mm`;
+}
+function parseLenMm(str) {
+  const s = String(str || '').trim();
+  if (!s) return NaN;
+  if (s.endsWith('"') || s.toLowerCase().endsWith('in')) {
+    const num = parseFloat(s.replace(/["in]+$/i, '').trim());
+    return Number.isFinite(num) ? num * MM_PER_IN : NaN;
+  }
+  if (s.toLowerCase().endsWith('mm')) {
+    const num = parseFloat(s.replace(/mm$/i, '').trim());
+    return Number.isFinite(num) ? num : NaN;
+  }
+  const num = parseFloat(s);
+  return Number.isFinite(num) ? fromDisplay(num) : NaN;
 }
 function fmtVol(mm3) {
   if (prefs.units === 'in') {
@@ -93,6 +118,7 @@ function showToast(msg, isError = false) {
   toastTimer = setTimeout(() => toastEl.classList.add('hidden'), isError ? 4500 : 2600);
 }
 
+
 // ---- Three.js Scene (Z-up CAD space) ----
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(38, 1, 0.5, 50000);
@@ -108,11 +134,13 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.screenSpacePanning = true;
+controls.zoomToCursor = true;
 controls.mouseButtons = {
-  LEFT: null,
-  MIDDLE: THREE.MOUSE.ROTATE,
-  RIGHT: THREE.MOUSE.ROTATE,
+  LEFT: THREE.MOUSE.PAN,
+  MIDDLE: null,
+  RIGHT: null,
 };
+controls.addEventListener('start', () => { camAnim = null; });
 
 // Studio lighting
 scene.add(new THREE.AmbientLight(0xffffff, 0.62));
@@ -132,9 +160,36 @@ gridHelper.rotation.x = Math.PI / 2;
 gridHelper.position.z = -0.02;
 scene.add(gridHelper);
 
-// Subtle world origin axes on ground
-const originAxes = new THREE.AxesHelper(35);
-originAxes.position.z = 0.01;
+// SketchUp-style world origin axes to the horizon (solid +, dashed -)
+const originAxes = new THREE.Group();
+(function buildSketchUpOriginAxes() {
+  const L = 8000;
+  const specs = [
+    { dir: [1, 0, 0], color: 0xef4444 }, // +X / -X Red
+    { dir: [0, 1, 0], color: 0x22c55e }, // +Y / -Y Green
+    { dir: [0, 0, 1], color: 0x3b82f6 }, // +Z / -Z Blue
+  ];
+  for (const { dir: [dx, dy, dz], color } of specs) {
+    // Positive ray: solid
+    const posGeom = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0.02),
+      new THREE.Vector3(dx * L, dy * L, dz * L + 0.02),
+    ]);
+    originAxes.add(new THREE.Line(posGeom, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 })));
+
+    // Negative ray: dashed
+    const negGeom = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0.02),
+      new THREE.Vector3(-dx * L, -dy * L, -dz * L + 0.02),
+    ]);
+    const negLine = new THREE.Line(
+      negGeom,
+      new THREE.LineDashedMaterial({ color, dashSize: 12, gapSize: 10, transparent: true, opacity: 0.65 })
+    );
+    negLine.computeLineDistances();
+    originAxes.add(negLine);
+  }
+})();
 scene.add(originAxes);
 
 const partsGroup = new THREE.Group();
@@ -151,28 +206,144 @@ function resizeRenderer() {
   const h = viewportEl.clientHeight || 1;
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  renderer.setSize(w, h, false);
+  renderer.setSize(w, h, true);
 }
 new ResizeObserver(resizeRenderer).observe(viewportEl);
 resizeRenderer();
 
-// ---- Mouse Mode handling (SketchUp vs Fusion + right-drag orbit) ----
+// ---- Mouse Mode handling + Zero-Jump Pivot-at-Cursor Orbit ----
+function isCustomOrbitEvent(e) {
+  if (e.button === 2) return true; // Right-drag always orbits around clicked point
+  if (e.button === 1) {
+    return prefs.mouseMode === 'sketchup' ? !e.shiftKey : e.shiftKey;
+  }
+  if (e.button === 0 && e.shiftKey) return true;
+  return false;
+}
+
 function applyMouseButtons(shiftHeld = false) {
   if (prefs.mouseMode === 'sketchup') {
-    controls.mouseButtons.MIDDLE = shiftHeld ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+    controls.mouseButtons.MIDDLE = shiftHeld ? THREE.MOUSE.PAN : null;
   } else {
-    controls.mouseButtons.MIDDLE = shiftHeld ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN;
+    controls.mouseButtons.MIDDLE = shiftHeld ? null : THREE.MOUSE.PAN;
   }
-  controls.mouseButtons.RIGHT = THREE.MOUSE.ROTATE;
-  controls.mouseButtons.LEFT = null;
+  controls.mouseButtons.LEFT = shiftHeld ? null : THREE.MOUSE.PAN;
+  controls.mouseButtons.RIGHT = null;
 }
+
+// Visual pivot dot shown while orbiting around a clicked point / object
+const pivotDotGeom = new THREE.SphereGeometry(1, 16, 12);
+const pivotDotMat = new THREE.MeshBasicMaterial({ color: 0x10b981, depthTest: false, transparent: true, opacity: 0.65 });
+const orbitPivotDot = new THREE.Mesh(pivotDotGeom, pivotDotMat);
+orbitPivotDot.renderOrder = 999;
+orbitPivotDot.visible = false;
+scene.add(orbitPivotDot);
+
+let customOrbit = null; // { pivot: Vector3, lastX, lastY, pointerId }
+
+const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+const _viewPlane = new THREE.Plane();
+
+function getOrbitPivotForEvent(e) {
+  // 1. Exact surface/corner hit on any part
+  const hit = pickFaceAtEvent(e);
+  if (hit && hit.point) return hit.point.clone();
+
+  // 2. Exact point under the mouse on the Z=0 ground/grid plane
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const gridPt = new THREE.Vector3();
+  const camDist = camera.position.distanceTo(controls.target);
+  if (raycaster.ray.intersectPlane(_groundPlane, gridPt)) {
+    if (gridPt.distanceTo(camera.position) < Math.max(camDist * 8, 4000)) {
+      return gridPt;
+    }
+  }
+
+  // 3. Aimed at open sky: intersect a plane at current target depth right under the mouse
+  const viewDir = camera.getWorldDirection(new THREE.Vector3());
+  _viewPlane.setFromNormalAndCoplanarPoint(viewDir, controls.target);
+  const skyPt = new THREE.Vector3();
+  if (raycaster.ray.intersectPlane(_viewPlane, skyPt)) {
+    return skyPt;
+  }
+  return controls.target.clone();
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (isCustomOrbitEvent(e)) {
+    camAnim = null;
+    const pivot = getOrbitPivotForEvent(e);
+    customOrbit = { pivot, lastX: e.clientX, lastY: e.clientY, pointerId: e.pointerId };
+    orbitPivotDot.position.copy(pivot);
+    const dist = camera.position.distanceTo(pivot);
+    const r = Math.max(dist * 0.0042, 0.25);
+    orbitPivotDot.scale.setScalar(r);
+    orbitPivotDot.visible = true;
+    renderer.domElement.setPointerCapture?.(e.pointerId);
+    e.preventDefault();
+  }
+}, true);
+
+window.addEventListener('pointermove', (e) => {
+  if (!customOrbit) return;
+  const dx = e.clientX - customOrbit.lastX;
+  const dy = e.clientY - customOrbit.lastY;
+  customOrbit.lastX = e.clientX;
+  customOrbit.lastY = e.clientY;
+  if (dx === 0 && dy === 0) return;
+
+  const pivot = customOrbit.pivot;
+  const yaw = -dx * 0.0065;
+  const pitch = -dy * 0.0065;
+
+  const camOff = camera.position.clone().sub(pivot);
+  const tgtOff = controls.target.clone().sub(pivot);
+
+  // World-Z yaw
+  const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw);
+  camOff.applyQuaternion(qYaw);
+  tgtOff.applyQuaternion(qYaw);
+
+  // Camera-right pitch (clamped away from Z poles so it never flips)
+  const forward = controls.target.clone().sub(camera.position).normalize();
+  let right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 0, 1));
+  if (right.lengthSq() < 1e-4) right.set(1, 0, 0);
+  right.normalize();
+
+  const dist = Math.max(camOff.length(), 1e-3);
+  const curEl = Math.asin(THREE.MathUtils.clamp(camOff.z / dist, -0.999, 0.999));
+  const nextEl = THREE.MathUtils.clamp(curEl - pitch, -Math.PI * 0.492, Math.PI * 0.492);
+  const actualPitch = -(nextEl - curEl);
+
+  const qPitch = new THREE.Quaternion().setFromAxisAngle(right, actualPitch);
+  camOff.applyQuaternion(qPitch);
+  tgtOff.applyQuaternion(qPitch);
+
+  camera.position.copy(pivot).add(camOff);
+  controls.target.copy(pivot).add(tgtOff);
+  camera.up.set(0, 0, 1);
+  camera.lookAt(controls.target);
+});
+
+window.addEventListener('pointerup', (e) => {
+  if (customOrbit && e.pointerId === customOrbit.pointerId) {
+    renderer.domElement.releasePointerCapture?.(e.pointerId);
+    customOrbit = null;
+    orbitPivotDot.visible = false;
+  }
+});
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   applyMouseButtons(e.shiftKey);
 }, true);
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
-// ---- ViewCube + XYZ Triad Sync ----
+// ---- Chamfered 3D Three.js ViewCube (6 faces + 8 flattened corners) + XYZ Triad Sync ----
 const axisXLine = document.getElementById('axis-x');
 const axisYLine = document.getElementById('axis-y');
 const axisZLine = document.getElementById('axis-z');
@@ -180,37 +351,199 @@ const labelX = document.getElementById('label-x');
 const labelY = document.getElementById('label-y');
 const labelZ = document.getElementById('label-z');
 
+const vcCanvas = document.getElementById('viewcube-canvas');
+const vcRenderer = new THREE.WebGLRenderer({ canvas: vcCanvas, antialias: true, alpha: true });
+vcRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+vcRenderer.setSize(58, 58, false);
+
+const vcScene = new THREE.Scene();
+const vcCamera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
+vcCamera.up.set(0, 0, 1);
+vcScene.add(new THREE.AmbientLight(0xffffff, 0.85));
+const vcDir = new THREE.DirectionalLight(0xffffff, 0.45);
+vcDir.position.set(3, -4, 5);
+vcScene.add(vcDir);
+
+const vcClickables = [];
+const vcRaycaster = new THREE.Raycaster();
+let vcHovered = null;
+
+function makeFaceTex(label, bg = '#f8fafc', fg = '#1e293b') {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = fg;
+  ctx.font = '800 28px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 64, 66);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// Build a watertight truncated cube (t = 0.34): 6 labeled octagon faces + 8 flat triangular corners
+(function buildChamferedViewCube() {
+  const t = 0.34;
+  const s = 1 - t;
+  const edgeMat = new THREE.LineBasicMaterial({ color: 0x64748b });
+
+  // Each face: label, viewDir, normal, uAxis (right on face), vAxis (up on face)
+  const faceSpecs = [
+    { label: 'FRONT',  dir: [0, -1, 0],  u: [1, 0, 0],  v: [0, 0, 1] },
+    { label: 'BACK',   dir: [0, 1, 0],   u: [-1, 0, 0], v: [0, 0, 1] },
+    { label: 'RIGHT',  dir: [1, 0, 0],   u: [0, 1, 0],  v: [0, 0, 1] },
+    { label: 'LEFT',   dir: [-1, 0, 0],  u: [0, -1, 0], v: [0, 0, 1] },
+    { label: 'TOP',    dir: [0, 0, 1],   u: [1, 0, 0],  v: [0, 1, 0] },
+    { label: 'BOT',    dir: [0, 0, -1],  u: [1, 0, 0],  v: [0, -1, 0] },
+  ];
+
+  // Octagon 2D corners in (u, v) order CCW
+  const oct2D = [
+    [s, -1], [1, -s], [1, s], [s, 1],
+    [-s, 1], [-1, s], [-1, -s], [-s, -1],
+  ];
+
+  for (const f of faceSpecs) {
+    const n = new THREE.Vector3(...f.dir);
+    const u = new THREE.Vector3(...f.u);
+    const v = new THREE.Vector3(...f.v);
+    const pts = oct2D.map(([a, b]) => n.clone().addScaledVector(u, a).addScaledVector(v, b));
+
+    const pos = [];
+    const uvs = [];
+    for (let i = 1; i < pts.length - 1; i++) {
+      for (const idx of [0, i, i + 1]) {
+        pos.push(pts[idx].x, pts[idx].y, pts[idx].z);
+        uvs.push((oct2D[idx][0] + 1) * 0.5, (oct2D[idx][1] + 1) * 0.5);
+      }
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geom.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      map: makeFaceTex(f.label),
+      roughness: 0.75,
+      metalness: 0.05,
+    });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.userData = { viewDir: f.dir, isCorner: false, baseColor: 0xffffff };
+    vcScene.add(mesh);
+    vcClickables.push(mesh);
+
+    const loopPts = [...pts, pts[0]];
+    const lineGeom = new THREE.BufferGeometry().setFromPoints(loopPts);
+    vcScene.add(new THREE.Line(lineGeom, edgeMat));
+  }
+
+  // 8 flattened triangular corners at (±1, ±1, ±1)
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const p1 = new THREE.Vector3(sx, sy * s, sz);
+        const p2 = new THREE.Vector3(sx * s, sy, sz);
+        const p3 = new THREE.Vector3(sx, sy, sz * s);
+        const want = new THREE.Vector3(sx, sy, sz);
+        const triN = new THREE.Vector3().subVectors(p2, p1).cross(new THREE.Vector3().subVectors(p3, p1));
+        const verts = triN.dot(want) >= 0 ? [p1, p2, p3] : [p1, p3, p2];
+
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.Float32BufferAttribute(
+          verts.flatMap(p => [p.x, p.y, p.z]), 3
+        ));
+        geom.computeVertexNormals();
+
+        const mat = new THREE.MeshStandardMaterial({
+          color: 0xdbeafe,
+          roughness: 0.65,
+          metalness: 0.05,
+        });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.userData = { viewDir: [sx, sy, sz], isCorner: true, baseColor: 0xdbeafe };
+        vcScene.add(mesh);
+        vcClickables.push(mesh);
+
+        const lineGeom = new THREE.BufferGeometry().setFromPoints([verts[0], verts[1], verts[2], verts[0]]);
+        vcScene.add(new THREE.Line(lineGeom, edgeMat));
+      }
+    }
+  }
+})();
+
+function snapToDirection(dirArr) {
+  const { center, radius } = sceneBounds();
+  const dist = radius * 2.8;
+  const d = new THREE.Vector3(...dirArr).normalize();
+  // Avoid exact Z-pole lock for top/bottom
+  if (Math.abs(d.x) < 1e-4 && Math.abs(d.y) < 1e-4) {
+    d.set(0, -0.001, d.z > 0 ? 1 : -1).normalize();
+  }
+  animateCameraTo(center.clone().addScaledVector(d, dist), center, new THREE.Vector3(0, 0, 1));
+}
+
+function vcHitAt(e) {
+  const rect = vcCanvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  vcRaycaster.setFromCamera(ndc, vcCamera);
+  const hits = vcRaycaster.intersectObjects(vcClickables, false);
+  return hits.length ? hits[0].object : null;
+}
+
+vcCanvas.addEventListener('pointermove', (e) => {
+  const hit = vcHitAt(e);
+  if (vcHovered && vcHovered !== hit) {
+    vcHovered.material.color.setHex(vcHovered.userData.baseColor);
+  }
+  vcHovered = hit;
+  if (vcHovered) {
+    vcHovered.material.color.setHex(0x60a5fa);
+  }
+});
+
+vcCanvas.addEventListener('pointerleave', () => {
+  if (vcHovered) {
+    vcHovered.material.color.setHex(vcHovered.userData.baseColor);
+    vcHovered = null;
+  }
+});
+
+vcCanvas.addEventListener('click', (e) => {
+  const hit = vcHitAt(e);
+  if (hit && hit.userData.viewDir) {
+    snapToDirection(hit.userData.viewDir);
+  }
+});
+
 const _invQuat = new THREE.Quaternion();
 const _vX = new THREE.Vector3();
 const _vY = new THREE.Vector3();
 const _vZ = new THREE.Vector3();
 
 function updateNavWidget() {
-  camera.updateMatrixWorld();
-  const e = camera.matrixWorldInverse.elements;
-  // Upper-left 3x3 of matrixWorldInverse (column-major):
-  // col0 = (e[0], e[1], e[2]), col1 = (e[4], e[5], e[6]), col2 = (e[8], e[9], e[10])
-  // ViewCube CSS local (u, v, w) -> CAD world (u, -w, -v) -> cam -> CSS (cx, -cy, cz)
-  // Resulting column-major 4x4 CSS matrix3d:
-  const m = [
-     e[0], -e[1],  e[2], 0,
-    -e[8],  e[9], -e[10], 0,
-    -e[4],  e[5], -e[6], 0,
-     0,     0,     0,    1,
-  ];
-  viewcubeEl.style.transform = `matrix3d(${m.map(v => v.toFixed(5)).join(',')})`;
+  // Sync chamfered ViewCube camera to main camera direction
+  const viewDir = camera.position.clone().sub(controls.target);
+  if (viewDir.lengthSq() < 1e-6) viewDir.set(1, -1, 1);
+  viewDir.normalize();
+  vcCamera.position.copy(viewDir).multiplyScalar(5.0);
+  vcCamera.up.copy(camera.up);
+  vcCamera.lookAt(0, 0, 0);
+  vcRenderer.render(vcScene, vcCamera);
 
-  // XYZ Triad
+  // Sync XYZ triad
   _invQuat.copy(camera.quaternion).invert();
   _vX.set(1, 0, 0).applyQuaternion(_invQuat);
   _vY.set(0, 1, 0).applyQuaternion(_invQuat);
   _vZ.set(0, 0, 1).applyQuaternion(_invQuat);
-
   const setAxis = (line, lbl, v) => {
-    const x2 = (v.x * 22).toFixed(2);
-    const y2 = (-v.y * 22).toFixed(2);
-    line.setAttribute('x2', x2);
-    line.setAttribute('y2', y2);
+    line.setAttribute('x2', (v.x * 23).toFixed(2));
+    line.setAttribute('y2', (-v.y * 23).toFixed(2));
     lbl.setAttribute('x', (v.x * 30).toFixed(2));
     lbl.setAttribute('y', (-v.y * 30 + 3.5).toFixed(2));
   };
@@ -235,8 +568,18 @@ function animateCameraTo(pos, target, upVec = new THREE.Vector3(0, 0, 1)) {
 
 function sceneBounds() {
   const box = new THREE.Box3();
+  const pt = new THREE.Vector3();
   for (const entry of partMeshes.values()) {
-    box.expandByObject(entry.mesh);
+    if (!entry.mesh.visible) continue;
+    if (entry.positions && entry.positions.length >= 3) {
+      for (let i = 0; i < entry.positions.length; i += 3) {
+        pt.set(entry.positions[i], entry.positions[i + 1], entry.positions[i + 2]);
+        box.expandByPoint(pt);
+      }
+    } else {
+      entry.mesh.updateWorldMatrix(true, false);
+      box.expandByObject(entry.mesh);
+    }
   }
   if (box.isEmpty()) {
     box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(100, 60, 20));
@@ -246,7 +589,63 @@ function sceneBounds() {
   box.getCenter(center);
   box.getSize(size);
   const radius = Math.max(size.length() * 0.5, 25);
-  return { center, radius };
+  return { box, center, size, radius };
+}
+
+function fitDistanceForDirection(box, center, dirVec) {
+  const dir = dirVec.clone().normalize();
+  const worldUp = new THREE.Vector3(0, 0, 1);
+  let right = new THREE.Vector3().crossVectors(worldUp, dir);
+  if (right.lengthSq() < 1e-5) right.set(1, 0, 0);
+  right.normalize();
+  const camUp = new THREE.Vector3().crossVectors(dir, right).normalize();
+
+  const corners = [
+    new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+    new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+    new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+    new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+    new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+    new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+    new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+    new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+  ];
+
+  let maxRight = 10, maxUp = 10, maxDepth = 0;
+  for (const c of corners) {
+    const rel = c.sub(center);
+    maxRight = Math.max(maxRight, Math.abs(rel.dot(right)));
+    maxUp = Math.max(maxUp, Math.abs(rel.dot(camUp)));
+    maxDepth = Math.max(maxDepth, rel.dot(dir));
+  }
+
+  const vHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
+  const aspect = Math.max(camera.aspect || 1, 0.25);
+  const hHalf = vHalf * aspect;
+  const fill = 0.78; // leave clean breathing room on every side
+  return Math.max(maxUp / (vHalf * fill), maxRight / (hHalf * fill)) + maxDepth;
+}
+
+let customHome = null;
+try {
+  const raw = localStorage.getItem('chipcad_home_v1');
+  if (raw) customHome = JSON.parse(raw);
+} catch (_) {}
+
+function saveCurrentAsHome() {
+  customHome = {
+    pos: camera.position.toArray(),
+    target: controls.target.toArray(),
+    up: camera.up.toArray(),
+  };
+  try { localStorage.setItem('chipcad_home_v1', JSON.stringify(customHome)); } catch (_) {}
+  showToast('Home view saved!');
+}
+
+function resetCustomHome() {
+  customHome = null;
+  try { localStorage.removeItem('chipcad_home_v1'); } catch (_) {}
+  showToast('Home view reset to default');
 }
 
 function snapView(kind) {
@@ -255,7 +654,15 @@ function snapView(kind) {
   const upZ = new THREE.Vector3(0, 0, 1);
   switch (kind) {
     case 'home':
-      animateCameraTo(center.clone().add(new THREE.Vector3(dist * 0.72, -dist * 0.78, dist * 0.62)), center, upZ);
+      if (customHome && customHome.pos && customHome.target) {
+        animateCameraTo(
+          new THREE.Vector3(...customHome.pos),
+          new THREE.Vector3(...customHome.target),
+          new THREE.Vector3(...(customHome.up || [0, 0, 1]))
+        );
+      } else {
+        animateCameraTo(center.clone().add(new THREE.Vector3(dist * 0.72, -dist * 0.78, dist * 0.62)), center, upZ);
+      }
       break;
     case 'front':
       animateCameraTo(center.clone().add(new THREE.Vector3(0, -dist, 0)), center, upZ);
@@ -279,25 +686,1309 @@ function snapView(kind) {
 }
 
 function fitView() {
-  const { center, radius } = sceneBounds();
-  const dir = camera.position.clone().sub(controls.target).normalize();
-  if (dir.lengthSq() < 0.01) dir.set(0.7, -0.75, 0.6).normalize();
-  animateCameraTo(center.clone().addScaledVector(dir, radius * 2.8), center, new THREE.Vector3(0, 0, 1));
+  const { box, center } = sceneBounds();
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-4) dir.set(0.72, -0.78, 0.62);
+  dir.normalize();
+  const dist = fitDistanceForDirection(box, center, dir);
+  animateCameraTo(center.clone().addScaledVector(dir, dist), center, new THREE.Vector3(0, 0, 1));
 }
 
-// Render loop
+
+// ---- Interactive 3D Push/Pull Arrow Gizmo (Green = Pull Out, Red = Push In) ----
+const ppGizmoGroup = new THREE.Group();
+ppGizmoGroup.visible = false;
+ppGizmoGroup.renderOrder = 950;
+scene.add(ppGizmoGroup);
+
+const ppGizmoHandles = [];
+
+
+(function buildPushPullGizmo() {
+  const mkMat = (hex, opacity = 0.92) => new THREE.MeshBasicMaterial({
+    color: hex, depthTest: false, transparent: true, opacity,
+  });
+
+  function makeArrow(dirSign, hex) {
+    const g = new THREE.Group();
+    const mat = mkMat(hex);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.68, 14), mat);
+    shaft.position.y = dirSign * 0.42;
+    shaft.renderOrder = 950;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.28, 18), mat);
+    cone.position.y = dirSign * 0.92;
+    if (dirSign < 0) cone.rotation.x = Math.PI;
+    cone.renderOrder = 951;
+    const hitCyl = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.24, 1.15, 10),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitCyl.position.y = dirSign * 0.58;
+    hitCyl.userData = { ppArrowDir: dirSign };
+    shaft.userData = { ppArrowDir: dirSign };
+    cone.userData = { ppArrowDir: dirSign };
+    g.add(shaft, cone, hitCyl);
+    ppGizmoHandles.push(shaft, cone, hitCyl);
+    return g;
+  }
+
+  ppGizmoGroup.add(makeArrow(+1, 0x10b981));
+  ppGizmoGroup.add(makeArrow(-1, 0xef4444));
+})();
+
+// ---- Procedural Material Library (Canvas Three.js Textures) ----
+const MATERIAL_DEFS = [
+  { id: 'maple',         name: 'Maple',       kind: 'wood',    base: '#e5c69b', grain: '#c79d68', rough: 0.52, metal: 0.02 },
+  { id: 'walnut',        name: 'Walnut',      kind: 'wood',    base: '#5c3c28', grain: '#3a2214', rough: 0.50, metal: 0.03 },
+  { id: 'oak',           name: 'Oak',         kind: 'wood',    base: '#c5985b', grain: '#9b6e35', rough: 0.56, metal: 0.02 },
+  { id: 'plywood',       name: 'Birch Ply',   kind: 'wood',    base: '#ebd8b7', grain: '#d3b88c', rough: 0.58, metal: 0.02 },
+  { id: 'mdf',           name: 'MDF',         kind: 'speckle', base: '#bfa37c', grain: '#a48760', rough: 0.78, metal: 0.0 },
+  { id: 'aluminum',      name: 'Aluminum',    kind: 'metal',   base: '#cfd6de', grain: '#aeb8c4', rough: 0.26, metal: 0.75 },
+  { id: 'steel',         name: 'Steel',       kind: 'metal',   base: '#8d96a0', grain: '#6a737d', rough: 0.30, metal: 0.85 },
+  { id: 'plastic_black', name: 'Black ABS',   kind: 'solid',   base: '#23272e', grain: '#1a1d22', rough: 0.42, metal: 0.06 },
+  { id: 'acrylic_clear', name: 'Clear Acryl', kind: 'acrylic', base: '#d8f1ff', grain: '#ffffff', rough: 0.08, metal: 0.1, opacity: 0.38 },
+];
+
+const materialTextureCache = new Map();
+const materialPreviewDataUrls = new Map();
+
+function buildProceduralTexture(def) {
+  if (materialTextureCache.has(def.id)) return materialTextureCache.get(def.id);
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = def.base;
+  ctx.fillRect(0, 0, 256, 256);
+
+  if (def.kind === 'wood') {
+    for (let y = 0; y < 256; y += 2) {
+      const wave = Math.sin(y * 0.09) * 10 + Math.sin(y * 0.03) * 18;
+      ctx.strokeStyle = def.grain;
+      ctx.globalAlpha = 0.14 + 0.14 * Math.abs(Math.sin(y * 0.21));
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let x = 0; x <= 256; x += 16) {
+        const yy = y + Math.sin((x + wave) * 0.04) * 3.5;
+        if (x === 0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  } else if (def.kind === 'metal') {
+    for (let y = 0; y < 256; y += 1) {
+      ctx.fillStyle = y % 2 === 0 ? def.grain : '#ffffff';
+      ctx.globalAlpha = 0.06 + (Math.sin(y * 1.7) * 0.5 + 0.5) * 0.07;
+      ctx.fillRect(0, y, 256, 1);
+    }
+    ctx.globalAlpha = 1;
+  } else if (def.kind === 'speckle') {
+    for (let i = 0; i < 1800; i++) {
+      const x = (i * 73) % 256;
+      const y = (i * 137) % 256;
+      ctx.fillStyle = i % 3 === 0 ? def.grain : '#d2ba96';
+      ctx.globalAlpha = 0.28;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+  } else if (def.kind === 'acrylic') {
+    const grad = ctx.createLinearGradient(0, 0, 256, 256);
+    grad.addColorStop(0, '#eef9ff');
+    grad.addColorStop(0.5, '#c4e8fb');
+    grad.addColorStop(1, '#e6f7ff');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+  }
+
+  materialPreviewDataUrls.set(def.id, c.toDataURL('image/png'));
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  materialTextureCache.set(def.id, tex);
+  return tex;
+}
+
+MATERIAL_DEFS.forEach(buildProceduralTexture);
+
+function makePartMaterial(part) {
+  const matDef = prefs.displayMode === 'materials' && part.material
+    ? MATERIAL_DEFS.find(m => m.id === part.material)
+    : null;
+
+  if (matDef) {
+    const tex = buildProceduralTexture(matDef);
+    const isTrans = matDef.opacity !== undefined && matDef.opacity < 1;
+    return new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      map: tex,
+      roughness: matDef.rough,
+      metalness: matDef.metal,
+      transparent: isTrans,
+      opacity: isTrans ? matDef.opacity : 1.0,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+  }
+
+  return new THREE.MeshStandardMaterial({
+    color: new THREE.Color(part.color || NEUTRAL_GRAY),
+    roughness: 0.42,
+    metalness: 0.08,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  });
+}
+
+function computeBoxProjectUVs(posArr, normArr) {
+  const count = posArr.length / 3;
+  const uvs = new Float32Array(count * 2);
+  const scale = 1 / 120;
+  for (let i = 0; i < count; i++) {
+    const x = posArr[i * 3], y = posArr[i * 3 + 1], z = posArr[i * 3 + 2];
+    const nx = Math.abs(normArr[i * 3] || 0);
+    const ny = Math.abs(normArr[i * 3 + 1] || 0);
+    const nz = Math.abs(normArr[i * 3 + 2] || 1);
+    if (nz >= nx && nz >= ny) {
+      uvs[i * 2] = x * scale; uvs[i * 2 + 1] = y * scale;
+    } else if (nx >= ny) {
+      uvs[i * 2] = y * scale; uvs[i * 2 + 1] = z * scale;
+    } else {
+      uvs[i * 2] = x * scale; uvs[i * 2 + 1] = z * scale;
+    }
+  }
+  return uvs;
+}
+
+// ---- Tool Visual Groups ----
+const sketchGroup = new THREE.Group();
+scene.add(sketchGroup);
+const guidesGroup = new THREE.Group();
+scene.add(guidesGroup);
+const dimsGroup = new THREE.Group();
+scene.add(dimsGroup);
+const toolPreviewGroup = new THREE.Group();
+scene.add(toolPreviewGroup);
+
+const snapDotMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 14, 14),
+  new THREE.MeshBasicMaterial({ color: 0x22c55e, depthTest: false })
+);
+snapDotMesh.visible = false;
+snapDotMesh.renderOrder = 990;
+scene.add(snapDotMesh);
+
+let constructionGuides = [];
+let placedDims = [];
+let nextLocalId = 1;
+
+// ---- Snap / Inference Engine ----
+let snapEndpoints = [];
+let snapSegments = [];
+
+function rebuildSnapCache() {
+  snapEndpoints = [];
+  snapSegments = [];
+  const seen = new Set();
+  for (const [partId, entry] of partMeshes.entries()) {
+    if (!entry.edges || !entry.edges.geometry) continue;
+    const arr = entry.edges.geometry.getAttribute('position')?.array;
+    if (!arr) continue;
+    for (let i = 0; i < arr.length; i += 6) {
+      const a = new THREE.Vector3(arr[i], arr[i + 1], arr[i + 2]);
+      const b = new THREE.Vector3(arr[i + 3], arr[i + 4], arr[i + 5]);
+      if (a.distanceToSquared(b) < 1e-4) continue;
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      snapSegments.push({ a, b, mid, partId });
+      for (const p of [a, b]) {
+        const k = `${partId}:${Math.round(p.x * 10)},${Math.round(p.y * 10)},${Math.round(p.z * 10)}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          snapEndpoints.push({ pos: p, partId });
+        }
+      }
+    }
+  }
+}
+
+function projectToScreen(vec3) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const v = vec3.clone().project(camera);
+  if (v.z > 1) return null;
+  return {
+    x: (v.x * 0.5 + 0.5) * rect.width,
+    y: (-v.y * 0.5 + 0.5) * rect.height,
+    ndcZ: v.z,
+  };
+}
+
+function closestPointOnSegment(p, a, b) {
+  const ab = b.clone().sub(a);
+  const lenSq = ab.lengthSq();
+  if (lenSq < 1e-8) return a.clone();
+  const t = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / lenSq));
+  return a.clone().addScaledVector(ab, t);
+}
+
+function rayIntersectPlane(e, planeOrigin, planeNormal) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const pl = new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal, planeOrigin);
+  const out = new THREE.Vector3();
+  return raycaster.ray.intersectPlane(pl, out) ? out : null;
+}
+
+function makePlaneBasis(normalArr) {
+  const n = new THREE.Vector3(normalArr[0], normalArr[1], normalArr[2]).normalize();
+  const ref = Math.abs(n.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+  const u = new THREE.Vector3().crossVectors(ref, n).normalize();
+  if (Math.abs(n.z) > 0.999) {
+    u.set(1, 0, 0);
+  }
+  const v = new THREE.Vector3().crossVectors(n, u).normalize();
+  return { u, v, n };
+}
+
+function findSnap(e, opts = {}) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const pxTol = opts.pxTol || 13;
+  const excludePartId = opts.excludePartId || null;
+
+  let best = null;
+  let bestDist = pxTol;
+  for (const ep of snapEndpoints) {
+    if (excludePartId && ep.partId === excludePartId) continue;
+    const sc = projectToScreen(ep.pos);
+    if (!sc) continue;
+    const d = Math.hypot(sc.x - mx, sc.y - my);
+    if (d < bestDist) {
+      bestDist = d;
+      best = { pos: ep.pos.clone(), kind: 'endpoint', label: 'Endpoint', color: 0x22c55e, partId: ep.partId };
+    }
+  }
+  if (best) return best;
+
+  bestDist = pxTol;
+  for (const seg of snapSegments) {
+    if (excludePartId && seg.partId === excludePartId) continue;
+    const sc = projectToScreen(seg.mid);
+    if (!sc) continue;
+    const d = Math.hypot(sc.x - mx, sc.y - my);
+    if (d < bestDist) {
+      bestDist = d;
+      best = { pos: seg.mid.clone(), kind: 'midpoint', label: 'Midpoint', color: 0x06b6d4, partId: seg.partId, seg };
+    }
+  }
+  if (best) return best;
+
+  let surfacePt = null;
+  let hitFace = null;
+  if (opts.planeOrigin && opts.planeNormal) {
+    surfacePt = rayIntersectPlane(e, opts.planeOrigin, opts.planeNormal);
+  } else {
+    const faceHit = pickFaceAtEvent(e);
+    if (faceHit && (!excludePartId || faceHit.partId !== excludePartId)) {
+      hitFace = faceHit;
+      surfacePt = faceHit.point.clone();
+    } else {
+      surfacePt = rayIntersectPlane(e, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
+    }
+  }
+
+  if (surfacePt) {
+    let bestSegDist = Infinity;
+    let bestSegPt = null;
+    let bestSeg = null;
+    for (const seg of snapSegments) {
+      if (excludePartId && seg.partId === excludePartId) continue;
+      const cp = closestPointOnSegment(surfacePt, seg.a, seg.b);
+      const sc = projectToScreen(cp);
+      if (!sc) continue;
+      const pd = Math.hypot(sc.x - mx, sc.y - my);
+      if (pd < pxTol && pd < bestSegDist) {
+        bestSegDist = pd;
+        bestSegPt = cp;
+        bestSeg = seg;
+      }
+    }
+    if (bestSegPt) {
+      return {
+        pos: bestSegPt,
+        kind: 'edge',
+        label: 'On Edge',
+        color: 0xef4444,
+        partId: bestSeg.partId,
+        seg: bestSeg,
+        faceHit: hitFace,
+      };
+    }
+
+    for (const g of constructionGuides) {
+      const t = surfacePt.clone().sub(g.origin).dot(g.dir);
+      const cp = g.origin.clone().addScaledVector(g.dir, t);
+      const sc = projectToScreen(cp);
+      if (sc && Math.hypot(sc.x - mx, sc.y - my) < pxTol) {
+        return { pos: cp, kind: 'guide', label: 'On Guide', color: 0xd946ef, faceHit: hitFace };
+      }
+    }
+
+    if (!e.altKey) {
+      const step = prefs.units === 'in' ? 3.175 : 1.0;
+      if (!hitFace && !opts.planeNormal) {
+        surfacePt.x = Math.round(surfacePt.x / step) * step;
+        surfacePt.y = Math.round(surfacePt.y / step) * step;
+        surfacePt.z = 0;
+      }
+    }
+    return {
+      pos: surfacePt,
+      kind: hitFace ? 'face' : 'ground',
+      label: hitFace ? 'On Face' : 'Ground',
+      color: 0x3b82f6,
+      partId: hitFace?.partId || null,
+      faceHit: hitFace,
+    };
+  }
+  return null;
+}
+
+function showSnapVisual(snap, e) {
+  if (!snap) {
+    snapDotMesh.visible = false;
+    snapBadgeEl.classList.add('hidden');
+    return;
+  }
+  snapDotMesh.position.copy(snap.pos);
+  snapDotMesh.material.color.setHex(snap.color);
+  const d = Math.max(camera.position.distanceTo(snap.pos), 20);
+  snapDotMesh.scale.setScalar(d * 0.0085);
+  snapDotMesh.visible = true;
+
+  if (snap.kind !== 'ground' && snap.kind !== 'face' && e) {
+    const rect = viewportEl.getBoundingClientRect();
+    snapBadgeEl.textContent = snap.label;
+    snapBadgeEl.style.left = `${e.clientX - rect.left}px`;
+    snapBadgeEl.style.top = `${e.clientY - rect.top}px`;
+    snapBadgeEl.classList.remove('hidden');
+  } else {
+    snapBadgeEl.classList.add('hidden');
+  }
+}
+
+function setDragReadout(text, e, modeClass = '') {
+  if (!text) {
+    dragReadoutEl.classList.add('hidden');
+    return;
+  }
+  dragReadoutEl.textContent = text;
+  dragReadoutEl.className = 'drag-readout' + (modeClass ? ' ' + modeClass : '');
+  if (e) {
+    const rect = viewportEl.getBoundingClientRect();
+    dragReadoutEl.style.left = `${e.clientX - rect.left}px`;
+    dragReadoutEl.style.top = `${e.clientY - rect.top}px`;
+  }
+  dragReadoutEl.classList.remove('hidden');
+}
+
+// ---- Push / Pull Gizmo & Drag (Faces AND Drawn Sketches!) ----
+const ppDragBadge = document.createElement('div');
+ppDragBadge.style.cssText = 'position:fixed;pointer-events:none;z-index:100;padding:4px 9px;border-radius:999px;font-size:12px;font-weight:700;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,0.28);display:none;';
+document.body.appendChild(ppDragBadge);
+
+let ppPreviewMesh = null;
+let ppDrag = null;
+
+function clearPpPreview() {
+  if (ppPreviewMesh) {
+    scene.remove(ppPreviewMesh);
+    ppPreviewMesh.geometry?.dispose();
+    ppPreviewMesh.material?.dispose();
+    ppPreviewMesh = null;
+  }
+  ppDragBadge.style.display = 'none';
+}
+
+function getActivePpTarget() {
+  if (activeSketch) {
+    const sk = activeSketch;
+    const cu = sk.kind === 'rect' ? (sk.uMin + sk.uMax) * 0.5 : sk.u;
+    const cv = sk.kind === 'rect' ? (sk.vMin + sk.vMax) * 0.5 : sk.v;
+    const origin = sk.planeOrigin.clone()
+      .addScaledVector(sk.uAxis, cu)
+      .addScaledVector(sk.vAxis, cv);
+    return { isSketch: true, origin, normal: sk.normal.clone(), sketch: sk };
+  }
+  if (activeTool === 'push_pull' && selectedFace && selectedFace.face && selectedFace.face.normal) {
+    const c = selectedFace.face.centroid;
+    const n = selectedFace.face.normal;
+    return {
+      isSketch: false,
+      origin: new THREE.Vector3(c[0], c[1], c[2]),
+      normal: new THREE.Vector3(n[0], n[1], n[2]).normalize(),
+      partId: selectedFace.partId,
+      faceIndex: selectedFace.faceIndex,
+      face: selectedFace.face,
+    };
+  }
+  return null;
+}
+
+function updatePushPullGizmo() {
+  const tgt = getActivePpTarget();
+  if (tgt && (activeTool === 'push_pull' || activeSketch)) {
+    ppGizmoGroup.position.copy(tgt.origin);
+    if (ppDrag) {
+      ppGizmoGroup.position.addScaledVector(tgt.normal, ppDrag.deltaMm);
+    }
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), tgt.normal);
+    ppGizmoGroup.quaternion.copy(q);
+    const dist = Math.max(camera.position.distanceTo(ppGizmoGroup.position), 20);
+    ppGizmoGroup.scale.setScalar(dist * 0.068);
+    ppGizmoGroup.visible = true;
+  } else {
+    ppGizmoGroup.visible = false;
+  }
+}
+
+function rayAxisParam(e, origin, normal) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const r0 = raycaster.ray.origin;
+  const rd = raycaster.ray.direction;
+  const w0 = origin.clone().sub(r0);
+  const b = normal.dot(rd);
+  const d = normal.dot(w0);
+  const f = rd.dot(w0);
+  const denom = 1.0 - b * b;
+  if (Math.abs(denom) < 1e-5) return 0;
+  return (b * f - d) / denom;
+}
+
+function vKey(x, y, z) {
+  return `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
+}
+
+function setupLiveMeshStretch(partId, faceIndex) {
+  const entry = partMeshes.get(partId);
+  if (!entry) return null;
+  const { mesh, edges, triFaces, positions, indices } = entry;
+  const faceKeys = new Set();
+  for (let t = 0; t < triFaces.length; t++) {
+    if (triFaces[t] !== faceIndex) continue;
+    for (let k = 0; k < 3; k++) {
+      const vi = indices[t * 3 + k] * 3;
+      faceKeys.add(vKey(positions[vi], positions[vi + 1], positions[vi + 2]));
+    }
+  }
+  const meshPosAttr = mesh.geometry.getAttribute('position');
+  const meshOrig = new Float32Array(meshPosAttr.array);
+  const meshMoveIdx = [];
+  for (let i = 0; i < meshOrig.length; i += 3) {
+    if (faceKeys.has(vKey(meshOrig[i], meshOrig[i + 1], meshOrig[i + 2]))) {
+      meshMoveIdx.push(i);
+    }
+  }
+  let edgePosAttr = null, edgeOrig = null, edgeMoveIdx = [];
+  if (edges && edges.geometry) {
+    edgePosAttr = edges.geometry.getAttribute('position');
+    if (edgePosAttr) {
+      edgeOrig = new Float32Array(edgePosAttr.array);
+      for (let i = 0; i < edgeOrig.length; i += 3) {
+        if (faceKeys.has(vKey(edgeOrig[i], edgeOrig[i + 1], edgeOrig[i + 2]))) {
+          edgeMoveIdx.push(i);
+        }
+      }
+    }
+  }
+  return { meshPosAttr, meshOrig, meshMoveIdx, edgePosAttr, edgeOrig, edgeMoveIdx };
+}
+
+function applyLiveMeshStretch(stretch, normal, deltaMm) {
+  if (!stretch) return;
+  const dx = normal.x * deltaMm, dy = normal.y * deltaMm, dz = normal.z * deltaMm;
+  const mArr = stretch.meshPosAttr.array;
+  for (const i of stretch.meshMoveIdx) {
+    mArr[i] = stretch.meshOrig[i] + dx;
+    mArr[i + 1] = stretch.meshOrig[i + 1] + dy;
+    mArr[i + 2] = stretch.meshOrig[i + 2] + dz;
+  }
+  stretch.meshPosAttr.needsUpdate = true;
+  if (stretch.edgePosAttr) {
+    const eArr = stretch.edgePosAttr.array;
+    for (const i of stretch.edgeMoveIdx) {
+      eArr[i] = stretch.edgeOrig[i] + dx;
+      eArr[i + 1] = stretch.edgeOrig[i + 1] + dy;
+      eArr[i + 2] = stretch.edgeOrig[i + 2] + dz;
+    }
+    stretch.edgePosAttr.needsUpdate = true;
+  }
+}
+
+function buildSketchExtrudePreview(sk, deltaMm, isNew) {
+  clearPpPreview();
+  if (Math.abs(deltaMm) < 0.05) return;
+  let geom;
+  const h = Math.abs(deltaMm);
+  const cu = sk.kind === 'rect' ? (sk.uMin + sk.uMax) * 0.5 : sk.u;
+  const cv = sk.kind === 'rect' ? (sk.vMin + sk.vMax) * 0.5 : sk.v;
+  if (sk.kind === 'rect') {
+    const w = Math.abs(sk.uMax - sk.uMin);
+    const d = Math.abs(sk.vMax - sk.vMin);
+    geom = new THREE.BoxGeometry(w, d, h);
+  } else {
+    geom = new THREE.CylinderGeometry(sk.radius, sk.radius, h, 36);
+    geom.rotateX(Math.PI / 2);
+  }
+  const color = deltaMm < 0 && sk.targetPartId && !isNew ? 0xef4444 : (isNew ? 0x2563eb : 0x10b981);
+  const mat = new THREE.MeshStandardMaterial({
+    color,
+    transparent: true,
+    opacity: 0.42,
+    depthTest: true,
+  });
+  ppPreviewMesh = new THREE.Mesh(geom, mat);
+  const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
+  ppPreviewMesh.quaternion.setFromRotationMatrix(m);
+  const center = sk.planeOrigin.clone()
+    .addScaledVector(sk.uAxis, cu)
+    .addScaledVector(sk.vAxis, cv)
+    .addScaledVector(sk.normal, deltaMm * 0.5);
+  ppPreviewMesh.position.copy(center);
+  ppPreviewMesh.renderOrder = 940;
+  scene.add(ppPreviewMesh);
+}
+
+function buildDragPreview(partId, faceIndex, normal, deltaMm) {
+  clearPpPreview();
+  const entry = partMeshes.get(partId);
+  if (!entry) return;
+  const { triFaces, positions, indices } = entry;
+  const verts = [];
+  for (let t = 0; t < triFaces.length; t++) {
+    if (triFaces[t] !== faceIndex) continue;
+    for (let k = 0; k < 3; k++) {
+      const vi = indices[t * 3 + k] * 3;
+      verts.push(
+        positions[vi] + normal.x * deltaMm,
+        positions[vi + 1] + normal.y * deltaMm,
+        positions[vi + 2] + normal.z * deltaMm
+      );
+    }
+  }
+  if (!verts.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  g.computeVertexNormals();
+  const mat = new THREE.MeshBasicMaterial({
+    color: deltaMm >= 0 ? 0x10b981 : 0xef4444,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+    depthTest: false,
+  });
+  ppPreviewMesh = new THREE.Mesh(g, mat);
+  ppPreviewMesh.renderOrder = 940;
+  scene.add(ppPreviewMesh);
+}
+
+function estimateTargetThickness(partId, normal) {
+  const part = appState?.parts.find(p => p.id === partId);
+  if (!part) return 1000;
+  const dx = part.bbox_max[0] - part.bbox_min[0];
+  const dy = part.bbox_max[1] - part.bbox_min[1];
+  const dz = part.bbox_max[2] - part.bbox_min[2];
+  return Math.abs(normal.x) * dx + Math.abs(normal.y) * dy + Math.abs(normal.z) * dz;
+}
+
+function extractFaceRectSketch(partId, faceIndex, face) {
+  const entry = partMeshes.get(partId);
+  if (!entry || !face.normal) return null;
+  const { triFaces, positions, indices } = entry;
+  const basis = makePlaneBasis(face.normal);
+  const origin = new THREE.Vector3(face.centroid[0], face.centroid[1], face.centroid[2]);
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (let t = 0; t < triFaces.length; t++) {
+    if (triFaces[t] !== faceIndex) continue;
+    for (let k = 0; k < 3; k++) {
+      const vi = indices[t * 3 + k] * 3;
+      const d = new THREE.Vector3(positions[vi] - origin.x, positions[vi + 1] - origin.y, positions[vi + 2] - origin.z);
+      const u = d.dot(basis.u), v = d.dot(basis.v);
+      if (u < uMin) uMin = u; if (u > uMax) uMax = u;
+      if (v < vMin) vMin = v; if (v > vMax) vMax = v;
+    }
+  }
+  if (!Number.isFinite(uMin) || uMax - uMin < 0.1 || vMax - vMin < 0.1) return null;
+  return {
+    kind: 'rect',
+    planeOrigin: origin,
+    uAxis: basis.u,
+    vAxis: basis.v,
+    normal: basis.n,
+    uMin, uMax, vMin, vMax,
+    targetPartId: partId,
+  };
+}
+
+async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough = false) {
+  let mode = 'new';
+  let through = forceThrough;
+  if (sk.targetPartId && !forceNew && ppMode !== 'new') {
+    if (deltaMm < 0) {
+      mode = 'cut';
+      const thick = estimateTargetThickness(sk.targetPartId, sk.normal);
+      if (Math.abs(deltaMm) >= thick - 0.25) through = true;
+    } else {
+      mode = 'add';
+    }
+  }
+  const body = {
+    shape: sk.kind,
+    plane_origin: [sk.planeOrigin.x, sk.planeOrigin.y, sk.planeOrigin.z],
+    u_axis: [sk.uAxis.x, sk.uAxis.y, sk.uAxis.z],
+    v_axis: [sk.vAxis.x, sk.vAxis.y, sk.vAxis.z],
+    normal: [sk.normal.x, sk.normal.y, sk.normal.z],
+    distance: deltaMm,
+    mode,
+    target_part_id: sk.targetPartId || null,
+    through,
+  };
+  if (sk.kind === 'rect') {
+    body.u_min = sk.uMin; body.u_max = sk.uMax;
+    body.v_min = sk.vMin; body.v_max = sk.vMax;
+  } else {
+    body.u = sk.u; body.v = sk.v; body.radius = sk.radius;
+  }
+  const ok = await apiCall('/api/sketch/extrude', { method: 'POST', body });
+  if (ok) {
+    clearActiveSketch();
+    hideHuds();
+    const verb = mode === 'cut' ? (through ? 'Cut through' : 'Cut') : (mode === 'new' ? 'New part' : 'Joined');
+    showToast(`${verb} (${deltaMm >= 0 ? '+' : ''}${fmtLenUnit(deltaMm)})`);
+  }
+  return ok;
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  const tgt = getActivePpTarget();
+  if (e.button !== 0 || !ppGizmoGroup.visible || !tgt) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(ppGizmoHandles, false);
+  if (!hits.length) return;
+
+  const startT = rayAxisParam(e, tgt.origin, tgt.normal);
+  const isNew = ppMode === 'new' || e.ctrlKey;
+  const stretch = (!tgt.isSketch && !isNew) ? setupLiveMeshStretch(tgt.partId, tgt.faceIndex) : null;
+  clearHighlights();
+
+  ppDrag = {
+    isSketch: tgt.isSketch,
+    sketch: tgt.sketch || null,
+    origin: tgt.origin,
+    normal: tgt.normal,
+    startT,
+    deltaMm: 0,
+    partId: tgt.partId || null,
+    faceIndex: tgt.faceIndex ?? null,
+    face: tgt.face || null,
+    stretch,
+    pointerId: e.pointerId,
+    ctrlNew: e.ctrlKey,
+  };
+  controls.enabled = false;
+  renderer.domElement.setPointerCapture?.(e.pointerId);
+  e.stopImmediatePropagation();
+  e.preventDefault();
+}, true);
+
+window.addEventListener('pointermove', (e) => {
+  if (!ppDrag) return;
+  const t = rayAxisParam(e, ppDrag.origin, ppDrag.normal);
+  let deltaMm = t - ppDrag.startT;
+  if (!e.altKey) {
+    const stepMm = prefs.units === 'in' ? 3.175 : 1.0;
+    deltaMm = Math.round(deltaMm / stepMm) * stepMm;
+  }
+  ppDrag.deltaMm = deltaMm;
+  ppDrag.ctrlNew = e.ctrlKey || ppMode === 'new';
+
+  const dispVal = toDisplay(deltaMm);
+  const dispStr = prefs.units === 'in' ? dispVal.toFixed(3) : dispVal.toFixed(1);
+  ppDistInput.value = dispStr;
+  ppSlider.value = dispVal;
+
+  if (ppDrag.isSketch) {
+    buildSketchExtrudePreview(ppDrag.sketch, deltaMm, ppDrag.ctrlNew);
+    let tag = '';
+    if (ppDrag.ctrlNew || !ppDrag.sketch.targetPartId) tag = ' · New Part';
+    else if (deltaMm < 0) {
+      const thick = estimateTargetThickness(ppDrag.sketch.targetPartId, ppDrag.normal);
+      tag = Math.abs(deltaMm) >= thick - 0.25 ? ' · Cut Through' : ' · Cut';
+    } else tag = ' · Join';
+    ppDragBadge.textContent = `${deltaMm >= 0 ? '+' : ''}${dispStr} ${prefs.units}${tag}`;
+    ppDragBadge.style.background = deltaMm < 0 && ppDrag.sketch.targetPartId && !ppDrag.ctrlNew ? '#ef4444' : (ppDrag.ctrlNew ? '#2563eb' : '#10b981');
+  } else {
+    if (ppDrag.stretch && !ppDrag.ctrlNew) {
+      applyLiveMeshStretch(ppDrag.stretch, ppDrag.normal, deltaMm);
+    }
+    buildDragPreview(ppDrag.partId, ppDrag.faceIndex, ppDrag.normal, deltaMm);
+    ppDragBadge.textContent = `${deltaMm >= 0 ? '+' : ''}${dispStr} ${prefs.units}${ppDrag.ctrlNew ? ' · New Part' : ''}`;
+    ppDragBadge.style.background = ppDrag.ctrlNew ? '#2563eb' : (deltaMm >= 0 ? '#10b981' : '#ef4444');
+  }
+  ppDragBadge.style.left = `${e.clientX + 14}px`;
+  ppDragBadge.style.top = `${e.clientY - 26}px`;
+  ppDragBadge.style.display = 'block';
+});
+
+window.addEventListener('pointerup', async (e) => {
+  if (!ppDrag || e.pointerId !== ppDrag.pointerId) return;
+  const drag = ppDrag;
+  ppDrag = null;
+  controls.enabled = true;
+  renderer.domElement.releasePointerCapture?.(e.pointerId);
+  clearPpPreview();
+
+  if (Math.abs(drag.deltaMm) < 0.05) {
+    applyLiveMeshStretch(drag.stretch, drag.normal, 0);
+    refreshHighlights();
+    return;
+  }
+
+  if (drag.isSketch) {
+    await commitSketchExtrude(drag.sketch, drag.deltaMm, drag.ctrlNew, ppThroughInput.checked);
+    return;
+  }
+
+  if (drag.ctrlNew) {
+    const faceSk = extractFaceRectSketch(drag.partId, drag.faceIndex, drag.face);
+    if (faceSk) {
+      await commitSketchExtrude(faceSk, drag.deltaMm, true, false);
+      selectedFace = null;
+      return;
+    }
+  }
+
+  const dispVal = toDisplay(drag.deltaMm);
+  const dispStr = prefs.units === 'in' ? dispVal.toFixed(3) : dispVal.toFixed(1);
+  const ok = await apiCall(`/api/parts/${drag.partId}/push_pull`, {
+    method: 'POST',
+    body: {
+      face_point: drag.face.centroid,
+      normal: drag.face.normal,
+      distance: drag.deltaMm,
+    },
+  });
+  if (ok) {
+    selectedFace = null;
+    hideHuds();
+    showToast(`Push / Pull ${drag.deltaMm >= 0 ? '+' : ''}${dispStr} ${prefs.units}`);
+  } else {
+    applyLiveMeshStretch(drag.stretch, drag.normal, 0);
+    refreshHighlights();
+  }
+});
+
+// ---- Draw Rectangle (R) & Circle (C) State ----
+let drawState = null;
+
+function clearGroup(g) {
+  while (g.children.length) {
+    const ch = g.children.pop();
+    ch.traverse?.(o => { o.geometry?.dispose(); o.material?.dispose(); });
+  }
+}
+
+function clearActiveSketch() {
+  activeSketch = null;
+  clearGroup(sketchGroup);
+}
+
+function renderSketchShape(sk, colorHex = 0x2563eb) {
+  clearGroup(sketchGroup);
+  if (!sk) return;
+  const pts = [];
+  if (sk.kind === 'rect') {
+    const coords = [
+      [sk.uMin, sk.vMin], [sk.uMax, sk.vMin],
+      [sk.uMax, sk.vMax], [sk.uMin, sk.vMax],
+      [sk.uMin, sk.vMin],
+    ];
+    for (const [u, v] of coords) {
+      pts.push(sk.planeOrigin.clone().addScaledVector(sk.uAxis, u).addScaledVector(sk.vAxis, v).addScaledVector(sk.normal, 0.15));
+    }
+    const w = Math.abs(sk.uMax - sk.uMin);
+    const h = Math.abs(sk.vMax - sk.vMin);
+    if (w > 0.1 && h > 0.1) {
+      const fill = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, h),
+        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthTest: false })
+      );
+      const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
+      fill.quaternion.setFromRotationMatrix(m);
+      fill.position.copy(sk.planeOrigin)
+        .addScaledVector(sk.uAxis, (sk.uMin + sk.uMax) * 0.5)
+        .addScaledVector(sk.vAxis, (sk.vMin + sk.vMax) * 0.5)
+        .addScaledVector(sk.normal, 0.12);
+      fill.renderOrder = 920;
+      sketchGroup.add(fill);
+    }
+  } else {
+    const segs = 48;
+    for (let i = 0; i <= segs; i++) {
+      const ang = (i / segs) * Math.PI * 2;
+      const u = sk.u + Math.cos(ang) * sk.radius;
+      const v = sk.v + Math.sin(ang) * sk.radius;
+      pts.push(sk.planeOrigin.clone().addScaledVector(sk.uAxis, u).addScaledVector(sk.vAxis, v).addScaledVector(sk.normal, 0.15));
+    }
+    if (sk.radius > 0.1) {
+      const fill = new THREE.Mesh(
+        new THREE.CircleGeometry(sk.radius, 48),
+        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthTest: false })
+      );
+      const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
+      fill.quaternion.setFromRotationMatrix(m);
+      fill.position.copy(sk.planeOrigin)
+        .addScaledVector(sk.uAxis, sk.u)
+        .addScaledVector(sk.vAxis, sk.v)
+        .addScaledVector(sk.normal, 0.12);
+      fill.renderOrder = 920;
+      sketchGroup.add(fill);
+    }
+  }
+  const lineGeom = new THREE.BufferGeometry().setFromPoints(pts);
+  const line = new THREE.Line(lineGeom, new THREE.LineBasicMaterial({ color: colorHex, depthTest: false }));
+  line.renderOrder = 925;
+  sketchGroup.add(line);
+}
+
+function finalizeSketch(sk) {
+  drawState = null;
+  setDragReadout(null);
+  activeSketch = sk;
+  renderSketchShape(sk, 0x10b981);
+  selectedFace = null;
+  refreshHighlights();
+  openPushPullHudForSketch(sk);
+  statusHintEl.textContent = 'Drag the Green arrow to Add/New Part, or Red arrow to Cut (or type distance + Enter).';
+}
+
+// ---- Move (M) State ----
+let moveState = null;
+
+function resetMovePreview() {
+  if (!moveState) return;
+  const entry = partMeshes.get(moveState.partId);
+  if (entry) {
+    entry.mesh.position.set(0, 0, 0);
+    if (entry.edges) entry.edges.position.set(0, 0, 0);
+  }
+  clearGroup(toolPreviewGroup);
+  setDragReadout(null);
+}
+
+function renderMovePreview(basePt, delta, axisColor) {
+  clearGroup(toolPreviewGroup);
+  const entry = partMeshes.get(moveState.partId);
+  if (entry) {
+    entry.mesh.position.copy(delta);
+    if (entry.edges) entry.edges.position.copy(delta);
+  }
+  const endPt = basePt.clone().add(delta);
+  const geom = new THREE.BufferGeometry().setFromPoints([basePt, endPt]);
+  const mat = new THREE.LineDashedMaterial({ color: axisColor || 0x2563eb, dashSize: 4, gapSize: 3, depthTest: false });
+  const ln = new THREE.Line(geom, mat);
+  ln.computeLineDistances();
+  ln.renderOrder = 960;
+  toolPreviewGroup.add(ln);
+}
+
+async function commitMove(delta) {
+  if (!moveState) return;
+  const st = moveState;
+  resetMovePreview();
+  moveState = null;
+  if (delta.length() < 0.01 && !st.copy) return;
+  const res = await apiCall(`/api/parts/${st.partId}/transform`, {
+    method: 'POST',
+    body: { dx: delta.x, dy: delta.y, dz: delta.z, copy: st.copy },
+  });
+  if (res) {
+    showToast(`${st.copy ? 'Copied' : 'Moved'} ${fmtLenUnit(delta.length())}`);
+  }
+}
+
+// ---- Rotate (Q) State ----
+let rotState = null;
+
+function buildProtractorVisual(pivot, axis, radius, refArm, angleDeg) {
+  clearGroup(toolPreviewGroup);
+  const basis = makePlaneBasis([axis.x, axis.y, axis.z]);
+  const ringPts = [];
+  for (let i = 0; i <= 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    ringPts.push(pivot.clone().addScaledVector(basis.u, Math.cos(a) * radius).addScaledVector(basis.v, Math.sin(a) * radius));
+  }
+  const col = Math.abs(axis.x) > 0.9 ? 0xe05252 : (Math.abs(axis.y) > 0.9 ? 0x42a85f : 0x3b82f6);
+  const ring = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(ringPts),
+    new THREE.LineBasicMaterial({ color: col, depthTest: false })
+  );
+  ring.renderOrder = 960;
+  toolPreviewGroup.add(ring);
+
+  if (refArm) {
+    const p1 = pivot.clone().addScaledVector(refArm, radius * 1.25);
+    const arm1 = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([pivot, p1]),
+      new THREE.LineDashedMaterial({ color: 0x64748b, dashSize: 3, gapSize: 2, depthTest: false })
+    );
+    arm1.computeLineDistances();
+    arm1.renderOrder = 961;
+    toolPreviewGroup.add(arm1);
+
+    const curArm = refArm.clone().applyAxisAngle(axis, (angleDeg * Math.PI) / 180);
+    const p2 = pivot.clone().addScaledVector(curArm, radius * 1.25);
+    const arm2 = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([pivot, p2]),
+      new THREE.LineBasicMaterial({ color: col, depthTest: false })
+    );
+    arm2.renderOrder = 962;
+    toolPreviewGroup.add(arm2);
+  }
+}
+
+function resetRotatePreview() {
+  if (rotState) {
+    const entry = partMeshes.get(rotState.partId);
+    if (entry) {
+      entry.mesh.position.set(0, 0, 0);
+      entry.mesh.quaternion.identity();
+      if (entry.edges) {
+        entry.edges.position.set(0, 0, 0);
+        entry.edges.quaternion.identity();
+      }
+    }
+  }
+  clearGroup(toolPreviewGroup);
+  setDragReadout(null);
+}
+
+function applyLiveRotatePreview(partId, pivot, axis, angleDeg) {
+  const entry = partMeshes.get(partId);
+  if (!entry) return;
+  const q = new THREE.Quaternion().setFromAxisAngle(axis, (angleDeg * Math.PI) / 180);
+  const offset = pivot.clone().negate().applyQuaternion(q).add(pivot);
+  entry.mesh.quaternion.copy(q);
+  entry.mesh.position.copy(offset);
+  if (entry.edges) {
+    entry.edges.quaternion.copy(q);
+    entry.edges.position.copy(offset);
+  }
+}
+
+async function commitRotate(angleDeg) {
+  if (!rotState) return;
+  const st = rotState;
+  resetRotatePreview();
+  rotState = null;
+  if (Math.abs(angleDeg) < 0.01) return;
+  const res = await apiCall(`/api/parts/${st.partId}/transform`, {
+    method: 'POST',
+    body: {
+      dx: 0, dy: 0, dz: 0,
+      rotate: {
+        pivot: [st.pivot.x, st.pivot.y, st.pivot.z],
+        axis: [st.axis.x, st.axis.y, st.axis.z],
+        angle_deg: angleDeg,
+      },
+    },
+  });
+  if (res) showToast(`Rotated ${angleDeg.toFixed(1)}°`);
+}
+
+// ---- Tape Measure (T) State ----
+let tapeState = null;
+
+function renderGuides3D() {
+  clearGroup(guidesGroup);
+  for (const g of constructionGuides) {
+    const p1 = g.origin.clone().addScaledVector(g.dir, -2500);
+    const p2 = g.origin.clone().addScaledVector(g.dir, 2500);
+    const geom = new THREE.BufferGeometry().setFromPoints([p1, p2]);
+    const mat = new THREE.LineDashedMaterial({
+      color: 0xd946ef,
+      dashSize: 6,
+      gapSize: 4,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const ln = new THREE.Line(geom, mat);
+    ln.computeLineDistances();
+    guidesGroup.add(ln);
+  }
+}
+
+// ---- Dimension (D) Tool + Live W×D×H On-Model Dimensions ----
+let dimState = null;
+const liveDimEls = [];
+const placedDimEls = new Map();
+
+function clearLiveDimEls() {
+  while (liveDimEls.length) liveDimEls.pop().remove();
+}
+
+function renderPlacedDims3D() {
+  clearGroup(dimsGroup);
+  for (const d of placedDims) {
+    const off = d.offsetDir.clone().multiplyScalar(d.offsetDist);
+    const a1 = d.p1.clone();
+    const a2 = d.p1.clone().add(off);
+    const b1 = d.p2.clone();
+    const b2 = d.p2.clone().add(off);
+    const mat = new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false });
+    const witnessMat = new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.75, depthTest: false });
+
+    const w1 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a1, a2]), witnessMat);
+    const w2 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([b1, b2]), witnessMat);
+    const dimLn = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a2, b2]), mat);
+    w1.renderOrder = w2.renderOrder = dimLn.renderOrder = 930;
+    dimsGroup.add(w1, w2, dimLn);
+  }
+}
+
+function syncPlacedDimBadges() {
+  const activeIds = new Set(placedDims.map(d => d.id));
+  for (const [id, rec] of placedDimEls.entries()) {
+    if (!activeIds.has(id)) {
+      rec.el.remove();
+      placedDimEls.delete(id);
+    }
+  }
+
+  for (const d of placedDims) {
+    let rec = placedDimEls.get(d.id);
+    if (!rec) {
+      const el = document.createElement('div');
+      el.className = 'placed-dim-badge';
+      const valSpan = document.createElement('span');
+      valSpan.className = 'dim-val';
+      const delBtn = document.createElement('button');
+      delBtn.className = 'dim-del-btn';
+      delBtn.textContent = '×';
+      delBtn.title = 'Remove dimension';
+      delBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        placedDims = placedDims.filter(x => x.id !== d.id);
+        renderPlacedDims3D();
+        syncPlacedDimBadges();
+      };
+      el.append(valSpan, delBtn);
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        if (rec.editing) return;
+        startInlineDimEdit(d, rec);
+      };
+      overlayLayer.appendChild(el);
+      rec = { el, valSpan, editing: false };
+      placedDimEls.set(d.id, rec);
+    }
+    const len = d.p1.distanceTo(d.p2);
+    if (!rec.editing) {
+      rec.valSpan.textContent = d.axis === 'dia' ? `Ø ${fmtLenUnit(len)}` : fmtLenUnit(len);
+    }
+    const mid = d.p1.clone().add(d.p2).multiplyScalar(0.5).addScaledVector(d.offsetDir, d.offsetDist);
+    const sc = projectToScreen(mid);
+    if (!sc) {
+      rec.el.style.display = 'none';
+    } else {
+      rec.el.style.display = 'inline-flex';
+      rec.el.style.left = `${sc.x}px`;
+      rec.el.style.top = `${sc.y}px`;
+    }
+  }
+}
+
+function startInlineDimEdit(d, rec) {
+  rec.editing = true;
+  const curLen = d.p1.distanceTo(d.p2);
+  const inp = document.createElement('input');
+  inp.className = 'placed-dim-input';
+  inp.type = 'text';
+  inp.value = fmtLen(curLen);
+  rec.valSpan.innerHTML = '';
+  rec.valSpan.appendChild(inp);
+  inp.focus();
+  inp.select();
+
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    const raw = inp.value;
+    rec.editing = false;
+    if (commit) {
+      const targetMm = parseLenMm(raw);
+      if (Number.isFinite(targetMm) && targetMm >= 0.5 && Math.abs(targetMm - curLen) > 0.01) {
+        await applyDrivingDimension(d, targetMm);
+      }
+    }
+    syncPlacedDimBadges();
+  };
+
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(true));
+}
+
+async function applyDrivingDimension(d, targetMm) {
+  const part = appState?.parts.find(p => p.id === d.partId);
+  if (!part) return;
+  const curLen = d.p1.distanceTo(d.p2);
+  const delta = targetMm - curLen;
+  const edgeDir = d.p2.clone().sub(d.p1).normalize();
+
+  if (part.base.kind === 'box') {
+    const ax = Math.abs(edgeDir.x), ay = Math.abs(edgeDir.y), az = Math.abs(edgeDir.z);
+    if (ax > 0.99 || ay > 0.99 || az > 0.99) {
+      const nb = { ...part.base };
+      if (ax > 0.99) nb.width = targetMm;
+      else if (ay > 0.99) nb.depth = targetMm;
+      else nb.height = targetMm;
+      const ok = await apiCall(`/api/parts/${part.id}`, {
+        method: 'PATCH',
+        body: { base: { kind: 'box', width: nb.width, depth: nb.depth, height: nb.height, origin: nb.origin } },
+      });
+      if (ok) {
+        d.p2.copy(d.p1).addScaledVector(edgeDir, targetMm);
+        renderPlacedDims3D();
+        showToast(`Resized to ${fmtLenUnit(targetMm)}`);
+      }
+      return;
+    }
+  }
+
+  if (part.base.kind === 'cylinder') {
+    const nb = { ...part.base };
+    if (Math.abs(edgeDir.z) > 0.99) nb.height = targetMm;
+    else nb.diameter = targetMm;
+    const ok = await apiCall(`/api/parts/${part.id}`, {
+      method: 'PATCH',
+      body: { base: { kind: 'cylinder', diameter: nb.diameter, height: nb.height, origin: nb.origin } },
+    });
+    if (ok) {
+      d.p2.copy(d.p1).addScaledVector(edgeDir, targetMm);
+      renderPlacedDims3D();
+      showToast(`Resized cylinder to ${fmtLenUnit(targetMm)}`);
+    }
+    return;
+  }
+
+  let bestFace = null;
+  let bestScore = -Infinity;
+  for (const f of part.faces || []) {
+    if (!f.normal) continue;
+    const fn = new THREE.Vector3(f.normal[0], f.normal[1], f.normal[2]).normalize();
+    const dot = fn.dot(edgeDir);
+    if (dot > 0.92) {
+      const dist = new THREE.Vector3(f.centroid[0], f.centroid[1], f.centroid[2]).distanceTo(d.p2);
+      const score = dot * 100 - dist;
+      if (score > bestScore) { bestScore = score; bestFace = f; }
+    }
+  }
+  if (bestFace) {
+    const ok = await apiCall(`/api/parts/${part.id}/push_pull`, {
+      method: 'POST',
+      body: { face_point: bestFace.centroid, normal: bestFace.normal, distance: delta },
+    });
+    if (ok) {
+      d.p2.copy(d.p1).addScaledVector(edgeDir, targetMm);
+      renderPlacedDims3D();
+      showToast(`Adjusted edge to ${fmtLenUnit(targetMm)}`);
+    }
+  } else {
+    showToast('Could not find an end face aligned with this edge to resize.', true);
+  }
+}
+
+function updateLiveOnModelDims() {
+  if (!prefs.showLiveDims || ppDrag || moveState || rotState || !selectedPartId || !appState) {
+    clearLiveDimEls();
+    return;
+  }
+  const part = appState.parts.find(p => p.id === selectedPartId && p.visible && !p.error);
+  if (!part) {
+    clearLiveDimEls();
+    return;
+  }
+  const [x0, y0, z0] = part.bbox_min;
+  const [x1, y1, z1] = part.bbox_max;
+  const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+  const items = [
+    { axis: 'axis-x', text: `W ${fmtLenUnit(dx)}`, pos: new THREE.Vector3((x0 + x1) * 0.5, y0 - 6, z0) },
+    { axis: 'axis-y', text: `D ${fmtLenUnit(dy)}`, pos: new THREE.Vector3(x1 + 6, (y0 + y1) * 0.5, z0) },
+    { axis: 'axis-z', text: `H ${fmtLenUnit(dz)}`, pos: new THREE.Vector3(x0 - 6, y0, (z0 + z1) * 0.5) },
+  ];
+  while (liveDimEls.length < items.length) {
+    const el = document.createElement('div');
+    el.className = 'live-dim-pill';
+    overlayLayer.appendChild(el);
+    liveDimEls.push(el);
+  }
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const el = liveDimEls[i];
+    const sc = projectToScreen(it.pos);
+    if (!sc) {
+      el.style.display = 'none';
+    } else {
+      el.style.display = 'block';
+      el.className = `live-dim-pill ${it.axis}`;
+      el.textContent = it.text;
+      el.style.left = `${sc.x}px`;
+      el.style.top = `${sc.y}px`;
+    }
+  }
+}
+
+// ---- Render Loop ----
 function animate() {
   requestAnimationFrame(animate);
   if (camAnim) {
-    camAnim.t = Math.min(1, camAnim.t + 0.12);
+    camAnim.t = Math.min(1, camAnim.t + 0.16);
     const s = 1 - Math.pow(1 - camAnim.t, 3);
     camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, s);
     controls.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, s);
     camera.up.lerpVectors(camAnim.startUp, camAnim.endUp, s).normalize();
-    if (camAnim.t >= 1) camAnim = null;
+    camera.lookAt(controls.target);
+    if (camAnim.t >= 1) {
+      camAnim = null;
+      controls.update();
+    }
+  } else {
+    controls.update();
   }
-  controls.update();
+  updatePushPullGizmo();
   updateNavWidget();
+  updateLiveOnModelDims();
+  syncPlacedDimBadges();
   renderer.render(scene, camera);
 }
 animate();
@@ -362,36 +2053,267 @@ function pickFaceAtEvent(e) {
   pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointerNdc, camera);
-
-  const targets = Array.from(partMeshes.values()).map(v => v.mesh);
-  const hits = raycaster.intersectObjects(targets, false);
+  const meshes = Array.from(partMeshes.values()).map(v => v.mesh);
+  const hits = raycaster.intersectObjects(meshes, false);
   if (!hits.length) return null;
   const hit = hits[0];
   const partId = hit.object.userData.partId;
   const entry = partMeshes.get(partId);
   if (!entry || hit.faceIndex == null) return null;
-  const bFaceIdx = entry.triFaces[hit.faceIndex];
+  const brepFaceIndex = entry.triFaces[hit.faceIndex];
   const part = appState?.parts.find(p => p.id === partId);
-  const face = part?.faces.find(f => f.index === bFaceIdx) || null;
-  return { partId, faceIndex: bFaceIdx, face, point: hit.point };
+  const face = part?.faces.find(f => f.index === brepFaceIndex) || null;
+  return { partId, faceIndex: brepFaceIndex, face, point: hit.point };
 }
 
+// ---- Paint Bucket State & UI ----
+let paintState = { tab: 'colors', color: CURATED_COLORS[0], material: 'maple', resetColor: false, clearMat: false };
+
+function initPaintBucketUi() {
+  const cGrid = document.getElementById('paint-color-grid');
+  const mGrid = document.getElementById('paint-mat-grid');
+  const customInp = document.getElementById('paint-custom-hex');
+
+  cGrid.innerHTML = '';
+  for (const hex of CURATED_COLORS) {
+    const btn = document.createElement('button');
+    btn.className = 'color-swatch-btn' + (paintState.color === hex ? ' active' : '');
+    btn.style.background = hex;
+    btn.title = hex;
+    btn.onclick = () => {
+      paintState.color = hex;
+      paintState.resetColor = false;
+      customInp.value = hex;
+      cGrid.querySelectorAll('.color-swatch-btn').forEach(b => b.classList.toggle('active', b === btn));
+    };
+    cGrid.appendChild(btn);
+  }
+
+  customInp.oninput = () => {
+    paintState.color = customInp.value;
+    paintState.resetColor = false;
+    cGrid.querySelectorAll('.color-swatch-btn').forEach(b => b.classList.remove('active'));
+  };
+
+  document.getElementById('paint-reset-color').onclick = () => {
+    paintState.resetColor = true;
+    cGrid.querySelectorAll('.color-swatch-btn').forEach(b => b.classList.remove('active'));
+    showToast('Click any part to reset its color to default');
+  };
+
+  mGrid.innerHTML = '';
+  for (const def of MATERIAL_DEFS) {
+    const btn = document.createElement('button');
+    btn.className = 'mat-swatch-btn' + (paintState.material === def.id ? ' active' : '');
+    const chip = document.createElement('div');
+    chip.className = 'mat-preview-chip';
+    chip.style.backgroundImage = `url(${materialPreviewDataUrls.get(def.id)})`;
+    const lbl = document.createElement('span');
+    lbl.textContent = def.name;
+    btn.append(chip, lbl);
+    btn.onclick = () => {
+      paintState.material = def.id;
+      paintState.clearMat = false;
+      mGrid.querySelectorAll('.mat-swatch-btn').forEach(b => b.classList.toggle('active', b === btn));
+    };
+    mGrid.appendChild(btn);
+  }
+
+  document.getElementById('paint-clear-mat').onclick = () => {
+    paintState.clearMat = true;
+    mGrid.querySelectorAll('.mat-swatch-btn').forEach(b => b.classList.remove('active'));
+    showToast('Click any part to clear its material');
+  };
+
+  document.querySelectorAll('[data-ptab]').forEach(btn => {
+    btn.onclick = () => {
+      paintState.tab = btn.dataset.ptab;
+      document.getElementById('paint-tab-colors').classList.toggle('active', paintState.tab === 'colors');
+      document.getElementById('paint-tab-materials').classList.toggle('active', paintState.tab === 'materials');
+      document.getElementById('paint-colors-pane').classList.toggle('hidden', paintState.tab !== 'colors');
+      document.getElementById('paint-materials-pane').classList.toggle('hidden', paintState.tab !== 'materials');
+    };
+  });
+
+  document.getElementById('paint-close').onclick = () => setTool('select');
+}
+
+// ---- Pointer Move Handler for All Tools ----
 renderer.domElement.addEventListener('pointermove', (e) => {
-  if (e.buttons !== 0) return;
-  const hit = pickFaceAtEvent(e);
-  const next = hit ? { partId: hit.partId, faceIndex: hit.faceIndex } : null;
-  const changed = (next?.partId !== hoveredFace?.partId) || (next?.faceIndex !== hoveredFace?.faceIndex);
-  if (changed) {
-    hoveredFace = next;
-    refreshHighlights();
-    if (hit && hit.face) {
-      const tag = hit.face.normal ? normalLabel(hit.face.normal) : 'curved';
-      statusFaceEl.textContent = `Face #${hit.faceIndex} (${tag}) · Area ${fmtLen(Math.sqrt(hit.face.area), 1)}²`;
-      renderer.domElement.style.cursor = (activeTool !== 'select' && hit.face.normal) ? 'pointer' : 'default';
-    } else {
-      statusFaceEl.textContent = '';
-      renderer.domElement.style.cursor = 'default';
+  if (e.buttons !== 0 || ppDrag) return;
+
+  if ((activeTool === 'rect' || activeTool === 'circle') && drawState) {
+    const snap = findSnap(e, { planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal });
+    showSnapVisual(snap, e);
+    if (!snap) return;
+    const rel = snap.pos.clone().sub(drawState.planeOrigin);
+    let u1 = rel.dot(drawState.uAxis);
+    let v1 = rel.dot(drawState.vAxis);
+    if (!e.altKey && snap.kind !== 'endpoint' && snap.kind !== 'midpoint') {
+      const step = prefs.units === 'in' ? 3.175 : 1.0;
+      u1 = Math.round(u1 / step) * step;
+      v1 = Math.round(v1 / step) * step;
     }
+    drawState.u1 = u1; drawState.v1 = v1;
+    if (drawState.kind === 'rect') {
+      const w = Math.abs(u1 - drawState.u0);
+      const h = Math.abs(v1 - drawState.v0);
+      renderSketchShape({
+        kind: 'rect',
+        planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+        uMin: Math.min(drawState.u0, u1), uMax: Math.max(drawState.u0, u1),
+        vMin: Math.min(drawState.v0, v1), vMax: Math.max(drawState.v0, v1),
+      });
+      setDragReadout(`${fmtLenUnit(w)} × ${fmtLenUnit(h)}`, e);
+    } else {
+      const r = Math.hypot(u1 - drawState.u0, v1 - drawState.v0);
+      renderSketchShape({
+        kind: 'circle',
+        planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+        u: drawState.u0, v: drawState.v0, radius: r,
+      });
+      setDragReadout(`R ${fmtLenUnit(r)} (Ø ${fmtLenUnit(r * 2)})`, e);
+    }
+    return;
+  }
+
+  if (activeTool === 'move' && moveState) {
+    const snap = findSnap(e, { excludePartId: moveState.partId });
+    let targetPt = snap ? snap.pos.clone() : rayIntersectPlane(e, moveState.basePt, new THREE.Vector3(0, 0, 1));
+    if (!targetPt) return;
+    let delta = targetPt.clone().sub(moveState.basePt);
+    let axisColor = 0x2563eb;
+    let axisTag = '';
+
+    if (moveState.axisLock === 'x') { delta.y = 0; delta.z = 0; axisColor = 0xe05252; axisTag = ' · X Lock'; }
+    else if (moveState.axisLock === 'y') { delta.x = 0; delta.z = 0; axisColor = 0x42a85f; axisTag = ' · Y Lock'; }
+    else if (moveState.axisLock === 'z') { delta.x = 0; delta.y = 0; axisColor = 0x3b82f6; axisTag = ' · Z Lock'; }
+    else if (snap?.kind !== 'endpoint' && snap?.kind !== 'midpoint') {
+      const len = delta.length();
+      if (len > 1) {
+        const dir = delta.clone().divideScalar(len);
+        if (Math.abs(dir.x) > 0.978) { delta.y = 0; delta.z = 0; axisColor = 0xe05252; axisTag = ' · On X'; }
+        else if (Math.abs(dir.y) > 0.978) { delta.x = 0; delta.z = 0; axisColor = 0x42a85f; axisTag = ' · On Y'; }
+        else if (Math.abs(dir.z) > 0.978) { delta.x = 0; delta.y = 0; axisColor = 0x3b82f6; axisTag = ' · On Z'; }
+      }
+      if (!e.altKey) {
+        const step = prefs.units === 'in' ? 3.175 : 1.0;
+        delta.x = Math.round(delta.x / step) * step;
+        delta.y = Math.round(delta.y / step) * step;
+        delta.z = Math.round(delta.z / step) * step;
+      }
+    }
+    moveState.curDelta.copy(delta);
+    showSnapVisual(snap, e);
+    renderMovePreview(moveState.basePt, delta, axisColor);
+    const copyTag = moveState.copy ? ' (+ Copy)' : '';
+    setDragReadout(`${fmtLenUnit(delta.length())}${axisTag}${copyTag}`, e);
+    return;
+  }
+
+  if (activeTool === 'rotate') {
+    if (!rotState) {
+      const snap = findSnap(e);
+      showSnapVisual(snap, e);
+      if (snap) {
+        const n = snap.faceHit?.face?.normal
+          ? new THREE.Vector3(...snap.faceHit.face.normal).normalize()
+          : new THREE.Vector3(0, 0, 1);
+        const rad = Math.max(camera.position.distanceTo(snap.pos) * 0.08, 12);
+        buildProtractorVisual(snap.pos, n, rad, null, 0);
+      }
+      return;
+    }
+    const pt = rayIntersectPlane(e, rotState.pivot, rotState.axis);
+    if (!pt) return;
+    const arm = pt.clone().sub(rotState.pivot);
+    if (arm.length() < 1e-3) return;
+    arm.normalize();
+    const rad = Math.max(camera.position.distanceTo(rotState.pivot) * 0.09, 14);
+    if (rotState.phase === 'arm') {
+      buildProtractorVisual(rotState.pivot, rotState.axis, rad, arm, 0);
+      setDragReadout('Click reference direction', e);
+    } else {
+      const cross = new THREE.Vector3().crossVectors(rotState.refArm, arm);
+      const sin = cross.dot(rotState.axis);
+      const cos = rotState.refArm.dot(arm);
+      let deg = (Math.atan2(sin, cos) * 180) / Math.PI;
+      if (!e.altKey) deg = Math.round(deg / 5) * 5;
+      rotState.angleDeg = deg;
+      buildProtractorVisual(rotState.pivot, rotState.axis, rad, rotState.refArm, deg);
+      applyLiveRotatePreview(rotState.partId, rotState.pivot, rotState.axis, deg);
+      setDragReadout(`${deg.toFixed(1)}°`, e);
+    }
+    return;
+  }
+
+  if (activeTool === 'tape' && tapeState) {
+    clearGroup(toolPreviewGroup);
+    if (tapeState.kind === 'guide') {
+      const pt = rayIntersectPlane(e, tapeState.startPt, tapeState.planeNormal);
+      if (!pt) return;
+      let dist = pt.clone().sub(tapeState.startPt).dot(tapeState.perpDir);
+      if (!e.altKey) {
+        const step = prefs.units === 'in' ? 3.175 : 1.0;
+        dist = Math.round(dist / step) * step;
+      }
+      tapeState.curDist = dist;
+      const gOrigin = tapeState.startPt.clone().addScaledVector(tapeState.perpDir, dist);
+      const p1 = gOrigin.clone().addScaledVector(tapeState.edgeDir, -2000);
+      const p2 = gOrigin.clone().addScaledVector(tapeState.edgeDir, 2000);
+      const ln = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([p1, p2]),
+        new THREE.LineDashedMaterial({ color: 0xd946ef, dashSize: 6, gapSize: 4, depthTest: false })
+      );
+      ln.computeLineDistances();
+      toolPreviewGroup.add(ln);
+      setDragReadout(`Guide: ${fmtLenUnit(Math.abs(dist))}`, e);
+    } else {
+      const snap = findSnap(e);
+      showSnapVisual(snap, e);
+      if (!snap) return;
+      const d = tapeState.startPt.distanceTo(snap.pos);
+      const ln = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([tapeState.startPt, snap.pos]),
+        new THREE.LineBasicMaterial({ color: 0xd946ef, depthTest: false })
+      );
+      toolPreviewGroup.add(ln);
+      setDragReadout(`Measure: ${fmtLenUnit(d)}`, e);
+    }
+    return;
+  }
+
+  if (['rect', 'circle', 'move', 'tape', 'dim'].includes(activeTool)) {
+    const snap = findSnap(e);
+    showSnapVisual(snap, e);
+    if (activeTool === 'dim' && dimState && snap) {
+      clearGroup(toolPreviewGroup);
+      const ln = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([dimState.p1, snap.pos]),
+        new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false })
+      );
+      toolPreviewGroup.add(ln);
+      setDragReadout(`Dim: ${fmtLenUnit(dimState.p1.distanceTo(snap.pos))}`, e);
+    }
+    return;
+  }
+
+  showSnapVisual(null);
+  const hit = pickFaceAtEvent(e);
+  if (hit) {
+    if (!hoveredFace || hoveredFace.partId !== hit.partId || hoveredFace.faceIndex !== hit.faceIndex) {
+      hoveredFace = { partId: hit.partId, faceIndex: hit.faceIndex };
+      refreshHighlights();
+    }
+    const part = appState?.parts.find(p => p.id === hit.partId);
+    const kind = hit.face?.normal ? 'planar' : 'curved';
+    statusFaceEl.textContent = `${part?.name || ''} · Face #${hit.faceIndex} (${kind})`;
+  } else {
+    if (hoveredFace) {
+      hoveredFace = null;
+      refreshHighlights();
+    }
+    statusFaceEl.textContent = '';
   }
 });
 
@@ -399,125 +2321,320 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.button === 0) pointerDownXY = { x: e.clientX, y: e.clientY };
 });
 
-renderer.domElement.addEventListener('pointerup', (e) => {
+renderer.domElement.addEventListener('pointerup', async (e) => {
   if (e.button !== 0 || !pointerDownXY) return;
-  const dx = e.clientX - pointerDownXY.x;
-  const dy = e.clientY - pointerDownXY.y;
+  const distPx = Math.hypot(e.clientX - pointerDownXY.x, e.clientY - pointerDownXY.y);
   pointerDownXY = null;
-  if (Math.hypot(dx, dy) > 5) return;
+  if (distPx > 5) return;
+
+  if (activeTool === 'paint') {
+    const hit = pickFaceAtEvent(e);
+    if (!hit) return;
+    selectedPartId = hit.partId;
+    if (paintState.tab === 'colors') {
+      const col = paintState.resetColor ? null : paintState.color;
+      await apiCall(`/api/parts/${hit.partId}`, { method: 'PATCH', body: { color: col } });
+      showToast(col ? `Painted ${col}` : 'Reset part color to default');
+    } else {
+      const mat = paintState.clearMat ? null : paintState.material;
+      if (mat && prefs.displayMode !== 'materials') {
+        prefs.displayMode = 'materials';
+        savePrefs();
+        syncPrefsUi();
+      }
+      await apiCall(`/api/parts/${hit.partId}`, { method: 'PATCH', body: { material: mat } });
+      const def = MATERIAL_DEFS.find(m => m.id === mat);
+      showToast(def ? `Applied ${def.name}` : 'Cleared material');
+    }
+    return;
+  }
+
+  if (activeTool === 'rect' || activeTool === 'circle') {
+    if (!drawState) {
+      clearActiveSketch();
+      hideHuds();
+      const snap = findSnap(e);
+      if (!snap) return;
+      const fh = snap.faceHit;
+      const normalArr = fh?.face?.normal || [0, 0, 1];
+      const basis = makePlaneBasis(normalArr);
+      const planeOrigin = snap.pos.clone();
+      drawState = {
+        kind: activeTool,
+        planeOrigin,
+        uAxis: basis.u,
+        vAxis: basis.v,
+        normal: basis.n,
+        targetPartId: fh?.partId || null,
+        u0: 0, v0: 0, u1: 0, v1: 0,
+      };
+      statusHintEl.textContent = activeTool === 'rect'
+        ? 'Click opposite corner (or type W, H + Enter, e.g. 40, 20).'
+        : 'Click edge for radius (or type radius + Enter, e.g. 15).';
+    } else {
+      if (drawState.kind === 'rect') {
+        const w = Math.abs(drawState.u1 - drawState.u0);
+        const h = Math.abs(drawState.v1 - drawState.v0);
+        if (w < 0.2 || h < 0.2) { showToast('Rectangle too small', true); return; }
+        finalizeSketch({
+          kind: 'rect',
+          planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+          targetPartId: drawState.targetPartId,
+          uMin: Math.min(drawState.u0, drawState.u1), uMax: Math.max(drawState.u0, drawState.u1),
+          vMin: Math.min(drawState.v0, drawState.v1), vMax: Math.max(drawState.v0, drawState.v1),
+        });
+      } else {
+        const r = Math.hypot(drawState.u1 - drawState.u0, drawState.v1 - drawState.v0);
+        if (r < 0.2) { showToast('Circle too small', true); return; }
+        finalizeSketch({
+          kind: 'circle',
+          planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+          targetPartId: drawState.targetPartId,
+          u: drawState.u0, v: drawState.v0, radius: r,
+        });
+      }
+    }
+    return;
+  }
+
+  if (activeTool === 'move') {
+    if (!moveState) {
+      const snap = findSnap(e);
+      const pid = snap?.partId || pickFaceAtEvent(e)?.partId || selectedPartId;
+      if (!pid || !snap) { showToast('Click a point on a part to start moving'); return; }
+      selectedPartId = pid;
+      renderPartsList(); renderInspector();
+      moveState = { partId: pid, basePt: snap.pos.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: e.ctrlKey };
+      statusHintEl.textContent = 'Move: Click destination, type distance + Enter, Arrow keys lock X/Y/Z, Ctrl = Copy.';
+    } else {
+      await commitMove(moveState.curDelta.clone());
+    }
+    return;
+  }
+
+  if (activeTool === 'rotate') {
+    if (!rotState) {
+      const snap = findSnap(e);
+      const pid = snap?.partId || pickFaceAtEvent(e)?.partId || selectedPartId;
+      if (!pid || !snap) { showToast('Click a pivot point on a part'); return; }
+      selectedPartId = pid;
+      renderPartsList(); renderInspector();
+      const axis = snap.faceHit?.face?.normal
+        ? new THREE.Vector3(...snap.faceHit.face.normal).normalize()
+        : new THREE.Vector3(0, 0, 1);
+      rotState = { phase: 'arm', partId: pid, pivot: snap.pos.clone(), axis, refArm: null, angleDeg: 0 };
+      statusHintEl.textContent = 'Rotate: Click to set reference arm direction.';
+    } else if (rotState.phase === 'arm') {
+      const pt = rayIntersectPlane(e, rotState.pivot, rotState.axis);
+      if (!pt) return;
+      const arm = pt.clone().sub(rotState.pivot);
+      if (arm.length() < 0.5) return;
+      rotState.refArm = arm.normalize();
+      rotState.phase = 'angle';
+      statusHintEl.textContent = 'Rotate: Click to finish or type exact degrees + Enter (e.g. 90).';
+    } else {
+      await commitRotate(rotState.angleDeg);
+    }
+    return;
+  }
+
+  if (activeTool === 'tape') {
+    if (!tapeState) {
+      const snap = findSnap(e);
+      if (!snap) return;
+      if (snap.kind === 'edge' && snap.seg) {
+        const edgeDir = snap.seg.b.clone().sub(snap.seg.a).normalize();
+        const planeNormal = snap.faceHit?.face?.normal
+          ? new THREE.Vector3(...snap.faceHit.face.normal).normalize()
+          : (Math.abs(edgeDir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0));
+        const perpDir = new THREE.Vector3().crossVectors(planeNormal, edgeDir).normalize();
+        tapeState = { kind: 'guide', startPt: snap.pos.clone(), edgeDir, perpDir, planeNormal, curDist: 0 };
+        statusHintEl.textContent = 'Tape Guide: Drag perpendicular to edge, click or type distance + Enter.';
+      } else {
+        tapeState = { kind: 'measure', startPt: snap.pos.clone() };
+        statusHintEl.textContent = 'Tape Measure: Click second point to measure distance.';
+      }
+    } else {
+      if (tapeState.kind === 'guide') {
+        const gOrigin = tapeState.startPt.clone().addScaledVector(tapeState.perpDir, tapeState.curDist);
+        constructionGuides.push({ id: `g_${nextLocalId++}`, origin: gOrigin, dir: tapeState.edgeDir.clone() });
+        renderGuides3D();
+        showToast(`Placed guide at ${fmtLenUnit(Math.abs(tapeState.curDist))}`);
+      } else {
+        const snap = findSnap(e);
+        if (snap) showToast(`Distance: ${fmtLenUnit(tapeState.startPt.distanceTo(snap.pos))}`);
+      }
+      tapeState = null;
+      clearGroup(toolPreviewGroup);
+      setDragReadout(null);
+    }
+    return;
+  }
+
+  if (activeTool === 'dim') {
+    const snap = findSnap(e);
+    if (!snap) return;
+    if (!dimState && (snap.kind === 'edge' || snap.kind === 'midpoint') && snap.seg) {
+      const seg = snap.seg;
+      const part = appState?.parts.find(p => p.id === seg.partId);
+      const center = part
+        ? new THREE.Vector3((part.bbox_min[0] + part.bbox_max[0]) * 0.5, (part.bbox_min[1] + part.bbox_max[1]) * 0.5, (part.bbox_min[2] + part.bbox_max[2]) * 0.5)
+        : new THREE.Vector3();
+      const mid = seg.a.clone().add(seg.b).multiplyScalar(0.5);
+      const edgeDir = seg.b.clone().sub(seg.a).normalize();
+      let offDir = mid.clone().sub(center);
+      offDir.addScaledVector(edgeDir, -offDir.dot(edgeDir));
+      if (offDir.length() < 0.1) offDir = new THREE.Vector3(0, 0, 1);
+      offDir.normalize();
+      placedDims.push({
+        id: `dim_${nextLocalId++}`,
+        partId: seg.partId,
+        p1: seg.a.clone(),
+        p2: seg.b.clone(),
+        offsetDir: offDir,
+        offsetDist: 14,
+      });
+      renderPlacedDims3D();
+      syncPlacedDimBadges();
+      showToast(`Placed dimension (${fmtLenUnit(seg.a.distanceTo(seg.b))}) — click badge to edit!`);
+      return;
+    }
+    if (!dimState) {
+      dimState = { p1: snap.pos.clone(), partId: snap.partId || selectedPartId };
+      statusHintEl.textContent = 'Dimension: Click second endpoint to place callout.';
+    } else {
+      const p1 = dimState.p1, p2 = snap.pos.clone();
+      const pid = dimState.partId || snap.partId || selectedPartId;
+      dimState = null;
+      clearGroup(toolPreviewGroup);
+      setDragReadout(null);
+      if (p1.distanceTo(p2) < 0.2) return;
+      const edgeDir = p2.clone().sub(p1).normalize();
+      const offDir = Math.abs(edgeDir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+      placedDims.push({ id: `dim_${nextLocalId++}`, partId: pid, p1, p2, offsetDir: offDir, offsetDist: 14 });
+      renderPlacedDims3D();
+      syncPlacedDimBadges();
+      showToast(`Placed dimension (${fmtLenUnit(p1.distanceTo(p2))}) — click badge to edit!`);
+    }
+    return;
+  }
 
   const hit = pickFaceAtEvent(e);
   if (!hit) {
     selectedFace = null;
+    clearActiveSketch();
     hideHuds();
     refreshHighlights();
     return;
   }
 
+  clearActiveSketch();
   selectedPartId = hit.partId;
   renderPartsList();
   renderInspector();
 
   if (activeTool === 'select') {
-    selectedFace = hit.face ? { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face } : null;
+    selectedFace = { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face };
     hideHuds();
     refreshHighlights();
     return;
   }
 
   if (!hit.face || !hit.face.normal) {
-    showToast('Select a flat (planar) face for Push / Pull or Cut.', true);
+    showToast('Select a flat (planar) face for Push / Pull.', true);
+    selectedFace = null;
+    hideHuds();
+    refreshHighlights();
     return;
   }
 
-  selectedFace = {
-    partId: hit.partId,
-    faceIndex: hit.faceIndex,
-    face: hit.face,
-    clickPoint: [hit.point.x, hit.point.y, hit.point.z],
-  };
+  selectedFace = { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face };
   refreshHighlights();
-
-  if (activeTool === 'push_pull') {
-    openPushPullHud(selectedFace);
-  } else if (activeTool === 'cut') {
-    openCutHud(selectedFace);
-  }
+  if (activeTool === 'push_pull') openPushPullHud(selectedFace);
 });
 
 function normalLabel(n) {
   if (!n) return 'curved';
   const [x, y, z] = n;
-  if (z > 0.95) return '+Z (Top)';
-  if (z < -0.95) return '-Z (Bottom)';
-  if (x > 0.95) return '+X (Right)';
-  if (x < -0.95) return '-X (Left)';
-  if (y > 0.95) return '+Y (Back)';
-  if (y < -0.95) return '-Y (Front)';
-  return `(${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)})`;
+  const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+  if (ax > 0.98) return x > 0 ? '+X' : '-X';
+  if (ay > 0.98) return y > 0 ? '+Y' : '-Y';
+  if (az > 0.98) return z > 0 ? '+Z' : '-Z';
+  return `[${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}]`;
 }
 
-// ---- HUDs ----
+// ---- Floating HUDs ----
 function hideHuds() {
   hudPushPull.classList.add('hidden');
-  hudCut.classList.add('hidden');
+  if (activeTool !== 'paint') hudPaint.classList.add('hidden');
+}
+
+function syncPpModeUi() {
+  document.getElementById('pp-mode-auto').classList.toggle('active', ppMode === 'auto');
+  document.getElementById('pp-mode-new').classList.toggle('active', ppMode === 'new');
 }
 
 function openPushPullHud(sel) {
-  hudCut.classList.add('hidden');
+  ppHudTitle.textContent = 'Push / Pull Face';
   ppNormalTag.textContent = normalLabel(sel.face.normal);
-  const defMm = 10;
-  const maxMm = 60;
-  ppSlider.min = (-toDisplay(maxMm)).toFixed(2);
-  ppSlider.max = toDisplay(maxMm).toFixed(2);
-  ppSlider.step = prefs.units === 'in' ? '0.05' : '1';
-  ppSlider.value = toDisplay(defMm).toFixed(prefs.units === 'in' ? 3 : 1);
-  ppDistInput.value = ppSlider.value;
+  const defVal = toDisplay(10);
+  ppSlider.min = toDisplay(-50);
+  ppSlider.max = toDisplay(50);
+  ppSlider.step = prefs.units === 'in' ? 0.05 : 1;
+  ppSlider.value = defVal;
+  ppDistInput.value = fmtLen(10);
+  ppThroughRow.classList.add('hidden');
+  ppThroughInput.checked = false;
+  syncPpModeUi();
   hudPushPull.classList.remove('hidden');
-  setTimeout(() => { ppDistInput.focus(); ppDistInput.select(); }, 10);
 }
 
-function openCutHud(sel) {
-  hudPushPull.classList.add('hidden');
-  cutNormalTag.textContent = normalLabel(sel.face.normal);
-  cutDiaInput.value = fmtLen(10);
-  cutHoleDepthInput.value = fmtLen(10);
-  cutPwInput.value = fmtLen(30);
-  cutPhInput.value = fmtLen(20);
-  cutPDepthInput.value = fmtLen(10);
-  cutThroughInput.checked = false;
-  updateCutModeUi();
-  hudCut.classList.remove('hidden');
-  setTimeout(() => {
-    const inp = cutSubMode === 'hole' ? cutDiaInput : cutPwInput;
-    inp.focus();
-    inp.select();
-  }, 10);
+function openPushPullHudForSketch(sk) {
+  ppHudTitle.textContent = sk.kind === 'rect' ? 'Push / Pull Rect' : 'Push / Pull Circle';
+  ppNormalTag.textContent = normalLabel([sk.normal.x, sk.normal.y, sk.normal.z]);
+  const defVal = toDisplay(10);
+  ppSlider.min = toDisplay(-50);
+  ppSlider.max = toDisplay(50);
+  ppSlider.step = prefs.units === 'in' ? 0.05 : 1;
+  ppSlider.value = defVal;
+  ppDistInput.value = fmtLen(10);
+  ppThroughRow.classList.toggle('hidden', !sk.targetPartId);
+  ppThroughInput.checked = false;
+  syncPpModeUi();
+  hudPushPull.classList.remove('hidden');
 }
 
-function updateCutModeUi() {
-  document.getElementById('cut-mode-hole').classList.toggle('active', cutSubMode === 'hole');
-  document.getElementById('cut-mode-pocket').classList.toggle('active', cutSubMode === 'pocket');
-  document.getElementById('cut-hole-fields').classList.toggle('hidden', cutSubMode !== 'hole');
-  document.getElementById('cut-pocket-fields').classList.toggle('hidden', cutSubMode !== 'pocket');
-}
-
-ppSlider.addEventListener('input', () => {
-  ppDistInput.value = ppSlider.value;
+document.querySelectorAll('[data-ppmode]').forEach(btn => {
+  btn.onclick = () => { ppMode = btn.dataset.ppmode; syncPpModeUi(); };
 });
+
+ppSlider.addEventListener('input', () => { ppDistInput.value = ppSlider.value; });
 ppDistInput.addEventListener('input', () => {
   const v = parseFloat(ppDistInput.value);
-  if (Number.isFinite(v)) ppSlider.value = v;
+  if (!Number.isNaN(v)) ppSlider.value = Math.max(parseFloat(ppSlider.min), Math.min(parseFloat(ppSlider.max), v));
 });
 
 async function applyPushPull() {
-  if (!selectedFace) return;
-  const val = parseFloat(ppDistInput.value);
-  if (!Number.isFinite(val) || Math.abs(val) < 1e-6) {
-    showToast('Enter a non-zero Push/Pull distance.', true);
+  const distMm = parseLenMm(ppDistInput.value);
+  if (activeSketch) {
+    if (!ppThroughInput.checked && (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4)) {
+      showToast('Enter a non-zero distance', true); return;
+    }
+    await commitSketchExtrude(activeSketch, Number.isFinite(distMm) ? distMm : -10, ppMode === 'new', ppThroughInput.checked);
     return;
   }
-  const distMm = fromDisplay(val);
+  if (!selectedFace) return;
+  if (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4) {
+    showToast('Enter a non-zero distance', true); return;
+  }
+  if (ppMode === 'new') {
+    const sk = extractFaceRectSketch(selectedFace.partId, selectedFace.faceIndex, selectedFace.face);
+    if (sk) {
+      await commitSketchExtrude(sk, distMm, true, false);
+      selectedFace = null;
+      return;
+    }
+  }
   const ok = await apiCall(`/api/parts/${selectedFace.partId}/push_pull`, {
     method: 'POST',
     body: {
@@ -529,52 +2646,7 @@ async function applyPushPull() {
   if (ok) {
     selectedFace = null;
     hideHuds();
-    showToast(`Push / Pull ${val > 0 ? '+' : ''}${val} ${prefs.units}`);
-  }
-}
-
-async function applyCut() {
-  if (!selectedFace) return;
-  const through = cutThroughInput.checked;
-  const pt = selectedFace.clickPoint || selectedFace.face.centroid;
-  if (cutSubMode === 'hole') {
-    const dia = fromDisplay(parseFloat(cutDiaInput.value));
-    const depth = fromDisplay(parseFloat(cutHoleDepthInput.value));
-    const ok = await apiCall(`/api/parts/${selectedFace.partId}/cut_hole`, {
-      method: 'POST',
-      body: {
-        face_point: pt,
-        normal: selectedFace.face.normal,
-        diameter: dia,
-        depth: through ? 10 : depth,
-        through,
-      },
-    });
-    if (ok) {
-      selectedFace = null;
-      hideHuds();
-      showToast('Cut round hole');
-    }
-  } else {
-    const width = fromDisplay(parseFloat(cutPwInput.value));
-    const height = fromDisplay(parseFloat(cutPhInput.value));
-    const depth = fromDisplay(parseFloat(cutPDepthInput.value));
-    const ok = await apiCall(`/api/parts/${selectedFace.partId}/cut_pocket`, {
-      method: 'POST',
-      body: {
-        face_point: pt,
-        normal: selectedFace.face.normal,
-        width,
-        height,
-        depth: through ? 10 : depth,
-        through,
-      },
-    });
-    if (ok) {
-      selectedFace = null;
-      hideHuds();
-      showToast('Cut rectangular pocket');
-    }
+    showToast(`Push / Pull ${distMm > 0 ? '+' : ''}${fmtLenUnit(distMm)}`);
   }
 }
 
@@ -602,17 +2674,11 @@ function rebuildScene() {
     } else {
       geom.computeVertexNormals();
     }
+    const uvArr = computeBoxProjectUVs(posArr, geom.getAttribute('normal').array);
+    geom.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
     geom.setIndex(m.indices);
 
-    const fillColor = prefs.componentColors ? part.color : NEUTRAL_GRAY;
-    const mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(fillColor),
-      roughness: 0.42,
-      metalness: 0.08,
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
-    });
+    const mat = makePartMaterial(part);
     const mesh = new THREE.Mesh(geom, mat);
     mesh.userData.partId = part.id;
     partsGroup.add(mesh);
@@ -640,6 +2706,7 @@ function rebuildScene() {
     });
   }
 
+  rebuildSnapCache();
   refreshHighlights();
   if (!hasFittedOnce && appState.parts.length > 0) {
     hasFittedOnce = true;
@@ -647,7 +2714,36 @@ function rebuildScene() {
   }
 }
 
-// ---- Sidebar UI ----
+// ---- Sidebar UI (with Inline Rename!) ----
+function startInlinePartRename(part, nameSpan) {
+  const inp = document.createElement('input');
+  inp.className = 'part-rename-input';
+  inp.type = 'text';
+  inp.value = part.name;
+  nameSpan.replaceWith(inp);
+  inp.focus();
+  inp.select();
+
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    const v = inp.value.trim();
+    if (commit && v && v !== part.name) {
+      await apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { name: v } });
+    } else {
+      renderPartsList();
+    }
+  };
+  inp.onclick = (e) => e.stopPropagation();
+  inp.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  };
+  inp.onblur = () => finish(true);
+}
+
 function renderPartsList() {
   if (!appState) return;
   partCountEl.textContent = String(appState.parts.length);
@@ -661,11 +2757,30 @@ function renderPartsList() {
 
     const swatch = document.createElement('span');
     swatch.className = 'part-swatch';
-    swatch.style.background = prefs.componentColors ? part.color : NEUTRAL_GRAY;
+    if (prefs.displayMode === 'materials' && part.material && materialPreviewDataUrls.has(part.material)) {
+      swatch.style.backgroundImage = `url(${materialPreviewDataUrls.get(part.material)})`;
+      swatch.style.backgroundSize = 'cover';
+    } else {
+      swatch.style.background = part.color || NEUTRAL_GRAY;
+    }
 
     const nameSpan = document.createElement('span');
     nameSpan.className = 'part-name';
     nameSpan.textContent = part.name;
+    nameSpan.title = 'Double-click to rename';
+    nameSpan.ondblclick = (e) => {
+      e.stopPropagation();
+      startInlinePartRename(part, nameSpan);
+    };
+
+    const renBtn = document.createElement('button');
+    renBtn.className = 'part-icon-btn';
+    renBtn.title = 'Rename part';
+    renBtn.textContent = '✎';
+    renBtn.onclick = (e) => {
+      e.stopPropagation();
+      startInlinePartRename(part, nameSpan);
+    };
 
     const visBtn = document.createElement('button');
     visBtn.className = 'part-icon-btn';
@@ -684,6 +2799,8 @@ function renderPartsList() {
       e.stopPropagation();
       if (selectedPartId === part.id) selectedPartId = null;
       if (selectedFace?.partId === part.id) { selectedFace = null; hideHuds(); }
+      placedDims = placedDims.filter(d => d.partId !== part.id);
+      renderPlacedDims3D();
       apiCall(`/api/parts/${part.id}`, { method: 'DELETE' });
     };
 
@@ -694,7 +2811,7 @@ function renderPartsList() {
       rebuildScene();
     };
 
-    row.append(swatch, nameSpan, visBtn, delBtn);
+    row.append(swatch, nameSpan, renBtn, visBtn, delBtn);
     partsListEl.appendChild(row);
   }
 }
@@ -741,157 +2858,205 @@ function renderInspector() {
           <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
         </div>
       </div>`;
+  } else if (part.base.kind === 'sketch_extrude') {
+    baseHtml = `
+      <div class="insp-section">
+        <div class="insp-title"><span>Extruded Sketch</span></div>
+        <div class="stat-row"><span>Extrude</span><span>${fmtLenUnit(part.base.distance)}</span></div>
+      </div>`;
   } else {
     baseHtml = `
       <div class="insp-section">
         <div class="insp-title"><span>Solid Source</span></div>
-        <div class="meas-box"><div class="meas-row"><span>Origin</span><strong>${escapeHtml(part.base.source_name || 'STEP Solid')}</strong></div></div>
+        <div class="stat-row"><span>File</span><span>${escapeHtml(part.base.source_name || 'STEP')}</span></div>
       </div>`;
   }
 
   let stepsHtml = '';
   if (part.history_enabled) {
-    const cards = part.steps.map((st, idx) => {
-      if (st.kind === 'push_pull') {
-        return `<div class="step-card" data-step-id="${st.id}">
-          <div class="step-head"><span>${idx + 1}. Push / Pull</span><button class="part-icon-btn del step-del" data-step-id="${st.id}" title="Delete step">×</button></div>
-          <div class="step-params">
-            <label>Dist (${u}) <input type="number" step="any" data-field="distance" value="${fmtLen(st.distance)}"/></label>
-          </div>
-        </div>`;
-      }
-      if (st.kind === 'cut_hole') {
-        return `<div class="step-card" data-step-id="${st.id}">
-          <div class="step-head"><span>${idx + 1}. Round Hole</span><button class="part-icon-btn del step-del" data-step-id="${st.id}" title="Delete step">×</button></div>
-          <div class="step-params">
-            <label>Ø <input type="number" step="any" data-field="diameter" value="${fmtLen(st.diameter)}"/></label>
-            <label>Depth <input type="number" step="any" data-field="depth" value="${fmtLen(st.depth)}" ${st.through ? 'disabled' : ''}/></label>
-            <label><input type="checkbox" data-field="through" ${st.through ? 'checked' : ''}/> Thru</label>
-          </div>
-        </div>`;
-      }
-      return `<div class="step-card" data-step-id="${st.id}">
-        <div class="step-head"><span>${idx + 1}. Rect Pocket</span><button class="part-icon-btn del step-del" data-step-id="${st.id}" title="Delete step">×</button></div>
-        <div class="step-params">
-          <label>W <input type="number" step="any" data-field="width" value="${fmtLen(st.width)}"/></label>
-          <label>H <input type="number" step="any" data-field="height" value="${fmtLen(st.height)}"/></label>
-          <label>Depth <input type="number" step="any" data-field="depth" value="${fmtLen(st.depth)}" ${st.through ? 'disabled' : ''}/></label>
-        </div>
-      </div>`;
-    }).join('');
-    stepsHtml = `
-      <div class="insp-section">
-        <div class="insp-title"><span>Part Steps (${part.steps.length})</span></div>
-        ${cards || '<div style="color:var(--muted);font-size:12px">No steps yet. Click a face to Push/Pull or Cut.</div>'}
-      </div>`;
+    if (part.steps.length === 0) {
+      stepsHtml = '<div style="font-size:11.5px;color:#64748b">No extra feature steps yet.</div>';
+    } else {
+      stepsHtml = part.steps.map(st => {
+        if (st.kind === 'push_pull') {
+          return `
+            <div class="step-card" data-step-id="${st.id}">
+              <div class="step-head">
+                <span class="step-name">Push/Pull (${normalLabel(st.normal)})</span>
+                <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
+              </div>
+              <div class="step-fields">
+                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="number" step="any" value="${fmtLen(st.distance)}"/></div>
+              </div>
+            </div>`;
+        } else if (st.kind === 'sketch_extrude') {
+          const lbl = st.is_cut ? (st.through ? 'Sketch Cut (Thru)' : 'Sketch Cut') : 'Sketch Join';
+          return `
+            <div class="step-card" data-step-id="${st.id}">
+              <div class="step-head">
+                <span class="step-name">${lbl} (${st.shape.kind})</span>
+                <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
+              </div>
+              <div class="step-fields">
+                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="number" step="any" value="${fmtLen(st.distance)}" ${st.through ? 'disabled' : ''}/></div>
+              </div>
+            </div>`;
+        } else if (st.kind === 'transform') {
+          const txt = Math.abs(st.rotate_angle_deg) > 0.01 ? `Rotate ${st.rotate_angle_deg.toFixed(1)}°` : `Move [${fmtLen(st.dx)}, ${fmtLen(st.dy)}, ${fmtLen(st.dz)}]`;
+          return `
+            <div class="step-card" data-step-id="${st.id}">
+              <div class="step-head">
+                <span class="step-name">${txt}</span>
+                <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
+              </div>
+            </div>`;
+        } else if (st.kind === 'cut_hole') {
+          return `
+            <div class="step-card" data-step-id="${st.id}">
+              <div class="step-head">
+                <span class="step-name">Round Hole (${normalLabel(st.normal)})</span>
+                <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
+              </div>
+              <div class="step-fields">
+                <div class="dim-field"><label>Dia (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="diameter" type="number" step="any" value="${fmtLen(st.diameter)}"/></div>
+                <div class="dim-field"><label>${st.through ? 'Through' : `Depth (${u})`}</label><input class="dim-input step-inp" data-step="${st.id}" data-field="depth" type="number" step="any" value="${fmtLen(st.depth)}" ${st.through ? 'disabled' : ''}/></div>
+              </div>
+            </div>`;
+        } else {
+          return `
+            <div class="step-card" data-step-id="${st.id}">
+              <div class="step-head">
+                <span class="step-name">Rect Pocket (${normalLabel(st.normal)})</span>
+                <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
+              </div>
+              <div class="step-fields">
+                <div class="dim-field"><label>W (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="width" type="number" step="any" value="${fmtLen(st.width)}"/></div>
+                <div class="dim-field"><label>H (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="height" type="number" step="any" value="${fmtLen(st.height)}"/></div>
+              </div>
+            </div>`;
+        }
+      }).join('');
+    }
+  } else {
+    stepsHtml = '<div style="font-size:11.5px;color:#64748b">Direct solid mode (history off).</div>';
   }
+
+  const matOptions = ['<option value="">None (use color)</option>']
+    .concat(MATERIAL_DEFS.map(m => `<option value="${m.id}" ${part.material === m.id ? 'selected' : ''}>${m.name}</option>`))
+    .join('');
 
   inspectorEl.innerHTML = `
     <div class="insp-section">
-      <div class="insp-title"><span>Part Name</span></div>
-      <input id="insp-name" class="name-input" value="${escapeHtml(part.name)}" />
-    </div>
-    ${baseHtml}
-    <div class="insp-section">
-      <div class="insp-title"><span>Measurements</span></div>
-      <div class="meas-box">
-        <div class="meas-row"><span>Size (W × D × H)</span><strong>${fmtLen(dx)} × ${fmtLen(dy)} × ${fmtLen(dz)} ${u}</strong></div>
-        <div class="meas-row"><span>Volume</span><strong>${fmtVol(part.volume)}</strong></div>
-        <div class="meas-row"><span>Faces</span><strong>${part.face_count}</strong></div>
+      <div class="insp-title"><span>Selected Part</span></div>
+      <input id="insp-name" class="insp-name-input" value="${escapeHtml(part.name)}" />
+      <div class="insp-mat-row">
+        <input id="insp-color" type="color" value="${part.color || '#4f86c6'}" class="color-picker-inp" title="Part color" />
+        <select id="insp-material" class="insp-select" title="Part material">${matOptions}</select>
       </div>
     </div>
-    ${stepsHtml}
+
+    ${baseHtml}
+
     <div class="insp-section">
-      <button id="btn-freeze-toggle" class="freeze-btn ${part.history_enabled ? '' : 'frozen'}">
-        ${part.history_enabled ? 'Freeze Part (Switch to No History)' : 'Frozen (No History) — Click to Enable Steps'}
-      </button>
+      <div class="insp-title">
+        <span>Part Steps</span>
+        <button id="btn-toggle-history" class="history-btn" title="Turn off history to freeze this part into a plain direct solid">
+          ${part.history_enabled ? 'Freeze (No History)' : 'Enable History'}
+        </button>
+      </div>
+      ${stepsHtml}
+    </div>
+
+    <div class="insp-section">
+      <div class="insp-title"><span>Measurements</span></div>
+      <div class="stat-row"><span>Size (W × D × H)</span><span>${fmtLen(dx)} × ${fmtLen(dy)} × ${fmtLen(dz)} ${u}</span></div>
+      <div class="stat-row"><span>Volume</span><span>${fmtVol(part.volume)}</span></div>
+      <div class="stat-row"><span>Faces</span><span>${part.face_count}</span></div>
+      ${part.error ? `<div style="color:#dc2626;font-size:11.5px;margin-top:4px">${escapeHtml(part.error)}</div>` : ''}
     </div>
   `;
 
-  // Wire rename
   const nameInput = document.getElementById('insp-name');
   const commitName = () => {
-    const val = nameInput.value.trim();
-    if (val && val !== part.name) {
-      apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { name: val } });
-    }
+    const v = nameInput.value.trim();
+    if (v && v !== part.name) apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { name: v } });
   };
   nameInput.addEventListener('blur', commitName);
   nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameInput.blur(); });
 
-  // Wire editable base dimensions
-  const dimInputs = inspectorEl.querySelectorAll('.dim-input');
+  document.getElementById('insp-color').addEventListener('change', (e) => {
+    apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { color: e.target.value } });
+  });
+  document.getElementById('insp-material').addEventListener('change', (e) => {
+    const val = e.target.value || null;
+    if (val && prefs.displayMode !== 'materials') {
+      prefs.displayMode = 'materials';
+      savePrefs();
+      syncPrefsUi();
+    }
+    apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { material: val } });
+  });
+
   const commitBase = () => {
-    const get = (k) => fromDisplay(parseFloat(inspectorEl.querySelector(`[data-dim="${k}"]`).value));
+    const getVal = (k) => fromDisplay(parseFloat(inspectorEl.querySelector(`[data-dim="${k}"]`)?.value));
     if (part.base.kind === 'box') {
-      const next = { kind: 'box', width: get('width'), depth: get('depth'), height: get('height'), origin: [get('ox'), get('oy'), get('oz')] };
-      if (Object.values(next).flat().some(v => typeof v === 'number' && !Number.isFinite(v))) return;
-      apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { base: next } });
+      const width = getVal('width'), depth = getVal('depth'), height = getVal('height');
+      const ox = getVal('ox'), oy = getVal('oy'), oz = getVal('oz');
+      if ([width, depth, height, ox, oy, oz].some(Number.isNaN)) return;
+      apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { base: { kind: 'box', width, depth, height, origin: [ox, oy, oz] } } });
     } else if (part.base.kind === 'cylinder') {
-      const next = { kind: 'cylinder', diameter: get('diameter'), height: get('height'), origin: [get('ox'), get('oy'), get('oz')] };
-      if (Object.values(next).flat().some(v => typeof v === 'number' && !Number.isFinite(v))) return;
-      apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { base: next } });
+      const diameter = getVal('diameter'), height = getVal('height');
+      const ox = getVal('ox'), oy = getVal('oy'), oz = getVal('oz');
+      if ([diameter, height, ox, oy, oz].some(Number.isNaN)) return;
+      apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { base: { kind: 'cylinder', diameter, height, origin: [ox, oy, oz] } } });
     }
   };
-  dimInputs.forEach(inp => {
+  inspectorEl.querySelectorAll('[data-dim]').forEach(inp => {
     inp.addEventListener('change', commitBase);
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commitBase(); } });
   });
 
-  // Wire step edits and deletes
-  inspectorEl.querySelectorAll('.step-del').forEach(btn => {
-    btn.onclick = () => apiCall(`/api/parts/${part.id}/steps/${btn.dataset.stepId}`, { method: 'DELETE' });
-  });
-  inspectorEl.querySelectorAll('.step-card input').forEach(inp => {
+  inspectorEl.querySelectorAll('.step-inp').forEach(inp => {
     inp.addEventListener('change', () => {
-      const card = inp.closest('.step-card');
-      const stepId = card.dataset.stepId;
-      const field = inp.dataset.field;
-      const body = {};
-      if (inp.type === 'checkbox') {
-        body[field] = inp.checked;
-      } else {
-        const v = parseFloat(inp.value);
-        if (!Number.isFinite(v)) return;
-        body[field] = fromDisplay(v);
-      }
-      apiCall(`/api/parts/${part.id}/steps/${stepId}`, { method: 'PATCH', body });
+      const v = fromDisplay(parseFloat(inp.value));
+      if (Number.isNaN(v)) return;
+      apiCall(`/api/parts/${part.id}/steps/${inp.dataset.step}`, {
+        method: 'PATCH',
+        body: { [inp.dataset.field]: v },
+      });
     });
+  });
+  inspectorEl.querySelectorAll('[data-del-step]').forEach(btn => {
+    btn.onclick = () => apiCall(`/api/parts/${part.id}/steps/${btn.dataset.delStep}`, { method: 'DELETE' });
   });
 
-  // Wire freeze toggle
-  document.getElementById('btn-freeze-toggle').onclick = () => {
-    apiCall(`/api/parts/${part.id}/freeze`, {
-      method: 'POST',
-      body: { history_enabled: !part.history_enabled },
-    });
+  document.getElementById('btn-toggle-history').onclick = () => {
+    apiCall(`/api/parts/${part.id}/freeze`, { method: 'POST', body: { history_enabled: !part.history_enabled } });
   };
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 // ---- API Helper ----
 async function apiCall(url, opts = {}) {
   try {
-    const res = await fetch(url, {
-      method: opts.method || 'GET',
-      headers: opts.body && !(opts.body instanceof ArrayBuffer) && typeof opts.body !== 'string'
-        ? { 'Content-Type': 'application/json' }
-        : (opts.headers || {}),
-      body: opts.body && typeof opts.body !== 'string' && !(opts.body instanceof ArrayBuffer)
-        ? JSON.stringify(opts.body)
-        : opts.body,
-    });
+    const fetchOpts = { method: opts.method || 'GET', headers: { ...(opts.headers || {}) } };
+    if (opts.body !== undefined) {
+      fetchOpts.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+      if (!fetchOpts.headers['Content-Type']) fetchOpts.headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(url, fetchOpts);
     const data = await res.json();
     if (!res.ok) {
-      showToast(data.error || `Request failed (${res.status})`, true);
+      showToast(data.error || `Error ${res.status}`, true);
       return null;
     }
-    const nextState = data.state || (data.parts ? data : null);
-    if (nextState) {
-      applyState(nextState, data.id || (data.ids && data.ids[0]) || null);
+    if (data.state) {
+      applyState(data.state, data.id || (data.ids && data.ids[0]) || null);
+    } else if (data.parts) {
+      applyState(data);
     }
     return data;
   } catch (err) {
@@ -916,18 +3081,21 @@ function applyState(state, focusPartId = null) {
 
 // ---- Prefs & Toolbar Wiring ----
 function syncPrefsUi() {
-  document.getElementById('toggle-colors').classList.toggle('active', prefs.componentColors);
-  document.getElementById('toggle-grid').classList.toggle('active', prefs.showGrid);
-  document.getElementById('toggle-edges').classList.toggle('active', prefs.showEdges);
-  document.getElementById('unit-mm').classList.toggle('active', prefs.units === 'mm');
-  document.getElementById('unit-in').classList.toggle('active', prefs.units === 'in');
-  document.getElementById('mouse-sketchup').classList.toggle('active', prefs.mouseMode === 'sketchup');
-  document.getElementById('mouse-fusion').classList.toggle('active', prefs.mouseMode === 'fusion');
+  document.getElementById('mode-colors')?.classList.toggle('active', prefs.displayMode === 'colors');
+  document.getElementById('mode-materials')?.classList.toggle('active', prefs.displayMode === 'materials');
+  document.getElementById('toggle-grid')?.classList.toggle('active', prefs.showGrid);
+  document.getElementById('toggle-edges')?.classList.toggle('active', prefs.showEdges);
+  document.getElementById('toggle-axes')?.classList.toggle('active', prefs.showAxes !== false);
+  document.getElementById('toggle-livedims')?.classList.toggle('active', prefs.showLiveDims !== false);
+  document.getElementById('unit-mm')?.classList.toggle('active', prefs.units === 'mm');
+  document.getElementById('unit-in')?.classList.toggle('active', prefs.units === 'in');
+  document.getElementById('mouse-sketchup')?.classList.toggle('active', prefs.mouseMode === 'sketchup');
+  document.getElementById('mouse-fusion')?.classList.toggle('active', prefs.mouseMode === 'fusion');
 
   document.querySelectorAll('.u-lbl').forEach(el => { el.textContent = prefs.units; });
 
   gridHelper.visible = prefs.showGrid;
-  originAxes.visible = prefs.showGrid;
+  originAxes.visible = prefs.showAxes !== false;
   applyMouseButtons(false);
 
   statusMouseEl.textContent = prefs.mouseMode === 'sketchup'
@@ -939,16 +3107,44 @@ function syncPrefsUi() {
   renderInspector();
 }
 
+function cancelActiveToolOp() {
+  drawState = null;
+  resetMovePreview(); moveState = null;
+  resetRotatePreview(); rotState = null;
+  tapeState = null;
+  dimState = null;
+  clearGroup(toolPreviewGroup);
+  setDragReadout(null);
+  showSnapVisual(null);
+  vcbBuffer = '';
+  vcbPillEl.classList.add('hidden');
+}
+
 function setTool(tool) {
+  cancelActiveToolOp();
+  if (tool !== 'push_pull') clearActiveSketch();
   activeTool = tool;
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
   hideHuds();
-  if (tool === 'push_pull') {
-    statusHintEl.textContent = 'Push / Pull: Click any flat face, then drag or type a distance.';
-  } else if (tool === 'cut') {
-    statusHintEl.textContent = 'Cut: Click any flat face to cut a Round Hole or Rectangular Pocket.';
+  if (tool === 'paint') {
+    hudPaint.classList.remove('hidden');
+    statusHintEl.textContent = 'Paint Bucket: Pick a Color or Material, then click any part in 3D.';
+  } else if (tool === 'rect') {
+    statusHintEl.textContent = 'Rectangle (R): Click start corner on ground or any face, drag & click (or type W, H + Enter).';
+  } else if (tool === 'circle') {
+    statusHintEl.textContent = 'Circle (C): Click center on ground or any face, drag & click (or type radius + Enter).';
+  } else if (tool === 'push_pull') {
+    statusHintEl.textContent = 'Push / Pull (P): Click any flat face or drawn shape, drag Green (+) or Red (-) arrow.';
+  } else if (tool === 'move') {
+    statusHintEl.textContent = 'Move (M): Click base point on a part, drag to snap (Arrow keys lock X/Y/Z, Ctrl = Copy).';
+  } else if (tool === 'rotate') {
+    statusHintEl.textContent = 'Rotate (Q): Click pivot point on a part/face, click reference arm, then drag or type angle.';
+  } else if (tool === 'tape') {
+    statusHintEl.textContent = 'Tape Measure (T): Click an edge to pull a dashed guide line, or click two points to measure.';
+  } else if (tool === 'dim') {
+    statusHintEl.textContent = 'Dimension (D): Click any edge (or 2 endpoints) to place a callout. Click any badge to resize!';
   } else {
-    statusHintEl.textContent = 'Select: Click a part to inspect or edit dimensions.';
+    statusHintEl.textContent = 'Select (Space): Click a part to inspect or edit dimensions.';
   }
 }
 
@@ -958,76 +3154,133 @@ document.querySelectorAll('.tool-btn').forEach(btn => {
 
 document.getElementById('btn-add-box').onclick = () => {
   const offset = (appState?.parts.length || 0) * 120;
-  apiCall('/api/parts/box', {
-    method: 'POST',
-    body: { width: 80, depth: 60, height: 25, origin: [offset, 0, 0] },
-  });
+  apiCall('/api/parts/box', { method: 'POST', body: { width: 80, depth: 60, height: 25, origin: [offset, 0, 0] } });
 };
 
 document.getElementById('btn-add-cyl').onclick = () => {
   const offset = (appState?.parts.length || 0) * 120;
-  apiCall('/api/parts/cylinder', {
-    method: 'POST',
-    body: { diameter: 50, height: 40, origin: [offset + 25, 30, 0] },
-  });
+  apiCall('/api/parts/cylinder', { method: 'POST', body: { diameter: 50, height: 40, origin: [offset + 25, 30, 0] } });
 };
 
 document.getElementById('btn-undo').onclick = () => apiCall('/api/undo', { method: 'POST' });
 document.getElementById('btn-redo').onclick = () => apiCall('/api/redo', { method: 'POST' });
 
-// Pref toggles
-document.getElementById('toggle-colors').onclick = () => {
-  prefs.componentColors = !prefs.componentColors;
-  savePrefs();
-  syncPrefsUi();
-};
+document.querySelectorAll('[data-dmode]').forEach(btn => {
+  btn.onclick = () => { prefs.displayMode = btn.dataset.dmode; savePrefs(); syncPrefsUi(); };
+});
+document.getElementById('toggle-axes')?.addEventListener('click', () => {
+  prefs.showAxes = !(prefs.showAxes !== false); savePrefs(); syncPrefsUi();
+});
 document.getElementById('toggle-grid').onclick = () => {
-  prefs.showGrid = !prefs.showGrid;
-  savePrefs();
-  syncPrefsUi();
+  prefs.showGrid = !prefs.showGrid; savePrefs(); syncPrefsUi();
 };
 document.getElementById('toggle-edges').onclick = () => {
-  prefs.showEdges = !prefs.showEdges;
-  savePrefs();
-  syncPrefsUi();
+  prefs.showEdges = !prefs.showEdges; savePrefs(); syncPrefsUi();
 };
+document.getElementById('toggle-livedims')?.addEventListener('click', () => {
+  prefs.showLiveDims = !(prefs.showLiveDims !== false); savePrefs(); syncPrefsUi();
+});
+document.getElementById('btn-clear-guides')?.addEventListener('click', () => {
+  constructionGuides = [];
+  renderGuides3D();
+  showToast('Cleared construction guides');
+});
+document.getElementById('btn-clear-dims')?.addEventListener('click', () => {
+  placedDims = [];
+  renderPlacedDims3D();
+  syncPlacedDimBadges();
+  showToast('Cleared placed dimensions');
+});
 document.querySelectorAll('[data-unit]').forEach(btn => {
-  btn.onclick = () => {
-    prefs.units = btn.dataset.unit;
-    savePrefs();
-    syncPrefsUi();
-  };
+  btn.onclick = () => { prefs.units = btn.dataset.unit; savePrefs(); syncPrefsUi(); };
 });
 document.querySelectorAll('[data-mouse]').forEach(btn => {
-  btn.onclick = () => {
-    prefs.mouseMode = btn.dataset.mouse;
-    savePrefs();
-    syncPrefsUi();
-  };
+  btn.onclick = () => { prefs.mouseMode = btn.dataset.mouse; savePrefs(); syncPrefsUi(); };
 });
 
-// ViewCube + Home + Fit
-document.getElementById('btn-home').onclick = () => snapView('home');
-document.getElementById('btn-fit').onclick = () => fitView();
-document.querySelectorAll('.vc-face').forEach(btn => {
-  btn.onclick = () => snapView(btn.dataset.view);
+// ---- Home Button: Quick Click = Go Home · Long-Press or Right-Click = Options Menu ----
+const btnHome = document.getElementById('btn-home');
+const homeMenu = document.getElementById('home-menu');
+let homeHoldTimer = null;
+let homeDidHold = false;
+
+function openHomeMenu() { homeMenu?.classList.remove('hidden'); }
+function closeHomeMenu() { homeMenu?.classList.add('hidden'); }
+
+btnHome.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  homeDidHold = false;
+  homeHoldTimer = setTimeout(() => {
+    homeDidHold = true;
+    openHomeMenu();
+  }, 450);
 });
+btnHome.addEventListener('pointerup', () => clearTimeout(homeHoldTimer));
+btnHome.addEventListener('pointerleave', () => clearTimeout(homeHoldTimer));
+btnHome.addEventListener('pointercancel', () => clearTimeout(homeHoldTimer));
+btnHome.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (homeDidHold) { homeDidHold = false; return; }
+  closeHomeMenu();
+  snapView('home');
+});
+btnHome.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  clearTimeout(homeHoldTimer);
+  openHomeMenu();
+});
+document.getElementById('home-menu-set')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  closeHomeMenu();
+  saveCurrentAsHome();
+});
+document.getElementById('home-menu-reset')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  closeHomeMenu();
+  resetCustomHome();
+});
+window.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('.home-menu-wrap')) closeHomeMenu();
+});
+
+// ---- Orbit 90° step & Zoom step ----
+function orbitStep(dYawDeg, dPitchDeg) {
+  const offset = camera.position.clone().sub(controls.target);
+  const r = offset.length();
+  const curYaw = Math.atan2(offset.y, offset.x);
+  const curPitch = Math.asin(Math.max(-0.999, Math.min(0.999, offset.z / r)));
+  const nextYaw = curYaw + (dYawDeg * Math.PI) / 180;
+  const nextPitch = Math.max(-1.48, Math.min(1.48, curPitch + (dPitchDeg * Math.PI) / 180));
+  const nextPos = controls.target.clone().add(new THREE.Vector3(
+    r * Math.cos(nextPitch) * Math.cos(nextYaw),
+    r * Math.cos(nextPitch) * Math.sin(nextYaw),
+    r * Math.sin(nextPitch)
+  ));
+  animateCameraTo(nextPos, controls.target.clone());
+}
+
+function zoomStep(factor) {
+  const offset = camera.position.clone().sub(controls.target);
+  const nextLen = Math.max(8, Math.min(5000, offset.length() * factor));
+  offset.setLength(nextLen);
+  animateCameraTo(controls.target.clone().add(offset), controls.target.clone());
+}
+
+document.getElementById('vc-left')?.addEventListener('click', () => orbitStep(-90, 0));
+document.getElementById('vc-right')?.addEventListener('click', () => orbitStep(90, 0));
+document.getElementById('vc-up')?.addEventListener('click', () => orbitStep(0, 45));
+document.getElementById('vc-down')?.addEventListener('click', () => orbitStep(0, -45));
+document.getElementById('btn-zoom-in')?.addEventListener('click', () => zoomStep(0.75));
+document.getElementById('btn-zoom-out')?.addEventListener('click', () => zoomStep(1.33));
+document.getElementById('btn-fit').onclick = () => fitView();
 
 // HUD buttons
 document.getElementById('pp-apply').onclick = applyPushPull;
-document.getElementById('pp-cancel').onclick = () => { selectedFace = null; hideHuds(); refreshHighlights(); };
+document.getElementById('pp-cancel').onclick = () => { selectedFace = null; clearActiveSketch(); hideHuds(); refreshHighlights(); };
 ppDistInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') applyPushPull();
-  if (e.key === 'Escape') { selectedFace = null; hideHuds(); refreshHighlights(); }
-});
-
-document.getElementById('cut-mode-hole').onclick = () => { cutSubMode = 'hole'; updateCutModeUi(); };
-document.getElementById('cut-mode-pocket').onclick = () => { cutSubMode = 'pocket'; updateCutModeUi(); };
-document.getElementById('cut-apply').onclick = applyCut;
-document.getElementById('cut-cancel').onclick = () => { selectedFace = null; hideHuds(); refreshHighlights(); };
-hudCut.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') applyCut();
-  if (e.key === 'Escape') { selectedFace = null; hideHuds(); refreshHighlights(); }
+  if (e.key === 'Escape') { selectedFace = null; clearActiveSketch(); hideHuds(); refreshHighlights(); }
 });
 
 // Export dropdown
@@ -1043,11 +3296,11 @@ exportDd.querySelectorAll('.dd-item').forEach(item => {
     const scope = item.dataset.scope;
     let url = `/api/export/${fmt}`;
     if (scope === 'selected') {
-      if (!selectedPartId) { showToast('Select a part first.', true); return; }
+      if (!selectedPartId) { showToast('Select a part first', true); return; }
       url += `?part_id=${encodeURIComponent(selectedPartId)}`;
     }
     window.location.href = url;
-    showToast(`Exporting ${fmt.toUpperCase()}...`);
+    exportDd.classList.add('hidden');
   };
 });
 
@@ -1063,14 +3316,15 @@ fileImportStep.onchange = async () => {
   const res = await apiCall(`/api/import/step?name=${encodeURIComponent(file.name)}`, {
     method: 'POST',
     body: text,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
   });
   if (res) {
-    showToast(`Imported ${res.ids.length} part(s) from ${file.name}`);
+    showToast(`Imported ${res.ids?.length || 1} part(s) from ${file.name}`);
     fitView();
   }
 };
 
-// Save & Load Project JSON
+// Save / Load Project JSON
 document.getElementById('btn-save-proj').onclick = () => {
   window.location.href = '/api/project/save';
 };
@@ -1088,9 +3342,127 @@ fileLoadProj.onchange = async () => {
   }
 };
 
-// Keyboard shortcuts
+// ---- Value Control Box (VCB) + Keyboard Shortcuts ----
+let vcbBuffer = '';
+
+function updateVcbPill() {
+  if (!vcbBuffer) {
+    vcbPillEl.classList.add('hidden');
+  } else {
+    vcbPillEl.textContent = `Input: ${vcbBuffer}`;
+    vcbPillEl.classList.remove('hidden');
+  }
+}
+
+async function commitVcbBuffer() {
+  const raw = vcbBuffer.trim();
+  vcbBuffer = '';
+  updateVcbPill();
+  if (!raw) return;
+
+  if (drawState && drawState.kind === 'rect') {
+    const parts = raw.split(/[,xX]+/).map(s => parseLenMm(s));
+    if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1]) && parts[0] > 0.1 && parts[1] > 0.1) {
+      const su = (drawState.u1 - drawState.u0) < 0 ? -1 : 1;
+      const sv = (drawState.v1 - drawState.v0) < 0 ? -1 : 1;
+      const u2 = drawState.u0 + su * parts[0];
+      const v2 = drawState.v0 + sv * parts[1];
+      finalizeSketch({
+        kind: 'rect',
+        planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+        targetPartId: drawState.targetPartId,
+        uMin: Math.min(drawState.u0, u2), uMax: Math.max(drawState.u0, u2),
+        vMin: Math.min(drawState.v0, v2), vMax: Math.max(drawState.v0, v2),
+      });
+    }
+    return;
+  }
+
+  if (drawState && drawState.kind === 'circle') {
+    const r = parseLenMm(raw);
+    if (Number.isFinite(r) && r > 0.1) {
+      finalizeSketch({
+        kind: 'circle',
+        planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+        targetPartId: drawState.targetPartId,
+        u: drawState.u0, v: drawState.v0, radius: r,
+      });
+    }
+    return;
+  }
+
+  if (activeSketch || (activeTool === 'push_pull' && selectedFace)) {
+    const d = parseLenMm(raw);
+    if (Number.isFinite(d) && Math.abs(d) > 1e-4) {
+      ppDistInput.value = fmtLen(d);
+      await applyPushPull();
+    }
+    return;
+  }
+
+  if (moveState) {
+    const d = parseLenMm(raw);
+    if (Number.isFinite(d)) {
+      const dir = moveState.curDelta.length() > 1e-4
+        ? moveState.curDelta.clone().normalize()
+        : (moveState.axisLock === 'y' ? new THREE.Vector3(0, 1, 0) : moveState.axisLock === 'z' ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0));
+      await commitMove(dir.multiplyScalar(d));
+    }
+    return;
+  }
+
+  if (rotState && rotState.phase === 'angle') {
+    const deg = parseFloat(raw);
+    if (Number.isFinite(deg)) await commitRotate(deg);
+    return;
+  }
+
+  if (tapeState && tapeState.kind === 'guide') {
+    const d = parseLenMm(raw);
+    if (Number.isFinite(d)) {
+      const sign = tapeState.curDist < 0 ? -1 : 1;
+      const gOrigin = tapeState.startPt.clone().addScaledVector(tapeState.perpDir, sign * Math.abs(d));
+      constructionGuides.push({ id: `g_${nextLocalId++}`, origin: gOrigin, dir: tapeState.edgeDir.clone() });
+      renderGuides3D();
+      showToast(`Placed guide at ${fmtLenUnit(Math.abs(d))}`);
+      tapeState = null;
+      clearGroup(toolPreviewGroup);
+      setDragReadout(null);
+    }
+  }
+}
+
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+
+  const vcbActive = drawState || activeSketch || (activeTool === 'push_pull' && selectedFace) || moveState || (rotState && rotState.phase === 'angle') || (tapeState && tapeState.kind === 'guide');
+  if (vcbActive) {
+    if (/^[0-9.,\-"xX]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
+      vcbBuffer += e.key;
+      updateVcbPill();
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'Backspace' && vcbBuffer.length > 0) {
+      vcbBuffer = vcbBuffer.slice(0, -1);
+      updateVcbPill();
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'Enter' && vcbBuffer.length > 0) {
+      e.preventDefault();
+      commitVcbBuffer();
+      return;
+    }
+  }
+
+  if (moveState) {
+    if (e.key === 'ArrowRight') { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'x' ? null : 'x'; return; }
+    if (e.key === 'ArrowLeft')  { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'y' ? null : 'y'; return; }
+    if (e.key === 'ArrowUp')    { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'z' ? null : 'z'; return; }
+    if (e.key === 'Control')    { moveState.copy = !moveState.copy; showToast(moveState.copy ? 'Move: Copy ON' : 'Move: Copy OFF'); return; }
+  }
+
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
     if (e.shiftKey) apiCall('/api/redo', { method: 'POST' });
@@ -1100,13 +3472,30 @@ document.addEventListener('keydown', (e) => {
     apiCall('/api/redo', { method: 'POST' });
   } else if (e.key === 'Escape') {
     selectedFace = null;
+    clearActiveSketch();
+    cancelActiveToolOp();
     hideHuds();
     refreshHighlights();
     setTool('select');
+  } else if (e.key === ' ') {
+    e.preventDefault();
+    setTool('select');
+  } else if (e.key.toLowerCase() === 'r') {
+    setTool('rect');
+  } else if (e.key.toLowerCase() === 'c') {
+    setTool('circle');
   } else if (e.key.toLowerCase() === 'p') {
     setTool('push_pull');
-  } else if (e.key.toLowerCase() === 'c') {
-    setTool('cut');
+  } else if (e.key.toLowerCase() === 'm') {
+    setTool('move');
+  } else if (e.key.toLowerCase() === 'q') {
+    setTool('rotate');
+  } else if (e.key.toLowerCase() === 't') {
+    setTool('tape');
+  } else if (e.key.toLowerCase() === 'd') {
+    setTool('dim');
+  } else if (e.key.toLowerCase() === 'b') {
+    setTool('paint');
   } else if (e.key.toLowerCase() === 'h') {
     snapView('home');
   } else if (e.key.toLowerCase() === 'f') {
@@ -1115,6 +3504,67 @@ document.addEventListener('keydown', (e) => {
 });
 
 // Boot
+initPaintBucketUi();
 syncPrefsUi();
 setTool('push_pull');
 apiCall('/api/state');
+
+// ---- Refresh / Live Update Detector Button ----
+(function initVersionRefreshButton() {
+  const btn = document.getElementById('btn-refresh-ver');
+  const lbl = document.getElementById('ver-btn-label');
+  if (!btn) return;
+
+  async function hardRefresh() {
+    if (lbl) lbl.textContent = 'Updating...';
+    try {
+      await Promise.all([
+        fetch('/', { cache: 'reload' }),
+        fetch('/style.css', { cache: 'reload' }),
+        fetch('/app.js', { cache: 'reload' }),
+      ]);
+    } catch (_) {}
+    window.location.replace(window.location.pathname + '?v=' + Date.now());
+  }
+
+  btn.onclick = () => hardRefresh();
+
+  let baselineSig = null;
+  async function getAssetSig() {
+    const [a, b, c] = await Promise.all([
+      fetch('/app.js', { cache: 'no-store' }).then(r => r.text()),
+      fetch('/style.css', { cache: 'no-store' }).then(r => r.text()),
+      fetch('/', { cache: 'no-store' }).then(r => r.text()),
+    ]);
+    return `${a.length}:${a.slice(-64)}|${b.length}:${b.slice(-64)}|${c.length}:${c.slice(-64)}`;
+  }
+
+  getAssetSig().then(sig => { baselineSig = sig; }).catch(() => {});
+
+  setInterval(async () => {
+    if (document.hidden || !baselineSig) return;
+    try {
+      const sig = await getAssetSig();
+      if (sig !== baselineSig) {
+        btn.classList.add('update-ready');
+        if (lbl) lbl.textContent = 'Update ready';
+      }
+    } catch (_) {}
+  }, 5000);
+})();
+
+// ---- Gear Settings Popover ----
+(function initSettingsPopover() {
+  const btn = document.getElementById('btn-settings');
+  const pop = document.getElementById('settings-popover');
+  if (!btn || !pop) return;
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    pop.classList.toggle('hidden');
+  };
+  window.addEventListener('pointerdown', (e) => {
+    if (!pop.classList.contains('hidden') && !e.target.closest('.settings-wrap')) {
+      pop.classList.add('hidden');
+    }
+  });
+})();

@@ -21,6 +21,8 @@ jobs:
       - name: Run unit tests
         run: cargo test --locked
       - name: Build release binary
+        env:
+          CARGO_BUILD_JOBS: 2
         run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:
