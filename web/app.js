@@ -151,6 +151,8 @@ camera.up.set(0, 0, 1);
 camera.position.set(170, -170, 140);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.localClippingEnabled = true;
+const activeClippingPlanes = [];
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = false;
 viewportEl.appendChild(renderer.domElement);
@@ -952,6 +954,8 @@ function makePartMaterial(part) {
       polygonOffset: true,
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
+      clippingPlanes: activeClippingPlanes,
+      side: THREE.DoubleSide,
     });
   }
 
@@ -962,6 +966,8 @@ function makePartMaterial(part) {
     polygonOffset: true,
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 1,
+    clippingPlanes: activeClippingPlanes,
+    side: THREE.DoubleSide,
   });
 }
 
@@ -1309,11 +1315,62 @@ function clearPpPreview() {
   ppDragBadge.style.display = 'none';
 }
 
+function sampleSketchOutlineUV(sk) {
+  if (!sk) return [];
+  if (sk.kind === 'rect') {
+    return [[sk.uMin, sk.vMin], [sk.uMax, sk.vMin], [sk.uMax, sk.vMax], [sk.uMin, sk.vMax]];
+  }
+  if (sk.kind === 'circle') {
+    const pts = [];
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      pts.push([sk.u + Math.cos(a) * sk.radius, sk.v + Math.sin(a) * sk.radius]);
+    }
+    return pts;
+  }
+  if (sk.kind === 'polygon') {
+    return (sk.points || []).slice();
+  }
+  if (sk.kind === 'profile') {
+    const pts = [];
+    for (const seg of (sk.segments || [])) {
+      if (seg.kind === 'line') {
+        pts.push(seg.a);
+      } else if (seg.kind === 'arc') {
+        const steps = Math.max(6, Math.ceil(Math.abs(seg.sweep) / (Math.PI / 12)));
+        for (let i = 0; i < steps; i++) {
+          const a = seg.start + seg.sweep * (i / steps);
+          pts.push([seg.center[0] + seg.radius * Math.cos(a), seg.center[1] + seg.radius * Math.sin(a)]);
+        }
+      } else if (seg.kind === 'cubic') {
+        for (let i = 0; i < 12; i++) {
+          const t = i / 12, u = 1 - t;
+          pts.push([
+            u*u*u*seg.p0[0] + 3*u*u*t*seg.p1[0] + 3*u*t*t*seg.p2[0] + t*t*t*seg.p3[0],
+            u*u*u*seg.p0[1] + 3*u*u*t*seg.p1[1] + 3*u*t*t*seg.p2[1] + t*t*t*seg.p3[1],
+          ]);
+        }
+      }
+    }
+    return pts;
+  }
+  return [];
+}
+
+function sketchCentroidUV(sk) {
+  if (sk.kind === 'rect') return [(sk.uMin + sk.uMax) * 0.5, (sk.vMin + sk.vMax) * 0.5];
+  if (sk.kind === 'circle') return [sk.u, sk.v];
+  const pts = sampleSketchOutlineUV(sk);
+  if (!pts.length) return [0, 0];
+  let su = 0, sv = 0;
+  for (const p of pts) { su += p[0]; sv += p[1]; }
+  return [su / pts.length, sv / pts.length];
+}
+
 function getActivePpTarget() {
   if (activeSketch) {
     const sk = activeSketch;
-    const cu = sk.kind === 'rect' ? (sk.uMin + sk.uMax) * 0.5 : sk.u;
-    const cv = sk.kind === 'rect' ? (sk.vMin + sk.vMax) * 0.5 : sk.v;
+    const [cu, cv] = sketchCentroidUV(sk);
     const origin = sk.planeOrigin.clone()
       .addScaledVector(sk.uAxis, cu)
       .addScaledVector(sk.vAxis, cv);
@@ -1434,31 +1491,47 @@ function buildSketchExtrudePreview(sk, deltaMm, isNew) {
   if (Math.abs(deltaMm) < 0.05) return;
   let geom;
   const h = Math.abs(deltaMm);
-  const cu = sk.kind === 'rect' ? (sk.uMin + sk.uMax) * 0.5 : sk.u;
-  const cv = sk.kind === 'rect' ? (sk.vMin + sk.vMax) * 0.5 : sk.v;
-  if (sk.kind === 'rect') {
-    const w = Math.abs(sk.uMax - sk.uMin);
-    const d = Math.abs(sk.vMax - sk.vMin);
-    geom = new THREE.BoxGeometry(w, d, h);
-  } else {
-    geom = new THREE.CylinderGeometry(sk.radius, sk.radius, h, 36);
-    geom.rotateX(Math.PI / 2);
-  }
+  const [cu, cv] = sketchCentroidUV(sk);
   const color = deltaMm < 0 && sk.targetPartId && !isNew ? 0xef4444 : (isNew ? 0x2563eb : 0x10b981);
   const mat = new THREE.MeshStandardMaterial({
     color,
     transparent: true,
     opacity: 0.42,
     depthTest: true,
+    side: THREE.DoubleSide,
   });
-  ppPreviewMesh = new THREE.Mesh(geom, mat);
-  const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
-  ppPreviewMesh.quaternion.setFromRotationMatrix(m);
-  const center = sk.planeOrigin.clone()
-    .addScaledVector(sk.uAxis, cu)
-    .addScaledVector(sk.vAxis, cv)
-    .addScaledVector(sk.normal, deltaMm * 0.5);
-  ppPreviewMesh.position.copy(center);
+  if (sk.kind === 'rect') {
+    const w = Math.abs(sk.uMax - sk.uMin);
+    const d = Math.abs(sk.vMax - sk.vMin);
+    geom = new THREE.BoxGeometry(w, d, h);
+    ppPreviewMesh = new THREE.Mesh(geom, mat);
+    const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
+    ppPreviewMesh.quaternion.setFromRotationMatrix(m);
+    ppPreviewMesh.position.copy(sk.planeOrigin)
+      .addScaledVector(sk.uAxis, cu)
+      .addScaledVector(sk.vAxis, cv)
+      .addScaledVector(sk.normal, deltaMm * 0.5);
+  } else if (sk.kind === 'circle') {
+    geom = new THREE.CylinderGeometry(sk.radius, sk.radius, h, 36);
+    geom.rotateX(Math.PI / 2);
+    ppPreviewMesh = new THREE.Mesh(geom, mat);
+    const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
+    ppPreviewMesh.quaternion.setFromRotationMatrix(m);
+    ppPreviewMesh.position.copy(sk.planeOrigin)
+      .addScaledVector(sk.uAxis, cu)
+      .addScaledVector(sk.vAxis, cv)
+      .addScaledVector(sk.normal, deltaMm * 0.5);
+  } else {
+    const uvPts = sampleSketchOutlineUV(sk);
+    if (uvPts.length < 3) return;
+    const shape2 = new THREE.Shape(uvPts.map(p => new THREE.Vector2(p[0], p[1])));
+    geom = new THREE.ExtrudeGeometry(shape2, { depth: h, bevelEnabled: false });
+    ppPreviewMesh = new THREE.Mesh(geom, mat);
+    const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
+    ppPreviewMesh.quaternion.setFromRotationMatrix(m);
+    ppPreviewMesh.position.copy(sk.planeOrigin)
+      .addScaledVector(sk.normal, deltaMm < 0 ? deltaMm : 0);
+  }
   ppPreviewMesh.renderOrder = 940;
   scene.add(ppPreviewMesh);
 }
@@ -1566,8 +1639,12 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
   if (sk.kind === 'rect') {
     body.u_min = sk.uMin; body.u_max = sk.uMax;
     body.v_min = sk.vMin; body.v_max = sk.vMax;
-  } else {
+  } else if (sk.kind === 'circle') {
     body.u = sk.u; body.v = sk.v; body.radius = sk.radius;
+  } else if (sk.kind === 'polygon') {
+    body.points = sk.points;
+  } else if (sk.kind === 'profile') {
+    body.segments = sk.segments;
   }
   const before = appState ? appState.parts.length : 0;
   const ok = await apiCall('/api/sketch/extrude', { method: 'POST', body });
@@ -1756,7 +1833,7 @@ function renderSketchShape(sk, colorHex = 0x2563eb) {
       fill.renderOrder = 920;
       sketchGroup.add(fill);
     }
-  } else {
+  } else if (sk.kind === 'circle') {
     const segs = 48;
     for (let i = 0; i <= segs; i++) {
       const ang = (i / segs) * Math.PI * 2;
@@ -1775,6 +1852,24 @@ function renderSketchShape(sk, colorHex = 0x2563eb) {
         .addScaledVector(sk.uAxis, sk.u)
         .addScaledVector(sk.vAxis, sk.v)
         .addScaledVector(sk.normal, 0.12);
+      fill.renderOrder = 920;
+      sketchGroup.add(fill);
+    }
+  } else {
+    const uvPts = sampleSketchOutlineUV(sk);
+    for (const [u, v] of uvPts) {
+      pts.push(sk.planeOrigin.clone().addScaledVector(sk.uAxis, u).addScaledVector(sk.vAxis, v).addScaledVector(sk.normal, 0.15));
+    }
+    if (uvPts.length >= 3) {
+      pts.push(pts[0].clone());
+      const shape2 = new THREE.Shape(uvPts.map(p => new THREE.Vector2(p[0], p[1])));
+      const fill = new THREE.Mesh(
+        new THREE.ShapeGeometry(shape2),
+        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthTest: false })
+      );
+      const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
+      fill.quaternion.setFromRotationMatrix(m);
+      fill.position.copy(sk.planeOrigin).addScaledVector(sk.normal, 0.12);
       fill.renderOrder = 920;
       sketchGroup.add(fill);
     }
@@ -3262,6 +3357,7 @@ function initPaintBucketUi() {
 
 // ---- Pointer Move Handler for All Tools ----
 renderer.domElement.addEventListener('pointermove', (e) => {
+  if (typeof handleV013PointerMove === 'function' && handleV013PointerMove(e)) return;
   if (e.buttons !== 0 || ppDrag) return;
 
   if ((activeTool === 'rect' || activeTool === 'circle') && drawState) {
@@ -3435,7 +3531,10 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 });
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (e.button === 0) pointerDownXY = { x: e.clientX, y: e.clientY };
+  if (e.button === 0) {
+    pointerDownXY = { x: e.clientX, y: e.clientY };
+    if (typeof handleV013PointerDown === 'function') handleV013PointerDown(e);
+  }
 });
 
 renderer.domElement.addEventListener('pointerup', async (e) => {
@@ -3443,6 +3542,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   const distPx = Math.hypot(e.clientX - pointerDownXY.x, e.clientY - pointerDownXY.y);
   pointerDownXY = null;
   if (distPx > 5) return;
+
+  if (typeof handleV013PointerUp === 'function' && await handleV013PointerUp(e)) return;
 
   if (activeTool === 'paint') {
     const hit = pickFaceAtEvent(e);
@@ -3705,6 +3806,10 @@ function normalLabel(n) {
 function hideHuds() {
   hudPushPull.classList.add('hidden');
   if (activeTool !== 'paint') hudPaint.classList.add('hidden');
+  document.getElementById('hud-arc')?.classList.toggle('hidden', activeTool !== 'arc');
+  document.getElementById('hud-fillet')?.classList.toggle('hidden', activeTool !== 'fillet' && activeTool !== 'chamfer');
+  document.getElementById('hud-followme')?.classList.toggle('hidden', activeTool !== 'follow_me');
+  document.getElementById('hud-section')?.classList.toggle('hidden', activeTool !== 'section');
 }
 
 function syncPpModeUi() {
@@ -3727,7 +3832,7 @@ function openPushPullHud(sel) {
 }
 
 function openPushPullHudForSketch(sk) {
-  ppHudTitle.textContent = sk.kind === 'rect' ? 'Push / Pull Rect' : 'Push / Pull Circle';
+  ppHudTitle.textContent = sk.kind === 'rect' ? 'Push / Pull Rect' : sk.kind === 'circle' ? 'Push / Pull Circle' : 'Push / Pull Profile';
   ppNormalTag.textContent = normalLabel([sk.normal.x, sk.normal.y, sk.normal.z]);
   const defVal = toDisplay(10);
   ppSlider.min = toDisplay(-50);
@@ -3829,6 +3934,7 @@ function rebuildScene() {
         color: part.id === selectedPartId ? 0x1e3a8a : 0x334155,
         transparent: true,
         opacity: part.id === selectedPartId ? 0.85 : 0.45,
+        clippingPlanes: activeClippingPlanes,
       });
       edgesObj = new THREE.LineSegments(eGeom, eMat);
       edgesObj.visible = prefs.showEdges;
@@ -3846,6 +3952,7 @@ function rebuildScene() {
 
   rebuildSnapCache();
   refreshHighlights();
+  if (typeof refreshV013SceneOverlays === 'function') refreshV013SceneOverlays();
   if (!hasFittedOnce && appState.parts.length > 0) {
     hasFittedOnce = true;
     snapView('home');
@@ -4339,6 +4446,7 @@ function syncPrefsUi() {
 
 function cancelActiveToolOp() {
   drawState = null;
+  if (typeof cancelV013ToolState === 'function') cancelV013ToolState();
   resetMovePreview(); moveState = null;
   resetRotatePreview(); rotState = null;
   tapeState = null;
@@ -4356,6 +4464,9 @@ function setTool(tool) {
   activeTool = tool;
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
   hideHuds();
+  if (typeof onSetToolV013 === 'function' && onSetToolV013(tool)) {
+    return;
+  }
   if (tool === 'paint') {
     hudPaint.classList.remove('hidden');
     statusHintEl.textContent = 'Paint Bucket: Pick a Color or Material, then click any part in 3D.';
@@ -4596,6 +4707,8 @@ async function commitVcbBuffer() {
   updateVcbPill();
   if (!raw) return;
 
+  if (typeof handleV013Vcb === 'function' && await handleV013Vcb(raw)) return;
+
   if (drawState && drawState.kind === 'rect') {
     const parts = raw.split(/[,xX]+/).map(s => parseLenMm(s));
     if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1]) && parts[0] > 0.1 && parts[1] > 0.1) {
@@ -4686,9 +4799,9 @@ async function commitVcbBuffer() {
 document.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
 
-  const vcbActive = drawState || activeSketch || (activeTool === 'push_pull' && selectedFace) || moveState || (rotState && rotState.phase === 'angle') || (tapeState && tapeState.kind === 'guide') || (!tapeState && lastPlacedGuide);
+  const vcbActive = drawState || activeSketch || (activeTool === 'push_pull' && selectedFace) || moveState || (rotState && rotState.phase === 'angle') || (tapeState && tapeState.kind === 'guide') || (!tapeState && lastPlacedGuide) || (typeof isV013VcbActive === 'function' && isV013VcbActive());
   if (vcbActive) {
-    if (/^[0-9.,\-"xX]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
+    if (/^[0-9.,\-"'xXsSiImMnN/]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
       vcbBuffer += e.key;
       updateVcbPill();
       e.preventDefault();
@@ -4706,6 +4819,8 @@ document.addEventListener('keydown', (e) => {
       return;
     }
   }
+
+  if (typeof handleV013KeyDown === 'function' && handleV013KeyDown(e)) return;
 
   if (moveState) {
     if (e.key === 'ArrowRight') { e.preventDefault(); moveState.axisLock = moveState.axisLock === 'x' ? null : 'x'; return; }
@@ -4731,25 +4846,41 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === ' ') {
     e.preventDefault();
     setTool('select');
+  } else if (e.key.toLowerCase() === 'e') {
+    setTool('eraser');
+  } else if (e.key.toLowerCase() === 'l') {
+    setTool('line');
   } else if (e.key.toLowerCase() === 'r') {
-    setTool('rect');
+    setTool(e.shiftKey ? 'rot_rect' : 'rect');
   } else if (e.key.toLowerCase() === 'c') {
-    setTool('circle');
+    setTool(e.shiftKey ? 'polygon' : 'circle');
+  } else if (e.key.toLowerCase() === 'a') {
+    setTool('arc');
+  } else if (e.key.toLowerCase() === 'k') {
+    setTool('spline');
   } else if (e.key.toLowerCase() === 'p') {
     setTool('push_pull');
+  } else if (e.key.toLowerCase() === 'f') {
+    setTool(e.shiftKey ? 'follow_me' : 'offset');
+  } else if (e.key.toLowerCase() === 'g') {
+    setTool(e.shiftKey ? 'chamfer' : 'fillet');
   } else if (e.key.toLowerCase() === 'm') {
     setTool('move');
   } else if (e.key.toLowerCase() === 'q') {
     setTool('rotate');
+  } else if (e.key.toLowerCase() === 's') {
+    setTool('scale');
   } else if (e.key.toLowerCase() === 't') {
     setTool('tape');
   } else if (e.key.toLowerCase() === 'd') {
     setTool('dim');
   } else if (e.key.toLowerCase() === 'b') {
     setTool('paint');
+  } else if (e.key.toLowerCase() === 'x') {
+    setTool('section');
   } else if (e.key.toLowerCase() === 'h') {
     snapView('home');
-  } else if (e.key.toLowerCase() === 'f') {
+  } else if (e.key.toLowerCase() === 'z' && e.shiftKey) {
     fitView();
   }
 });
@@ -4819,3 +4950,1723 @@ apiCall('/api/state');
     }
   });
 })();
+
+// ============================================================================
+// ChipCAD v0.1.3 — SketchUp + SolidCraft 2D/3D Drawing & Modeling Suite
+// Tools: Line (L), Arc (A), Spline (K), Rotated Rectangle (Shift+R),
+//        Polygon (Shift+C), Offset (F), Follow Me (Shift+F),
+//        Fillet (G) / Chamfer (Shift+G), Scale (S), Eraser (E), Section (X)
+// ============================================================================
+
+const drawnSketches = [];
+const drawnSketchGroup = new THREE.Group();
+scene.add(drawnSketchGroup);
+
+const v013OverlayGroup = new THREE.Group();
+scene.add(v013OverlayGroup);
+
+let lineState = null;
+let arcMode = '2pt';
+let arcSegments = 24;
+let arcState = null;
+let splineState = null;
+let rotRectState = null;
+let polySides = 6;
+let polyState = null;
+let offsetState = null;
+let followMeState = { profile: null, path: null, pathLabel: '' };
+let fcState = { mode: 'fillet', partId: null, edges: [], allEdges: false };
+let scaleState = { partId: null, handles: [], dragging: null };
+let eraserDragging = false;
+let erasedPartIdsThisDrag = new Set();
+
+const sectionState = {
+  enabled: false,
+  showPlane: true,
+  axis: 'z',
+  origin: new THREE.Vector3(0, 0, 10),
+  normal: new THREE.Vector3(0, 0, -1),
+  threePlane: new THREE.Plane(new THREE.Vector3(0, 0, -1), 10),
+  visualGroup: new THREE.Group(),
+  draggingMove: null,
+};
+scene.add(sectionState.visualGroup);
+
+// ---- Toolbar Dropdown Wiring ----
+function closeAllToolbarMenus() {
+  document.querySelectorAll('.tb-menu').forEach(m => m.classList.add('hidden'));
+}
+document.querySelectorAll('.tb-caret').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const dd = document.getElementById(btn.dataset.dd);
+    const menu = dd?.querySelector('.tb-menu');
+    const wasHidden = menu?.classList.contains('hidden');
+    closeAllToolbarMenus();
+    if (wasHidden && menu) menu.classList.remove('hidden');
+  });
+});
+document.querySelectorAll('.tb-menu-item').forEach(item => {
+  item.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeAllToolbarMenus();
+    if (item.dataset.arcmode) {
+      arcMode = item.dataset.arcmode;
+      syncArcHudUi();
+    }
+    if (item.dataset.tool) setTool(item.dataset.tool);
+  });
+});
+window.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('.tb-dropdown')) closeAllToolbarMenus();
+});
+
+// ---- 2D Geometry Helpers ----
+function uvToWorld(sk, u, v, lift = 0.16) {
+  return sk.planeOrigin.clone()
+    .addScaledVector(sk.uAxis, u)
+    .addScaledVector(sk.vAxis, v)
+    .addScaledVector(sk.normal, lift);
+}
+
+function worldToUV(sk, pt) {
+  const rel = pt.clone().sub(sk.planeOrigin);
+  return [rel.dot(sk.uAxis), rel.dot(sk.vAxis)];
+}
+
+function snapUVStep(u, v, e, snap) {
+  if (!e.altKey && snap && !['endpoint', 'midpoint', 'face_center'].includes(snap.kind)) {
+    const step = prefs.units === 'in' ? 3.175 : 1.0;
+    return [Math.round(u / step) * step, Math.round(v / step) * step];
+  }
+  return [u, v];
+}
+
+function constrainUVToAxis(sk, prevUV, rawUV, axisLock, e) {
+  const pPrev = uvToWorld(sk, prevUV[0], prevUV[1], 0);
+  const pRaw = uvToWorld(sk, rawUV[0], rawUV[1], 0);
+  const delta = pRaw.clone().sub(pPrev);
+  let axisKey = axisLock;
+  if (!axisKey && !e?.altKey) {
+    axisKey = inferMoveAxis(pPrev, pRaw, delta);
+  }
+  if (!axisKey) return { uv: rawUV, axis: null };
+  const dir = axisKey === 'x' ? new THREE.Vector3(1, 0, 0) : axisKey === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+  if (Math.abs(dir.dot(sk.normal)) > 0.85) return { uv: rawUV, axis: null };
+  const proj = delta.dot(dir);
+  const pSnap = pPrev.clone().addScaledVector(dir, proj);
+  return { uv: worldToUV(sk, pSnap), axis: axisKey };
+}
+
+function signedArea2D(pts) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[(i + 1) % pts.length];
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return a * 0.5;
+}
+
+function offsetPolygonJS(points, dist) {
+  let pts = points.filter((p, i) => i === 0 || Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1]) > 1e-4);
+  if (pts.length >= 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 1e-4) pts.pop();
+  if (pts.length < 3) return null;
+  if (signedArea2D(pts) < 0) pts = pts.slice().reverse();
+  if (Math.abs(dist) < 1e-5) return pts;
+  const n = pts.length;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i + n - 1) % n], curr = pts[i], next = pts[(i + 1) % n];
+    const e1 = [curr[0] - prev[0], curr[1] - prev[1]];
+    const e2 = [next[0] - curr[0], next[1] - curr[1]];
+    const l1 = Math.hypot(e1[0], e1[1]), l2 = Math.hypot(e2[0], e2[1]);
+    if (l1 < 1e-7 || l2 < 1e-7) return null;
+    const n1 = [e1[1] / l1, -e1[0] / l1];
+    const n2 = [e2[1] / l2, -e2[0] / l2];
+    const bx = n1[0] + n2[0], by = n1[1] + n2[1];
+    const denom = n1[0] * n2[0] + n1[1] * n2[1] + 1;
+    let sc = Math.abs(denom) < 1e-5 ? dist : dist / denom;
+    const blen = Math.hypot(bx, by);
+    if (blen * Math.abs(sc) > Math.abs(dist) * 4 && blen > 1e-6) sc = Math.sign(sc) * Math.abs(dist) * 4 / blen;
+    out.push([curr[0] + bx * sc, curr[1] + by * sc]);
+  }
+  if (signedArea2D(out) <= 1e-4) return null;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const odx = pts[j][0] - pts[i][0], ody = pts[j][1] - pts[i][1];
+    const ndx = out[j][0] - out[i][0], ndy = out[j][1] - out[i][1];
+    if (odx * ndx + ody * ndy <= 1e-6) return null;
+  }
+  return out;
+}
+
+function computeCircleFrom3Pts(p0, p1, p2) {
+  const ax = p0[0], ay = p0[1], bx = p1[0], by = p1[1], cx = p2[0], cy = p2[1];
+  const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+  if (Math.abs(d) < 1e-6) return null;
+  const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+  const ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+  const uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+  const r = Math.hypot(ax - ux, ay - uy);
+  const a0 = Math.atan2(ay - uy, ax - ux);
+  const a1 = Math.atan2(by - uy, bx - ux);
+  const a2ang = Math.atan2(cy - uy, cx - ux);
+  let sweepCCW = (a2ang - a0 + Math.PI * 4) % (Math.PI * 2);
+  let midCCW = (a1 - a0 + Math.PI * 4) % (Math.PI * 2);
+  const sweep = midCCW <= sweepCCW ? sweepCCW : sweepCCW - Math.PI * 2;
+  return { center: [ux, uy], radius: r, start: a0, sweep };
+}
+
+function catmullRomToCubics(pts, closed) {
+  const n = pts.length;
+  if (n < 2) return [];
+  const segs = [];
+  const count = closed ? n : n - 1;
+  for (let i = 0; i < count; i++) {
+    const p0 = pts[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % n];
+    const p3 = pts[closed ? (i + 2) % n : Math.min(n - 1, i + 2)];
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+    segs.push({ kind: 'cubic', p0: p1, p1: c1, p2: c2, p3: p2 });
+  }
+  return segs;
+}
+
+// ---- Persistent Drawn Sketches Rendering & Persistence ----
+function renderDrawnSketches() {
+  clearGroup(drawnSketchGroup);
+  for (const sk of drawnSketches) {
+    const isSel = (followMeState.profile && followMeState.profile.id === sk.id) || (followMeState.path && followMeState.path.id === sk.id);
+    const col = isSel ? 0xf59e0b : (sk.closed ? 0x0ea5e9 : 0x6366f1);
+    let pts3 = [];
+    if (sk.closed) {
+      const uv = sampleSketchOutlineUV(sk);
+      pts3 = uv.map(([u, v]) => uvToWorld(sk, u, v, 0.14));
+      if (pts3.length >= 3) pts3.push(pts3[0].clone());
+    } else if (sk.worldPoints && sk.worldPoints.length >= 2) {
+      pts3 = sk.worldPoints.map(p => p.clone().addScaledVector(sk.normal, 0.14));
+    }
+    if (pts3.length >= 2) {
+      const ln = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(pts3),
+        new THREE.LineBasicMaterial({ color: col, depthTest: false })
+      );
+      ln.renderOrder = 910;
+      ln.userData.sketchId = sk.id;
+      drawnSketchGroup.add(ln);
+    }
+  }
+}
+
+function saveSceneMetaToServer() {
+  const meta = {
+    section: {
+      enabled: sectionState.enabled,
+      showPlane: sectionState.showPlane,
+      axis: sectionState.axis,
+      origin: [sectionState.origin.x, sectionState.origin.y, sectionState.origin.z],
+      normal: [sectionState.normal.x, sectionState.normal.y, sectionState.normal.z],
+    },
+    drawnCount: drawnSketches.length,
+  };
+  fetch('/api/scene/meta', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(meta),
+  }).catch(() => {});
+}
+
+// ---- Extract Planar Face Boundary Loop in Face Local (u,v) ----
+function extractFaceBoundarySketch(hit) {
+  if (!hit || !hit.face || !hit.face.normal) return null;
+  const entry = partMeshes.get(hit.partId);
+  if (!entry) return null;
+  const { triFaces, positions, indices } = entry;
+  const edgeCounts = new Map();
+  const edgeVerts = new Map();
+  const keyOf = (x, y, z) => Math.round(x * 100) + ',' + Math.round(y * 100) + ',' + Math.round(z * 100);
+  for (let t = 0; t < triFaces.length; t++) {
+    if (triFaces[t] !== hit.faceIndex) continue;
+    const vs = [0, 1, 2].map(k => {
+      const vi = indices[t * 3 + k] * 3;
+      return [positions[vi], positions[vi + 1], positions[vi + 2]];
+    });
+    for (let k = 0; k < 3; k++) {
+      const a = vs[k], b = vs[(k + 1) % 3];
+      const ka = keyOf(a[0], a[1], a[2]), kb = keyOf(b[0], b[1], b[2]);
+      const ek = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+      edgeCounts.set(ek, (edgeCounts.get(ek) || 0) + 1);
+      edgeVerts.set(ek, [a, b]);
+    }
+  }
+  const adj = new Map();
+  const ptByKey = new Map();
+  for (const [ek, cnt] of edgeCounts.entries()) {
+    if (cnt !== 1) continue;
+    const [a, b] = edgeVerts.get(ek);
+    const ka = keyOf(a[0], a[1], a[2]), kb = keyOf(b[0], b[1], b[2]);
+    ptByKey.set(ka, a); ptByKey.set(kb, b);
+    if (!adj.has(ka)) adj.set(ka, []);
+    if (!adj.has(kb)) adj.set(kb, []);
+    adj.get(ka).push(kb);
+    adj.get(kb).push(ka);
+  }
+  if (adj.size < 3) return null;
+  const visited = new Set();
+  let bestLoop = [];
+  for (const start of adj.keys()) {
+    if (visited.has(start)) continue;
+    const loop = [];
+    let cur = start, prev = null;
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      loop.push(ptByKey.get(cur));
+      const nbrs = adj.get(cur) || [];
+      const next = nbrs.find(n => n !== prev && !visited.has(n));
+      prev = cur; cur = next;
+    }
+    if (loop.length > bestLoop.length) bestLoop = loop;
+  }
+  if (bestLoop.length < 3) return null;
+  const basis = makePlaneBasis(hit.face.normal);
+  const c = hit.face.centroid;
+  const planeOrigin = new THREE.Vector3(c[0], c[1], c[2]);
+  const ptsUV = bestLoop.map(p => {
+    const v = new THREE.Vector3(p[0], p[1], p[2]).sub(planeOrigin);
+    return [v.dot(basis.u), v.dot(basis.v)];
+  });
+  return {
+    id: 'face_' + hit.partId + '_' + hit.faceIndex,
+    kind: 'polygon',
+    closed: true,
+    planeOrigin,
+    uAxis: basis.u,
+    vAxis: basis.v,
+    normal: basis.n,
+    targetPartId: hit.partId,
+    points: ptsUV,
+    worldPoints: bestLoop.map(p => new THREE.Vector3(p[0], p[1], p[2])),
+  };
+}
+
+// ---- Pick Closest 2D Drawn Sketch Near Cursor ----
+function pickDrawnSketchAtEvent(e) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  let best = null, bestDist = 18;
+  const all = activeSketch ? [activeSketch, ...drawnSketches] : drawnSketches;
+  for (const sk of all) {
+    let pts3 = [];
+    if (sk.closed || sk === activeSketch) {
+      pts3 = sampleSketchOutlineUV(sk).map(([u, v]) => uvToWorld(sk, u, v, 0.14));
+      if (pts3.length >= 3) pts3.push(pts3[0].clone());
+    } else if (sk.worldPoints) {
+      pts3 = sk.worldPoints;
+    }
+    for (let i = 0; i < pts3.length - 1; i++) {
+      const a = pts3[i].clone().project(camera);
+      const b = pts3[i + 1].clone().project(camera);
+      const ax = (a.x * 0.5 + 0.5) * rect.width, ay = (-a.y * 0.5 + 0.5) * rect.height;
+      const bx = (b.x * 0.5 + 0.5) * rect.width, by = (-b.y * 0.5 + 0.5) * rect.height;
+      const dx = bx - ax, dy = by - ay;
+      const l2 = dx * dx + dy * dy;
+      let t = l2 > 1e-4 ? ((mx - ax) * dx + (my - ay) * dy) / l2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(mx - (ax + t * dx), my - (ay + t * dy));
+      if (d < bestDist) { bestDist = d; best = sk; }
+    }
+  }
+  return best;
+}
+
+// ---- Pick Closest 3D Part Edge Near Cursor (for Fillet / Chamfer) ----
+function pickPartEdgeAtEvent(e) {
+  if (!appState) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  let best = null, bestDist = 14;
+  for (const part of appState.parts) {
+    if (!part.visible || !part.mesh || !part.mesh.edges) continue;
+    if (fcState.partId && part.id !== fcState.partId) continue;
+    const edges = part.mesh.edges;
+    for (let i = 0; i < edges.length; i += 6) {
+      const va = new THREE.Vector3(edges[i], edges[i + 1], edges[i + 2]);
+      const vb = new THREE.Vector3(edges[i + 3], edges[i + 4], edges[i + 5]);
+      const pa = va.clone().project(camera);
+      const pb = vb.clone().project(camera);
+      if (pa.z > 1 || pb.z > 1) continue;
+      const ax = (pa.x * 0.5 + 0.5) * rect.width, ay = (-pa.y * 0.5 + 0.5) * rect.height;
+      const bx = (pb.x * 0.5 + 0.5) * rect.width, by = (-pb.y * 0.5 + 0.5) * rect.height;
+      const dx = bx - ax, dy = by - ay;
+      const l2 = dx * dx + dy * dy;
+      let t = l2 > 1e-4 ? ((mx - ax) * dx + (my - ay) * dy) / l2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(mx - (ax + t * dx), my - (ay + t * dy));
+      if (d < bestDist) {
+        bestDist = d;
+        const mid = [(va.x + vb.x) * 0.5, (va.y + vb.y) * 0.5, (va.z + vb.z) * 0.5];
+        best = { partId: part.id, a: [va.x, va.y, va.z], b: [vb.x, vb.y, vb.z], mid };
+      }
+    }
+  }
+  return best;
+}
+
+// ---- Render Fillet/Chamfer Picked Edges ----
+function renderFilletChamferOverlay(hoverEdge = null) {
+  if (activeTool !== 'fillet' && activeTool !== 'chamfer') return;
+  clearGroup(v013OverlayGroup);
+  const drawEdge = (ed, col, radius = 0) => {
+    const ln = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...ed.a), new THREE.Vector3(...ed.b)]),
+      new THREE.LineBasicMaterial({ color: col, depthTest: false })
+    );
+    ln.renderOrder = 975;
+    v013OverlayGroup.add(ln);
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(Math.max(1.2, radius * 0.35), 10, 10),
+      new THREE.MeshBasicMaterial({ color: col, depthTest: false })
+    );
+    dot.position.set(...ed.mid);
+    dot.renderOrder = 976;
+    v013OverlayGroup.add(dot);
+  };
+  const val = parseLenMm(document.getElementById('fc-val')?.value || '3') || 3;
+  for (const ed of fcState.edges) drawEdge(ed, fcState.mode === 'fillet' ? 0x06b6d4 : 0xf59e0b, val);
+  if (hoverEdge) drawEdge(hoverEdge, 0x38bdf8, val * 0.8);
+}
+
+// ---- Scale (S) 26-Handle Bounding-Box Cage ----
+function rebuildScaleCage() {
+  clearGroup(v013OverlayGroup);
+  scaleState.handles = [];
+  if (activeTool !== 'scale') return;
+  const pid = selectedPartId || appState?.parts?.[0]?.id;
+  const part = appState?.parts?.find(p => p.id === pid && p.visible);
+  if (!part) return;
+  scaleState.partId = part.id;
+  const min = new THREE.Vector3(...part.bbox_min);
+  const max = new THREE.Vector3(...part.bbox_max);
+  const mid = min.clone().add(max).multiplyScalar(0.5);
+  const size = max.clone().sub(min);
+
+  const boxGeom = new THREE.BoxGeometry(Math.max(size.x, 0.1), Math.max(size.y, 0.1), Math.max(size.z, 0.1));
+  const wf = new THREE.LineSegments(
+    new THREE.EdgesGeometry(boxGeom),
+    new THREE.LineBasicMaterial({ color: 0xf59e0b, depthTest: false })
+  );
+  wf.position.copy(mid);
+  wf.renderOrder = 960;
+  v013OverlayGroup.add(wf);
+
+  const handleSize = Math.max(size.length() * 0.028, 2.2);
+  const hGeom = new THREE.BoxGeometry(handleSize, handleSize, handleSize);
+  for (const ix of [-1, 0, 1]) {
+    for (const iy of [-1, 0, 1]) {
+      for (const iz of [-1, 0, 1]) {
+        if (ix === 0 && iy === 0 && iz === 0) continue;
+        const nonZero = Math.abs(ix) + Math.abs(iy) + Math.abs(iz);
+        const kind = nonZero === 3 ? 'corner' : nonZero === 2 ? 'edge' : 'face';
+        const pos = new THREE.Vector3(
+          ix < 0 ? min.x : ix > 0 ? max.x : mid.x,
+          iy < 0 ? min.y : iy > 0 ? max.y : mid.y,
+          iz < 0 ? min.z : iz > 0 ? max.z : mid.z
+        );
+        const anchor = new THREE.Vector3(
+          ix < 0 ? max.x : ix > 0 ? min.x : mid.x,
+          iy < 0 ? max.y : iy > 0 ? min.y : mid.y,
+          iz < 0 ? max.z : iz > 0 ? min.z : mid.z
+        );
+        const col = kind === 'corner' ? 0x10b981 : kind === 'face' ? 0x22c55e : 0x84cc16;
+        const mesh = new THREE.Mesh(hGeom, new THREE.MeshBasicMaterial({ color: col, depthTest: false }));
+        mesh.position.copy(pos);
+        mesh.renderOrder = 980;
+        mesh.userData.scaleHandle = { ix, iy, iz, kind, pos, anchor, size: size.clone() };
+        v013OverlayGroup.add(mesh);
+        scaleState.handles.push(mesh);
+      }
+    }
+  }
+}
+
+async function commitScalePart(partId, origin, factors) {
+  const ok = await apiCall('/api/parts/' + partId + '/scale', {
+    method: 'POST',
+    body: {
+      origin: [origin.x, origin.y, origin.z],
+      factors: [factors[0], factors[1], factors[2]],
+    },
+  });
+  if (ok) {
+    const isMirror = factors.some(f => f < 0);
+    showToast(isMirror ? 'Mirrored / Flipped part' : 'Scaled (' + factors.map(f => f.toFixed(2)).join(', ') + ')');
+    rebuildScaleCage();
+  }
+}
+
+// ---- Section Plane (X) ----
+function applySectionPlane() {
+  activeClippingPlanes.length = 0;
+  if (sectionState.enabled) {
+    sectionState.threePlane.setFromNormalAndCoplanarPoint(sectionState.normal, sectionState.origin);
+    activeClippingPlanes.push(sectionState.threePlane);
+  }
+  for (const [, entry] of partMeshes.entries()) {
+    if (entry.mesh?.material) {
+      entry.mesh.material.clippingPlanes = activeClippingPlanes;
+      entry.mesh.material.needsUpdate = true;
+    }
+    if (entry.edges?.material) {
+      entry.edges.material.clippingPlanes = activeClippingPlanes;
+      entry.edges.material.needsUpdate = true;
+    }
+  }
+  renderSectionPlaneVisual();
+  saveSceneMetaToServer();
+}
+
+function renderSectionPlaneVisual() {
+  clearGroup(sectionState.visualGroup);
+  if (!sectionState.enabled || !sectionState.showPlane) return;
+  const size = 220;
+  const basis = makePlaneBasis([sectionState.normal.x, sectionState.normal.y, sectionState.normal.z]);
+  const m = new THREE.Matrix4().makeBasis(basis.u, basis.v, basis.n);
+  const planeMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(size, size),
+    new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false })
+  );
+  planeMesh.quaternion.setFromRotationMatrix(m);
+  planeMesh.position.copy(sectionState.origin);
+  planeMesh.userData.isSectionPlane = true;
+  sectionState.visualGroup.add(planeMesh);
+
+  const half = size * 0.5;
+  const corners = [
+    [-half, -half], [half, -half], [half, half], [-half, half], [-half, -half]
+  ].map(([u, v]) => sectionState.origin.clone().addScaledVector(basis.u, u).addScaledVector(basis.v, v));
+  const border = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(corners),
+    new THREE.LineBasicMaterial({ color: 0xf97316, depthTest: false })
+  );
+  border.renderOrder = 955;
+  sectionState.visualGroup.add(border);
+
+  const arrowEnd = sectionState.origin.clone().addScaledVector(sectionState.normal, 25);
+  const arrowLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([sectionState.origin.clone(), arrowEnd]),
+    new THREE.LineBasicMaterial({ color: 0xf97316, depthTest: false })
+  );
+  arrowLine.renderOrder = 956;
+  sectionState.visualGroup.add(arrowLine);
+}
+
+// ---- HUD Event Wiring ----
+function syncArcHudUi() {
+  document.querySelectorAll('#hud-arc [data-arcmode]').forEach(b => b.classList.toggle('active', b.dataset.arcmode === arcMode));
+  const inp = document.getElementById('arc-segs');
+  if (inp) inp.value = String(arcSegments);
+}
+document.querySelectorAll('#hud-arc [data-arcmode]').forEach(b => {
+  b.onclick = () => { arcMode = b.dataset.arcmode; arcState = null; clearGroup(toolPreviewGroup); syncArcHudUi(); };
+});
+document.getElementById('arc-segs')?.addEventListener('change', (e) => {
+  const n = parseInt(e.target.value, 10);
+  if (n >= 4 && n <= 128) arcSegments = n;
+});
+document.getElementById('arc-close')?.addEventListener('click', () => setTool('select'));
+
+function syncFilletHudUi() {
+  document.getElementById('fc-hud-title').textContent = fcState.mode === 'fillet' ? 'Fillet Edges' : 'Chamfer Edges';
+  document.getElementById('fc-val-lbl').innerHTML = (fcState.mode === 'fillet' ? 'Radius' : 'Dist') + ' (<span class="u-lbl">' + prefs.units + '</span>)';
+  document.getElementById('fc-mode-fillet')?.classList.toggle('active', fcState.mode === 'fillet');
+  document.getElementById('fc-mode-chamfer')?.classList.toggle('active', fcState.mode === 'chamfer');
+  const cnt = fcState.allEdges ? 'All edges selected' : fcState.edges.length + ' edge' + (fcState.edges.length === 1 ? '' : 's') + ' picked';
+  document.getElementById('fc-count').textContent = cnt;
+}
+document.querySelectorAll('[data-fcmode]').forEach(b => {
+  b.onclick = () => { fcState.mode = b.dataset.fcmode; activeTool = fcState.mode; syncFilletHudUi(); renderFilletChamferOverlay(); };
+});
+document.getElementById('fc-all')?.addEventListener('click', () => {
+  const pid = fcState.partId || selectedPartId || appState?.parts?.[0]?.id;
+  if (!pid) { showToast('No part available', true); return; }
+  fcState.partId = pid;
+  fcState.allEdges = !fcState.allEdges;
+  syncFilletHudUi();
+});
+document.getElementById('fc-clear')?.addEventListener('click', () => {
+  fcState.edges = []; fcState.allEdges = false; fcState.partId = null;
+  syncFilletHudUi(); renderFilletChamferOverlay();
+});
+async function applyFilletOrChamfer() {
+  const pid = fcState.partId || selectedPartId || appState?.parts?.[0]?.id;
+  if (!pid) { showToast('Select a part or click edge(s) first', true); return; }
+  const valMm = parseLenMm(document.getElementById('fc-val')?.value || '');
+  if (!Number.isFinite(valMm) || valMm <= 1e-3) { showToast('Enter a positive radius/distance', true); return; }
+  if (!fcState.allEdges && fcState.edges.length === 0) { showToast('Click one or more edges, or click All Edges', true); return; }
+  const ep = fcState.mode === 'fillet' ? '/api/parts/' + pid + '/fillet' : '/api/parts/' + pid + '/chamfer';
+  const body = fcState.mode === 'fillet'
+    ? { edge_points: fcState.edges.map(e => e.mid), all_edges: fcState.allEdges, radius: valMm }
+    : { edge_points: fcState.edges.map(e => e.mid), all_edges: fcState.allEdges, distance: valMm };
+  const ok = await apiCall(ep, { method: 'POST', body });
+  if (ok) {
+    showToast((fcState.mode === 'fillet' ? 'Fillet' : 'Chamfer') + ' (' + fmtLenUnit(valMm) + ') applied');
+    fcState.edges = []; fcState.allEdges = false;
+    syncFilletHudUi(); renderFilletChamferOverlay();
+  }
+}
+document.getElementById('fc-apply')?.addEventListener('click', applyFilletOrChamfer);
+document.getElementById('fc-close')?.addEventListener('click', () => setTool('select'));
+
+function syncFollowMeHud() {
+  const st = document.getElementById('fm-status');
+  const btn = document.getElementById('fm-run');
+  if (!followMeState.profile) {
+    st.textContent = 'Step 1: Click a closed 2D profile (or any planar face).';
+    btn.disabled = true;
+  } else if (!followMeState.path) {
+    st.textContent = 'Step 2: Click a path (drawn Line/Arc/Spline chain or face perimeter).';
+    btn.disabled = true;
+  } else {
+    st.textContent = 'Ready: Profile + ' + followMeState.pathLabel;
+    btn.disabled = false;
+  }
+  renderDrawnSketches();
+}
+document.getElementById('fm-reset')?.addEventListener('click', () => {
+  followMeState = { profile: null, path: null, pathLabel: '' };
+  syncFollowMeHud();
+});
+document.getElementById('fm-close')?.addEventListener('click', () => setTool('select'));
+document.getElementById('fm-run')?.addEventListener('click', async () => {
+  const prof = followMeState.profile;
+  const path = followMeState.path;
+  if (!prof || !path || !path.length) return;
+  const body = {
+    shape: prof.kind,
+    plane_origin: [prof.planeOrigin.x, prof.planeOrigin.y, prof.planeOrigin.z],
+    u_axis: [prof.uAxis.x, prof.uAxis.y, prof.uAxis.z],
+    v_axis: [prof.vAxis.x, prof.vAxis.y, prof.vAxis.z],
+    normal: [prof.normal.x, prof.normal.y, prof.normal.z],
+    path,
+  };
+  if (prof.kind === 'rect') { body.u_min = prof.uMin; body.u_max = prof.uMax; body.v_min = prof.vMin; body.v_max = prof.vMax; }
+  else if (prof.kind === 'circle') { body.u = prof.u; body.v = prof.v; body.radius = prof.radius; }
+  else if (prof.kind === 'polygon') { body.points = prof.points; }
+  else if (prof.kind === 'profile') { body.segments = prof.segments; }
+  const ok = await apiCall('/api/sketch/sweep', { method: 'POST', body });
+  if (ok) {
+    showToast('Follow Me sweep created');
+    followMeState = { profile: null, path: null, pathLabel: '' };
+    syncFollowMeHud();
+  }
+});
+
+// Section Plane HUD wiring
+document.querySelectorAll('[data-secaxis]').forEach(b => {
+  b.onclick = () => {
+    const ax = b.dataset.secaxis;
+    sectionState.axis = ax;
+    document.querySelectorAll('[data-secaxis]').forEach(x => x.classList.toggle('active', x.dataset.secaxis === ax));
+    if (ax === 'x') { sectionState.normal.set(-1, 0, 0); sectionState.origin.set(parseFloat(document.getElementById('sec-slider').value) || 0, 0, 0); }
+    else if (ax === 'y') { sectionState.normal.set(0, -1, 0); sectionState.origin.set(0, parseFloat(document.getElementById('sec-slider').value) || 0, 0); }
+    else if (ax === 'z') { sectionState.normal.set(0, 0, -1); sectionState.origin.set(0, 0, parseFloat(document.getElementById('sec-slider').value) || 10); }
+    else { showToast('Click any 3D face to align Section Plane'); return; }
+    sectionState.enabled = true;
+    document.getElementById('sec-active').checked = true;
+    applySectionPlane();
+  };
+});
+document.getElementById('sec-slider')?.addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value) || 0;
+  sectionState.origin.copy(sectionState.normal).multiplyScalar(-v);
+  sectionState.enabled = true;
+  document.getElementById('sec-active').checked = true;
+  applySectionPlane();
+});
+document.getElementById('sec-active')?.addEventListener('change', (e) => {
+  sectionState.enabled = e.target.checked;
+  applySectionPlane();
+});
+document.getElementById('sec-show')?.addEventListener('change', (e) => {
+  sectionState.showPlane = e.target.checked;
+  renderSectionPlaneVisual();
+  saveSceneMetaToServer();
+});
+document.getElementById('sec-flip')?.addEventListener('click', () => {
+  sectionState.normal.negate();
+  applySectionPlane();
+});
+document.getElementById('sec-move')?.addEventListener('click', () => {
+  sectionState.enabled = true;
+  sectionState.showPlane = true;
+  applySectionPlane();
+  setTool('move');
+  showToast('Move (M): Click the orange Section Plane to drag it along its normal');
+});
+document.getElementById('sec-close')?.addEventListener('click', () => setTool('select'));
+
+// ---- Hook Callbacks Called by Main app.js ----
+function cancelV013ToolState() {
+  lineState = null;
+  arcState = null;
+  splineState = null;
+  rotRectState = null;
+  polyState = null;
+  offsetState = null;
+  sectionState.draggingMove = null;
+  if (scaleState.dragging) {
+    const entry = partMeshes.get(scaleState.dragging.partId);
+    if (entry?.mesh) { entry.mesh.scale.set(1, 1, 1); entry.mesh.position.set(0, 0, 0); }
+    scaleState.dragging = null;
+    controls.enabled = true;
+  }
+  eraserDragging = false;
+  erasedPartIdsThisDrag.clear();
+  clearGroup(v013OverlayGroup);
+}
+
+function refreshV013SceneOverlays() {
+  renderDrawnSketches();
+  if (activeTool === 'scale') rebuildScaleCage();
+  if (activeTool === 'fillet' || activeTool === 'chamfer') renderFilletChamferOverlay();
+  if (sectionState.enabled) renderSectionPlaneVisual();
+}
+
+function onSetToolV013(tool) {
+  if (tool === 'line') {
+    statusHintEl.textContent = 'Line (L): Click start point on ground or face. Arrow keys lock X/Y/Z, type length + Enter, close loop for Push/Pull.';
+    return true;
+  }
+  if (tool === 'arc') {
+    document.getElementById('hud-arc')?.classList.remove('hidden');
+    syncArcHudUi();
+    statusHintEl.textContent = 'Arc (A): 2-Point default (start, end, bulge). Type radius or 24s for segments.';
+    return true;
+  }
+  if (tool === 'spline') {
+    statusHintEl.textContent = 'Spline (K): Click control points on ground or face. Click first point to close profile, or press Enter for open curve.';
+    return true;
+  }
+  if (tool === 'rot_rect') {
+    statusHintEl.textContent = 'Rotated Rectangle (Shift+R): Click base start, base end/angle, then width (or type W, L + Enter).';
+    return true;
+  }
+  if (tool === 'polygon') {
+    statusHintEl.textContent = 'Polygon (Shift+C): ' + polySides + ' sides. Click center, drag radius (type 8s for sides or radius + Enter).';
+    return true;
+  }
+  if (tool === 'offset') {
+    statusHintEl.textContent = 'Offset (F): Click any closed sketch or planar face, drag inward/outward, click or type distance + Enter.';
+    return true;
+  }
+  if (tool === 'follow_me') {
+    document.getElementById('hud-followme')?.classList.remove('hidden');
+    syncFollowMeHud();
+    statusHintEl.textContent = 'Follow Me (Shift+F): Click a closed profile, then click a path (drawn curve or face perimeter).';
+    return true;
+  }
+  if (tool === 'fillet' || tool === 'chamfer') {
+    fcState.mode = tool;
+    document.getElementById('hud-fillet')?.classList.remove('hidden');
+    syncFilletHudUi();
+    renderFilletChamferOverlay();
+    statusHintEl.textContent = (tool === 'fillet' ? 'Fillet (G)' : 'Chamfer (Shift+G)') + ': Click 3D edges (or All Edges), type radius/distance + Enter.';
+    return true;
+  }
+  if (tool === 'scale') {
+    rebuildScaleCage();
+    statusHintEl.textContent = 'Scale (S): Drag corner (uniform), face center (1-axis), or edge (2-axis). Type factor (2, -1 mirror) or length (12in, 100mm).';
+    return true;
+  }
+  if (tool === 'eraser') {
+    statusHintEl.textContent = 'Eraser (E): Click or drag-sweep over sketches, guides, dimensions, or parts to delete.';
+    return true;
+  }
+  if (tool === 'section') {
+    sectionState.enabled = true;
+    document.getElementById('sec-active').checked = true;
+    document.getElementById('hud-section')?.classList.remove('hidden');
+    applySectionPlane();
+    statusHintEl.textContent = 'Section Plane (X): Align to X/Y/Z or click any face. Use Move (M) or slider to slide cut.';
+    return true;
+  }
+  return false;
+}
+
+function isV013VcbActive() {
+  return !!(lineState || arcState || rotRectState || polyState || offsetState ||
+    activeTool === 'polygon' || activeTool === 'arc' || activeTool === 'fillet' || activeTool === 'chamfer' ||
+    (activeTool === 'scale' && (scaleState.dragging || scaleState.partId)));
+}
+
+function handleV013KeyDown(e) {
+  if (lineState) {
+    if (e.key === 'ArrowRight') { e.preventDefault(); lineState.axisLock = lineState.axisLock === 'x' ? null : 'x'; return true; }
+    if (e.key === 'ArrowLeft')  { e.preventDefault(); lineState.axisLock = lineState.axisLock === 'y' ? null : 'y'; return true; }
+    if (e.key === 'ArrowUp')    { e.preventDefault(); lineState.axisLock = lineState.axisLock === 'z' ? null : 'z'; return true; }
+    if (e.key === 'Enter' && !vcbBuffer) {
+      e.preventDefault();
+      finishOpenLineChain();
+      return true;
+    }
+  }
+  if (splineState && e.key === 'Enter' && !vcbBuffer) {
+    e.preventDefault();
+    finishSpline(false);
+    return true;
+  }
+  if (splineState && e.key.toLowerCase() === 'c' && splineState.ptsUV.length >= 3) {
+    e.preventDefault();
+    finishSpline(true);
+    return true;
+  }
+  if (rotRectState) {
+    if (e.key === 'ArrowRight') { e.preventDefault(); rotRectState.axisLock = rotRectState.axisLock === 'x' ? null : 'x'; return true; }
+    if (e.key === 'ArrowLeft')  { e.preventDefault(); rotRectState.axisLock = rotRectState.axisLock === 'y' ? null : 'y'; return true; }
+    if (e.key === 'ArrowUp')    { e.preventDefault(); rotRectState.axisLock = rotRectState.axisLock === 'z' ? null : 'z'; return true; }
+  }
+  return false;
+}
+
+function finishOpenLineChain() {
+  if (!lineState || lineState.ptsUV.length < 2) { lineState = null; clearGroup(toolPreviewGroup); return; }
+  const wp = lineState.ptsUV.map(([u, v]) => uvToWorld(lineState, u, v, 0));
+  const pathSegs = [];
+  for (let i = 0; i < wp.length - 1; i++) {
+    pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
+  }
+  drawnSketches.push({
+    id: 'sk_' + (nextLocalId++),
+    kind: 'polyline',
+    closed: false,
+    planeOrigin: lineState.planeOrigin, uAxis: lineState.uAxis, vAxis: lineState.vAxis, normal: lineState.normal,
+    worldPoints: wp,
+    pathSegs,
+  });
+  lineState = null;
+  clearGroup(toolPreviewGroup);
+  setDragReadout(null);
+  renderDrawnSketches();
+  showToast('Saved open Line path (usable for Follow Me)');
+}
+
+function finishClosedLineLoop() {
+  if (!lineState || lineState.ptsUV.length < 3) return;
+  const sk = {
+    id: 'sk_' + (nextLocalId++),
+    kind: 'polygon',
+    closed: true,
+    planeOrigin: lineState.planeOrigin, uAxis: lineState.uAxis, vAxis: lineState.vAxis, normal: lineState.normal,
+    targetPartId: lineState.targetPartId,
+    points: lineState.ptsUV.slice(),
+  };
+  drawnSketches.push(sk);
+  lineState = null;
+  clearGroup(toolPreviewGroup);
+  renderDrawnSketches();
+  finalizeSketch(sk);
+}
+
+function finishSpline(closed) {
+  if (!splineState || splineState.ptsUV.length < (closed ? 3 : 2)) { splineState = null; clearGroup(toolPreviewGroup); return; }
+  const segs = catmullRomToCubics(splineState.ptsUV, closed);
+  if (closed) {
+    const sk = {
+      id: 'sk_' + (nextLocalId++),
+      kind: 'profile',
+      closed: true,
+      planeOrigin: splineState.planeOrigin, uAxis: splineState.uAxis, vAxis: splineState.vAxis, normal: splineState.normal,
+      targetPartId: splineState.targetPartId,
+      segments: segs,
+    };
+    drawnSketches.push(sk);
+    splineState = null;
+    clearGroup(toolPreviewGroup);
+    renderDrawnSketches();
+    finalizeSketch(sk);
+  } else {
+    const wp = [];
+    for (const seg of segs) {
+      for (let i = 0; i < 10; i++) {
+        const t = i / 10, u = 1 - t;
+        const cu = u*u*u*seg.p0[0] + 3*u*u*t*seg.p1[0] + 3*u*t*t*seg.p2[0] + t*t*t*seg.p3[0];
+        const cv = u*u*u*seg.p0[1] + 3*u*u*t*seg.p1[1] + 3*u*t*t*seg.p2[1] + t*t*t*seg.p3[1];
+        wp.push(uvToWorld(splineState, cu, cv, 0));
+      }
+    }
+    const last = splineState.ptsUV[splineState.ptsUV.length - 1];
+    wp.push(uvToWorld(splineState, last[0], last[1], 0));
+    const pathSegs = [];
+    for (let i = 0; i < wp.length - 1; i++) {
+      pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
+    }
+    drawnSketches.push({
+      id: 'sk_' + (nextLocalId++),
+      kind: 'spline',
+      closed: false,
+      planeOrigin: splineState.planeOrigin, uAxis: splineState.uAxis, vAxis: splineState.vAxis, normal: splineState.normal,
+      worldPoints: wp,
+      pathSegs,
+    });
+    splineState = null;
+    clearGroup(toolPreviewGroup);
+    setDragReadout(null);
+    renderDrawnSketches();
+    showToast('Saved open Spline path (usable for Follow Me)');
+  }
+}
+
+function handleV013PointerDown(e) {
+  if (activeTool === 'move' && sectionState.enabled && sectionState.showPlane) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(sectionState.visualGroup.children, true);
+    if (hits.length) {
+      const startT = rayAxisParam(e, sectionState.origin, sectionState.normal);
+      sectionState.draggingMove = { startT, startOrigin: sectionState.origin.clone(), pointerId: e.pointerId };
+      controls.enabled = false;
+      e.stopImmediatePropagation();
+      return;
+    }
+  }
+
+  if (activeTool === 'scale' && scaleState.handles.length) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(scaleState.handles, false);
+    if (hits.length) {
+      const h = hits[0].object.userData.scaleHandle;
+      const dir = h.pos.clone().sub(h.anchor);
+      const baseDist = Math.max(dir.length(), 1e-3);
+      const axisDir = dir.clone().normalize();
+      const startT = rayAxisParam(e, h.anchor, axisDir);
+      scaleState.dragging = {
+        partId: scaleState.partId,
+        handle: h,
+        axisDir,
+        baseDist,
+        startT,
+        factors: [1, 1, 1],
+      };
+      controls.enabled = false;
+      e.stopImmediatePropagation();
+      return;
+    }
+  }
+
+  if (activeTool === 'eraser') {
+    eraserDragging = true;
+    erasedPartIdsThisDrag.clear();
+    controls.enabled = false;
+    eraseAtEvent(e);
+  }
+}
+
+async function eraseAtEvent(e) {
+  const sk = pickDrawnSketchAtEvent(e);
+  if (sk) {
+    if (sk === activeSketch) clearActiveSketch();
+    const idx = drawnSketches.indexOf(sk);
+    if (idx !== -1) drawnSketches.splice(idx, 1);
+    renderDrawnSketches();
+    showToast('Erased sketch');
+    return true;
+  }
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  for (let i = constructionGuides.length - 1; i >= 0; i--) {
+    const g = constructionGuides[i];
+    const p1 = g.origin.clone().addScaledVector(g.dir, -500).project(camera);
+    const p2 = g.origin.clone().addScaledVector(g.dir, 500).project(camera);
+    const ax = (p1.x * 0.5 + 0.5) * rect.width, ay = (-p1.y * 0.5 + 0.5) * rect.height;
+    const bx = (p2.x * 0.5 + 0.5) * rect.width, by = (-p2.y * 0.5 + 0.5) * rect.height;
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    let t = l2 > 1e-4 ? ((mx - ax) * dx + (my - ay) * dy) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    if (Math.hypot(mx - (ax + t * dx), my - (ay + t * dy)) < 12) {
+      constructionGuides.splice(i, 1);
+      renderGuides3D();
+      showToast('Erased guide');
+      return true;
+    }
+  }
+  for (let i = placedDims.length - 1; i >= 0; i--) {
+    const d = placedDims[i];
+    const mid = d.p1.clone().add(d.p2).multiplyScalar(0.5).add(d.offsetVec || new THREE.Vector3()).project(camera);
+    const sx = (mid.x * 0.5 + 0.5) * rect.width, sy = (-mid.y * 0.5 + 0.5) * rect.height;
+    if (Math.hypot(mx - sx, my - sy) < 24) {
+      placedDims.splice(i, 1);
+      updateDimensionOverlays();
+      showToast('Erased dimension');
+      return true;
+    }
+  }
+  const hit = pickFaceAtEvent(e);
+  if (hit && !erasedPartIdsThisDrag.has(hit.partId)) {
+    erasedPartIdsThisDrag.add(hit.partId);
+    await apiCall('/api/parts/' + hit.partId, { method: 'DELETE' });
+    showToast('Erased part (Ctrl+Z to undo)');
+    return true;
+  }
+  return false;
+}
+
+window.addEventListener('pointerup', async () => {
+  if (sectionState.draggingMove) {
+    sectionState.draggingMove = null;
+    controls.enabled = true;
+    saveSceneMetaToServer();
+    return;
+  }
+  if (scaleState.dragging) {
+    const d = scaleState.dragging;
+    scaleState.dragging = null;
+    controls.enabled = true;
+    setDragReadout(null);
+    const entry = partMeshes.get(d.partId);
+    if (entry?.mesh) { entry.mesh.scale.set(1, 1, 1); entry.mesh.position.set(0, 0, 0); }
+    const [sx, sy, sz] = d.factors;
+    if (Math.abs(sx - 1) > 1e-3 || Math.abs(sy - 1) > 1e-3 || Math.abs(sz - 1) > 1e-3) {
+      await commitScalePart(d.partId, d.handle.anchor, d.factors);
+    }
+    return;
+  }
+  if (eraserDragging) {
+    eraserDragging = false;
+    erasedPartIdsThisDrag.clear();
+    controls.enabled = true;
+  }
+});
+
+function handleV013PointerMove(e) {
+  if (sectionState.draggingMove) {
+    const t = rayAxisParam(e, sectionState.draggingMove.startOrigin, sectionState.normal);
+    const delta = t - sectionState.draggingMove.startT;
+    sectionState.origin.copy(sectionState.draggingMove.startOrigin).addScaledVector(sectionState.normal, delta);
+    applySectionPlane();
+    setDragReadout('Section: ' + fmtLenUnit(sectionState.origin.dot(sectionState.normal) * -1), e);
+    return true;
+  }
+
+  if (scaleState.dragging) {
+    const d = scaleState.dragging;
+    const t = rayAxisParam(e, d.handle.anchor, d.axisDir);
+    let factor = (t - d.startT + d.baseDist) / d.baseDist;
+    if (!e.altKey) factor = Math.round(factor * 20) / 20;
+    if (Math.abs(factor) < 0.05) factor = factor < 0 ? -0.05 : 0.05;
+    const h = d.handle;
+    const sx = h.kind === 'corner' || h.ix !== 0 ? factor : 1;
+    const sy = h.kind === 'corner' || h.iy !== 0 ? factor : 1;
+    const sz = h.kind === 'corner' || h.iz !== 0 ? factor : 1;
+    d.factors = [sx, sy, sz];
+    const entry = partMeshes.get(d.partId);
+    if (entry?.mesh) {
+      entry.mesh.scale.set(sx, sy, sz);
+      entry.mesh.position.set(
+        h.anchor.x * (1 - sx),
+        h.anchor.y * (1 - sy),
+        h.anchor.z * (1 - sz)
+      );
+    }
+    setDragReadout((factor < 0 ? 'Mirror ' : 'Scale ') + factor.toFixed(2) + 'x', e);
+    return true;
+  }
+
+  if (activeTool === 'eraser' && eraserDragging) {
+    eraseAtEvent(e);
+    return true;
+  }
+
+  if (e.buttons !== 0 || ppDrag) return false;
+
+  if (activeTool === 'line') {
+    const snap = lineState
+      ? findSnap(e, { planeOrigin: lineState.planeOrigin, planeNormal: lineState.normal })
+      : findSnap(e);
+    showSnapVisual(snap, e);
+    if (!lineState || !snap) return true;
+    const raw = snapUVStep(...worldToUV(lineState, snap.pos), e, snap);
+    const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
+    const { uv, axis } = constrainUVToAxis(lineState, prev, raw, lineState.axisLock, e);
+    lineState.curUV = uv;
+    clearGroup(toolPreviewGroup);
+    const pts3 = lineState.ptsUV.map(([u, v]) => uvToWorld(lineState, u, v, 0.18));
+    pts3.push(uvToWorld(lineState, uv[0], uv[1], 0.18));
+    const col = axis ? MOVE_AXIS_INFO[axis].color : 0x2563eb;
+    const ln = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts3),
+      new THREE.LineBasicMaterial({ color: col, depthTest: false })
+    );
+    ln.renderOrder = 965;
+    toolPreviewGroup.add(ln);
+    const dist = Math.hypot(uv[0] - prev[0], uv[1] - prev[1]);
+    const closeHint = lineState.ptsUV.length >= 3 && Math.hypot(uv[0] - lineState.ptsUV[0][0], uv[1] - lineState.ptsUV[0][1]) < 4 ? ' · Close Loop!' : '';
+    setDragReadout('Line: ' + fmtLenUnit(dist) + (axis ? ' · ' + MOVE_AXIS_INFO[axis].label : '') + closeHint, e);
+    return true;
+  }
+
+  if (activeTool === 'arc') {
+    const snap = arcState
+      ? findSnap(e, { planeOrigin: arcState.planeOrigin, planeNormal: arcState.normal })
+      : findSnap(e);
+    showSnapVisual(snap, e);
+    if (!arcState || !snap) return true;
+    const uv = snapUVStep(...worldToUV(arcState, snap.pos), e, snap);
+    clearGroup(toolPreviewGroup);
+    if (arcState.phase === 1) {
+      const p0 = uvToWorld(arcState, arcState.p0[0], arcState.p0[1], 0.18);
+      const p1 = uvToWorld(arcState, uv[0], uv[1], 0.18);
+      toolPreviewGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([p0, p1]), new THREE.LineBasicMaterial({ color: 0x0ea5e9, depthTest: false })));
+      const d = Math.hypot(uv[0] - arcState.p0[0], uv[1] - arcState.p0[1]);
+      setDragReadout((arcState.mode === 'center' ? 'Arc R: ' : 'Chord: ') + fmtLenUnit(d), e);
+    } else if (arcState.phase === 2) {
+      let circ = null, badge = '';
+      if (arcState.mode === '2pt') {
+        const mid = [(arcState.p0[0] + arcState.p1[0]) * 0.5, (arcState.p0[1] + arcState.p1[1]) * 0.5];
+        const chord = Math.hypot(arcState.p1[0] - arcState.p0[0], arcState.p1[1] - arcState.p0[1]);
+        const perp = [-(arcState.p1[1] - arcState.p0[1]) / chord, (arcState.p1[0] - arcState.p0[0]) / chord];
+        let bulge = (uv[0] - mid[0]) * perp[0] + (uv[1] - mid[1]) * perp[1];
+        if (Math.abs(Math.abs(bulge) - chord * 0.5) < Math.max(2.0, chord * 0.05)) {
+          bulge = Math.sign(bulge || 1) * chord * 0.5;
+          badge = ' · Half-Circle';
+        }
+        const apex = [mid[0] + perp[0] * bulge, mid[1] + perp[1] * bulge];
+        circ = computeCircleFrom3Pts(arcState.p0, apex, arcState.p1);
+        if (circ) badge = 'R ' + fmtLenUnit(circ.radius) + ' · Bulge ' + fmtLenUnit(Math.abs(bulge)) + badge;
+      } else if (arcState.mode === '3pt') {
+        circ = computeCircleFrom3Pts(arcState.p0, arcState.p1, uv);
+        if (circ) badge = '3-Pt Arc R ' + fmtLenUnit(circ.radius);
+      } else {
+        const r = Math.hypot(arcState.p1[0] - arcState.p0[0], arcState.p1[1] - arcState.p0[1]);
+        const a0 = Math.atan2(arcState.p1[1] - arcState.p0[1], arcState.p1[0] - arcState.p0[0]);
+        const a1 = Math.atan2(uv[1] - arcState.p0[1], uv[0] - arcState.p0[0]);
+        let sweep = (a1 - a0 + Math.PI * 4) % (Math.PI * 2);
+        if (sweep > Math.PI * 1.99) sweep = Math.PI * 2;
+        circ = { center: arcState.p0, radius: r, start: a0, sweep };
+        badge = 'Center Arc ' + (sweep * 180 / Math.PI).toFixed(1) + '° · R ' + fmtLenUnit(r);
+      }
+      arcState.curArc = circ;
+      if (circ) {
+        const pts3 = [];
+        for (let i = 0; i <= arcSegments; i++) {
+          const a = circ.start + circ.sweep * (i / arcSegments);
+          pts3.push(uvToWorld(arcState, circ.center[0] + circ.radius * Math.cos(a), circ.center[1] + circ.radius * Math.sin(a), 0.18));
+        }
+        toolPreviewGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts3), new THREE.LineBasicMaterial({ color: 0x06b6d4, depthTest: false })));
+        setDragReadout(badge + ' (' + arcSegments + 's)', e);
+      }
+    }
+    return true;
+  }
+
+  if (activeTool === 'spline') {
+    const snap = splineState
+      ? findSnap(e, { planeOrigin: splineState.planeOrigin, planeNormal: splineState.normal })
+      : findSnap(e);
+    showSnapVisual(snap, e);
+    if (!splineState || !snap) return true;
+    const uv = snapUVStep(...worldToUV(splineState, snap.pos), e, snap);
+    splineState.curUV = uv;
+    const allPts = [...splineState.ptsUV, uv];
+    const segs = catmullRomToCubics(allPts, false);
+    const pts3 = [];
+    for (const seg of segs) {
+      for (let i = 0; i <= 10; i++) {
+        const t = i / 10, u = 1 - t;
+        const cu = u*u*u*seg.p0[0] + 3*u*u*t*seg.p1[0] + 3*u*t*t*seg.p2[0] + t*t*t*seg.p3[0];
+        const cv = u*u*u*seg.p0[1] + 3*u*u*t*seg.p1[1] + 3*u*t*t*seg.p2[1] + t*t*t*seg.p3[1];
+        pts3.push(uvToWorld(splineState, cu, cv, 0.18));
+      }
+    }
+    clearGroup(toolPreviewGroup);
+    if (pts3.length >= 2) {
+      toolPreviewGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts3), new THREE.LineBasicMaterial({ color: 0x8b5cf6, depthTest: false })));
+    }
+    const closeHint = splineState.ptsUV.length >= 3 && Math.hypot(uv[0] - splineState.ptsUV[0][0], uv[1] - splineState.ptsUV[0][1]) < 4 ? ' · Click to Close Profile!' : '';
+    setDragReadout('Spline (' + splineState.ptsUV.length + ' pts)' + closeHint, e);
+    return true;
+  }
+
+  if (activeTool === 'rot_rect') {
+    const snap = rotRectState
+      ? findSnap(e, { planeOrigin: rotRectState.planeOrigin, planeNormal: rotRectState.normal })
+      : findSnap(e);
+    showSnapVisual(snap, e);
+    if (!rotRectState || !snap) return true;
+    const raw = snapUVStep(...worldToUV(rotRectState, snap.pos), e, snap);
+    clearGroup(toolPreviewGroup);
+    if (rotRectState.phase === 1) {
+      const { uv, axis } = constrainUVToAxis(rotRectState, rotRectState.p0, raw, rotRectState.axisLock, e);
+      rotRectState.p1 = uv;
+      const len = Math.hypot(uv[0] - rotRectState.p0[0], uv[1] - rotRectState.p0[1]);
+      const ang = Math.atan2(uv[1] - rotRectState.p0[1], uv[0] - rotRectState.p0[0]) * 180 / Math.PI;
+      toolPreviewGroup.add(new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([uvToWorld(rotRectState, rotRectState.p0[0], rotRectState.p0[1], 0.18), uvToWorld(rotRectState, uv[0], uv[1], 0.18)]),
+        new THREE.LineBasicMaterial({ color: axis ? MOVE_AXIS_INFO[axis].color : 0x2563eb, depthTest: false })
+      ));
+      setDragReadout('Base: ' + fmtLenUnit(len) + ' @ ' + ang.toFixed(1) + '°', e);
+    } else if (rotRectState.phase === 2) {
+      const dx = rotRectState.p1[0] - rotRectState.p0[0], dy = rotRectState.p1[1] - rotRectState.p0[1];
+      const baseLen = Math.hypot(dx, dy);
+      const perp = [-dy / baseLen, dx / baseLen];
+      const w = (raw[0] - rotRectState.p0[0]) * perp[0] + (raw[1] - rotRectState.p0[1]) * perp[1];
+      rotRectState.width = w;
+      const p2 = [rotRectState.p1[0] + perp[0] * w, rotRectState.p1[1] + perp[1] * w];
+      const p3 = [rotRectState.p0[0] + perp[0] * w, rotRectState.p0[1] + perp[1] * w];
+      renderSketchShape({
+        kind: 'polygon',
+        planeOrigin: rotRectState.planeOrigin, uAxis: rotRectState.uAxis, vAxis: rotRectState.vAxis, normal: rotRectState.normal,
+        points: [rotRectState.p0, rotRectState.p1, p2, p3],
+      });
+      setDragReadout('Rot Rect: ' + fmtLenUnit(baseLen) + ' × ' + fmtLenUnit(Math.abs(w)), e);
+    }
+    return true;
+  }
+
+  if (activeTool === 'polygon') {
+    const snap = polyState
+      ? findSnap(e, { planeOrigin: polyState.planeOrigin, planeNormal: polyState.normal })
+      : findSnap(e);
+    showSnapVisual(snap, e);
+    if (!polyState || !snap) return true;
+    const uv = snapUVStep(...worldToUV(polyState, snap.pos), e, snap);
+    const r = Math.hypot(uv[0] - polyState.u0, uv[1] - polyState.v0);
+    const ang = Math.atan2(uv[1] - polyState.v0, uv[0] - polyState.u0);
+    polyState.radius = r;
+    polyState.angle = ang;
+    const pts = [];
+    for (let i = 0; i < polySides; i++) {
+      const a = ang + (i / polySides) * Math.PI * 2;
+      pts.push([polyState.u0 + r * Math.cos(a), polyState.v0 + r * Math.sin(a)]);
+    }
+    renderSketchShape({
+      kind: 'polygon',
+      planeOrigin: polyState.planeOrigin, uAxis: polyState.uAxis, vAxis: polyState.vAxis, normal: polyState.normal,
+      points: pts,
+    });
+    setDragReadout(polySides + '-gon · R ' + fmtLenUnit(r), e);
+    return true;
+  }
+
+  if (activeTool === 'offset') {
+    if (!offsetState) {
+      showSnapVisual(null);
+      return false;
+    }
+    const src = offsetState.sourceSketch;
+    const pt = rayIntersectPlane(e, src.planeOrigin, src.normal);
+    if (!pt) return true;
+    const [u, v] = worldToUV(src, pt);
+    const [cu, cv] = sketchCentroidUV(src);
+    const outline = sampleSketchOutlineUV(src);
+    let minD = Infinity;
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i], b = outline[(i + 1) % outline.length];
+      const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+      let t = l2 > 1e-6 ? ((u - a[0]) * dx + (v - a[1]) * dy) / l2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(u - (a[0] + t * dx), v - (a[1] + t * dy));
+      if (d < minD) minD = d;
+    }
+    const avgR = outline.reduce((s, p) => s + Math.hypot(p[0] - cu, p[1] - cv), 0) / Math.max(1, outline.length);
+    const curR = Math.hypot(u - cu, v - cv);
+    let dist = curR >= avgR ? minD : -minD;
+    if (!e.altKey) {
+      const step = prefs.units === 'in' ? 3.175 : 1.0;
+      dist = Math.round(dist / step) * step;
+    }
+    offsetState.distMm = dist;
+    const newPts = offsetPolygonJS(outline, dist);
+    if (newPts) {
+      offsetState.previewSketch = {
+        id: 'sk_' + (nextLocalId++),
+        kind: 'polygon',
+        closed: true,
+        planeOrigin: src.planeOrigin, uAxis: src.uAxis, vAxis: src.vAxis, normal: src.normal,
+        targetPartId: src.targetPartId || null,
+        points: newPts,
+      };
+      renderSketchShape(offsetState.previewSketch, 0x10b981);
+      setDragReadout('Offset: ' + (dist >= 0 ? '+' : '') + fmtLenUnit(dist), e);
+    } else {
+      offsetState.previewSketch = null;
+      setDragReadout('Offset too large inward', e);
+    }
+    return true;
+  }
+
+  if (activeTool === 'fillet' || activeTool === 'chamfer') {
+    const hover = pickPartEdgeAtEvent(e);
+    renderFilletChamferOverlay(hover);
+    return true;
+  }
+
+  return false;
+}
+
+async function handleV013PointerUp(e) {
+  if (activeTool === 'eraser') return true;
+
+  if (activeTool === 'section' && sectionState.axis === 'face') {
+    const hit = pickFaceAtEvent(e);
+    if (hit && hit.face && hit.face.normal) {
+      sectionState.origin.set(...hit.face.centroid);
+      sectionState.normal.set(-hit.face.normal[0], -hit.face.normal[1], -hit.face.normal[2]).normalize();
+      sectionState.enabled = true;
+      document.getElementById('sec-active').checked = true;
+      applySectionPlane();
+      showToast('Section Plane aligned to clicked face');
+    }
+    return true;
+  }
+
+  if (activeTool === 'line') {
+    if (!lineState) {
+      clearActiveSketch(); hideHuds();
+      const snap = findSnap(e);
+      if (!snap) return true;
+      const fh = snap.faceHit;
+      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      lineState = {
+        planeOrigin: snap.pos.clone(),
+        uAxis: basis.u, vAxis: basis.v, normal: basis.n,
+        targetPartId: fh?.partId || null,
+        ptsUV: [[0, 0]],
+        curUV: [0, 0],
+        axisLock: null,
+      };
+      statusHintEl.textContent = 'Click next point (type length + Enter, Arrow keys lock X/Y/Z, click first point to close loop, Enter for open path).';
+    } else {
+      const uv = lineState.curUV || [0, 0];
+      const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
+      if (Math.hypot(uv[0] - prev[0], uv[1] - prev[1]) < 0.2) return true;
+      if (lineState.ptsUV.length >= 3 && Math.hypot(uv[0] - lineState.ptsUV[0][0], uv[1] - lineState.ptsUV[0][1]) < 4.0) {
+        finishClosedLineLoop();
+      } else {
+        lineState.ptsUV.push(uv);
+        lineState.axisLock = null;
+      }
+    }
+    return true;
+  }
+
+  if (activeTool === 'arc') {
+    const snap = arcState
+      ? findSnap(e, { planeOrigin: arcState.planeOrigin, planeNormal: arcState.normal })
+      : findSnap(e);
+    if (!snap) return true;
+    if (!arcState) {
+      clearActiveSketch();
+      const fh = snap.faceHit;
+      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      arcState = {
+        mode: arcMode,
+        planeOrigin: snap.pos.clone(),
+        uAxis: basis.u, vAxis: basis.v, normal: basis.n,
+        targetPartId: fh?.partId || null,
+        phase: 1,
+        p0: [0, 0], p1: null, curArc: null,
+      };
+    } else if (arcState.phase === 1) {
+      arcState.p1 = snapUVStep(...worldToUV(arcState, snap.pos), e, snap);
+      arcState.phase = 2;
+    } else if (arcState.phase === 2 && arcState.curArc) {
+      const c = arcState.curArc;
+      const pStart = [c.center[0] + c.radius * Math.cos(c.start), c.center[1] + c.radius * Math.sin(c.start)];
+      const pEnd = [c.center[0] + c.radius * Math.cos(c.start + c.sweep), c.center[1] + c.radius * Math.sin(c.start + c.sweep)];
+      const wp = [];
+      for (let i = 0; i <= arcSegments; i++) {
+        const a = c.start + c.sweep * (i / arcSegments);
+        wp.push(uvToWorld(arcState, c.center[0] + c.radius * Math.cos(a), c.center[1] + c.radius * Math.sin(a), 0));
+      }
+      const centerW = uvToWorld(arcState, c.center[0], c.center[1], 0);
+      const sk = {
+        id: 'sk_' + (nextLocalId++),
+        kind: 'profile',
+        closed: true,
+        planeOrigin: arcState.planeOrigin, uAxis: arcState.uAxis, vAxis: arcState.vAxis, normal: arcState.normal,
+        targetPartId: arcState.targetPartId,
+        segments: [
+          { kind: 'arc', center: c.center, radius: c.radius, start: c.start, sweep: c.sweep },
+          { kind: 'line', a: pEnd, b: pStart },
+        ],
+        worldPoints: wp,
+        pathSegs: [{
+          kind: 'arc',
+          a: [wp[0].x, wp[0].y, wp[0].z],
+          center: [centerW.x, centerW.y, centerW.z],
+          axis: [arcState.normal.x, arcState.normal.y, arcState.normal.z],
+          angle: c.sweep,
+        }],
+      };
+      drawnSketches.push(sk);
+      arcState = null;
+      clearGroup(toolPreviewGroup);
+      renderDrawnSketches();
+      finalizeSketch(sk);
+    }
+    return true;
+  }
+
+  if (activeTool === 'spline') {
+    const snap = splineState
+      ? findSnap(e, { planeOrigin: splineState.planeOrigin, planeNormal: splineState.normal })
+      : findSnap(e);
+    if (!snap) return true;
+    if (!splineState) {
+      clearActiveSketch(); hideHuds();
+      const fh = snap.faceHit;
+      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      splineState = {
+        planeOrigin: snap.pos.clone(),
+        uAxis: basis.u, vAxis: basis.v, normal: basis.n,
+        targetPartId: fh?.partId || null,
+        ptsUV: [[0, 0]],
+        curUV: [0, 0],
+      };
+    } else {
+      const uv = splineState.curUV || snapUVStep(...worldToUV(splineState, snap.pos), e, snap);
+      if (splineState.ptsUV.length >= 3 && Math.hypot(uv[0] - splineState.ptsUV[0][0], uv[1] - splineState.ptsUV[0][1]) < 4.5) {
+        finishSpline(true);
+      } else {
+        splineState.ptsUV.push(uv);
+      }
+    }
+    return true;
+  }
+
+  if (activeTool === 'rot_rect') {
+    const snap = rotRectState
+      ? findSnap(e, { planeOrigin: rotRectState.planeOrigin, planeNormal: rotRectState.normal })
+      : findSnap(e);
+    if (!snap) return true;
+    if (!rotRectState) {
+      clearActiveSketch(); hideHuds();
+      const fh = snap.faceHit;
+      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      rotRectState = {
+        planeOrigin: snap.pos.clone(),
+        uAxis: basis.u, vAxis: basis.v, normal: basis.n,
+        targetPartId: fh?.partId || null,
+        phase: 1, p0: [0, 0], p1: [0, 0], width: 0, axisLock: null,
+      };
+    } else if (rotRectState.phase === 1) {
+      if (Math.hypot(rotRectState.p1[0] - rotRectState.p0[0], rotRectState.p1[1] - rotRectState.p0[1]) < 0.2) return true;
+      rotRectState.phase = 2;
+    } else if (rotRectState.phase === 2) {
+      const dx = rotRectState.p1[0] - rotRectState.p0[0], dy = rotRectState.p1[1] - rotRectState.p0[1];
+      const baseLen = Math.hypot(dx, dy);
+      if (baseLen < 0.2 || Math.abs(rotRectState.width) < 0.2) { showToast('Rectangle too small', true); return true; }
+      const perp = [-dy / baseLen, dx / baseLen];
+      const p2 = [rotRectState.p1[0] + perp[0] * rotRectState.width, rotRectState.p1[1] + perp[1] * rotRectState.width];
+      const p3 = [rotRectState.p0[0] + perp[0] * rotRectState.width, rotRectState.p0[1] + perp[1] * rotRectState.width];
+      const sk = {
+        id: 'sk_' + (nextLocalId++),
+        kind: 'polygon',
+        closed: true,
+        planeOrigin: rotRectState.planeOrigin, uAxis: rotRectState.uAxis, vAxis: rotRectState.vAxis, normal: rotRectState.normal,
+        targetPartId: rotRectState.targetPartId,
+        points: [rotRectState.p0, rotRectState.p1, p2, p3],
+      };
+      drawnSketches.push(sk);
+      rotRectState = null;
+      clearGroup(toolPreviewGroup);
+      renderDrawnSketches();
+      finalizeSketch(sk);
+    }
+    return true;
+  }
+
+  if (activeTool === 'polygon') {
+    const snap = polyState
+      ? findSnap(e, { planeOrigin: polyState.planeOrigin, planeNormal: polyState.normal })
+      : findSnap(e);
+    if (!snap) return true;
+    if (!polyState) {
+      clearActiveSketch(); hideHuds();
+      const fh = snap.faceHit;
+      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      polyState = {
+        planeOrigin: snap.pos.clone(),
+        uAxis: basis.u, vAxis: basis.v, normal: basis.n,
+        targetPartId: fh?.partId || null,
+        u0: 0, v0: 0, radius: 0, angle: 0,
+      };
+    } else {
+      if (polyState.radius < 0.2) { showToast('Polygon too small', true); return true; }
+      const pts = [];
+      for (let i = 0; i < polySides; i++) {
+        const a = polyState.angle + (i / polySides) * Math.PI * 2;
+        pts.push([polyState.u0 + polyState.radius * Math.cos(a), polyState.v0 + polyState.radius * Math.sin(a)]);
+      }
+      const sk = {
+        id: 'sk_' + (nextLocalId++),
+        kind: 'polygon',
+        closed: true,
+        planeOrigin: polyState.planeOrigin, uAxis: polyState.uAxis, vAxis: polyState.vAxis, normal: polyState.normal,
+        targetPartId: polyState.targetPartId,
+        points: pts,
+      };
+      drawnSketches.push(sk);
+      polyState = null;
+      renderDrawnSketches();
+      finalizeSketch(sk);
+    }
+    return true;
+  }
+
+  if (activeTool === 'offset') {
+    if (!offsetState) {
+      let src = pickDrawnSketchAtEvent(e);
+      if (src && !src.closed && src !== activeSketch) src = null;
+      if (!src) {
+        const hit = pickFaceAtEvent(e);
+        if (hit) src = extractFaceBoundarySketch(hit);
+      }
+      if (!src) { showToast('Click a closed 2D profile or planar face to offset', true); return true; }
+      offsetState = { sourceSketch: src, distMm: 0, previewSketch: null };
+      statusHintEl.textContent = 'Move mouse inward/outward and click (or type exact distance + Enter, e.g. -5 or 10).';
+    } else if (offsetState.previewSketch) {
+      const sk = offsetState.previewSketch;
+      drawnSketches.push(sk);
+      offsetState = null;
+      setDragReadout(null);
+      renderDrawnSketches();
+      finalizeSketch(sk);
+    }
+    return true;
+  }
+
+  if (activeTool === 'follow_me') {
+    if (!followMeState.profile) {
+      let prof = pickDrawnSketchAtEvent(e);
+      if (prof && !prof.closed && prof !== activeSketch) prof = null;
+      if (!prof) {
+        const hit = pickFaceAtEvent(e);
+        if (hit) prof = extractFaceBoundarySketch(hit);
+      }
+      if (!prof) { showToast('Click a closed 2D profile or planar face first', true); return true; }
+      followMeState.profile = prof;
+      syncFollowMeHud();
+    } else {
+      const sk = pickDrawnSketchAtEvent(e);
+      if (sk && sk.pathSegs && sk.pathSegs.length) {
+        followMeState.path = sk.pathSegs;
+        followMeState.pathLabel = 'Drawn path (' + sk.pathSegs.length + ' segs)';
+        syncFollowMeHud();
+        return true;
+      }
+      const hit = pickFaceAtEvent(e);
+      if (hit) {
+        const fsk = extractFaceBoundarySketch(hit);
+        if (fsk && fsk.worldPoints && fsk.worldPoints.length >= 3) {
+          const segs = [];
+          for (let i = 0; i < fsk.worldPoints.length; i++) {
+            const a = fsk.worldPoints[i], b = fsk.worldPoints[(i + 1) % fsk.worldPoints.length];
+            segs.push({ kind: 'line', a: [a.x, a.y, a.z], b: [b.x, b.y, b.z] });
+          }
+          followMeState.path = segs;
+          followMeState.pathLabel = 'Face perimeter (' + segs.length + ' edges)';
+          syncFollowMeHud();
+          return true;
+        }
+      }
+      showToast('Click a drawn Line/Arc/Spline path or a planar face perimeter', true);
+    }
+    return true;
+  }
+
+  if (activeTool === 'fillet' || activeTool === 'chamfer') {
+    const ed = pickPartEdgeAtEvent(e);
+    if (!ed) return true;
+    fcState.partId = ed.partId;
+    fcState.allEdges = false;
+    const existIdx = fcState.edges.findIndex(x =>
+      Math.hypot(x.mid[0] - ed.mid[0], x.mid[1] - ed.mid[1], x.mid[2] - ed.mid[2]) < 1.0
+    );
+    if (existIdx >= 0) fcState.edges.splice(existIdx, 1);
+    else fcState.edges.push(ed);
+    syncFilletHudUi();
+    renderFilletChamferOverlay();
+    return true;
+  }
+
+  if (activeTool === 'scale') {
+    const hit = pickFaceAtEvent(e);
+    if (hit) {
+      selectedPartId = hit.partId;
+      renderPartsList();
+      renderInspector();
+      rebuildScaleCage();
+    }
+    return true;
+  }
+
+  return false;
+}
+
+async function handleV013Vcb(raw) {
+  const segMatch = raw.match(/^(\d+)\s*[sS]$/);
+  if (segMatch) {
+    const n = parseInt(segMatch[1], 10);
+    if (activeTool === 'polygon' && n >= 3 && n <= 64) {
+      polySides = n;
+      showToast('Polygon sides set to ' + n);
+      return true;
+    }
+    if (activeTool === 'arc' && n >= 4 && n <= 128) {
+      arcSegments = n;
+      syncArcHudUi();
+      showToast('Arc segments set to ' + n);
+      return true;
+    }
+  }
+
+  if (lineState) {
+    const d = parseLenMm(raw);
+    if (Number.isFinite(d) && d > 0.05) {
+      const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
+      const cur = lineState.curUV || [prev[0] + 1, prev[1]];
+      let du = cur[0] - prev[0], dv = cur[1] - prev[1];
+      const len = Math.hypot(du, dv);
+      if (len < 1e-5) { du = 1; dv = 0; } else { du /= len; dv /= len; }
+      const next = [prev[0] + du * d, prev[1] + dv * d];
+      if (lineState.ptsUV.length >= 3 && Math.hypot(next[0] - lineState.ptsUV[0][0], next[1] - lineState.ptsUV[0][1]) < 1.0) {
+        finishClosedLineLoop();
+      } else {
+        lineState.ptsUV.push(next);
+        lineState.curUV = next;
+        lineState.axisLock = null;
+      }
+      return true;
+    }
+  }
+
+  if (arcState && arcState.phase === 2 && arcState.curArc) {
+    const val = parseLenMm(raw);
+    if (Number.isFinite(val) && Math.abs(val) > 0.1 && arcState.mode === '2pt') {
+      const mid = [(arcState.p0[0] + arcState.p1[0]) * 0.5, (arcState.p0[1] + arcState.p1[1]) * 0.5];
+      const chord = Math.hypot(arcState.p1[0] - arcState.p0[0], arcState.p1[1] - arcState.p0[1]);
+      const perp = [-(arcState.p1[1] - arcState.p0[1]) / chord, (arcState.p1[0] - arcState.p0[0]) / chord];
+      const apex = [mid[0] + perp[0] * val, mid[1] + perp[1] * val];
+      const circ = computeCircleFrom3Pts(arcState.p0, apex, arcState.p1);
+      if (circ) {
+        const sk = {
+          id: 'sk_' + (nextLocalId++), kind: 'profile', closed: true,
+          planeOrigin: arcState.planeOrigin, uAxis: arcState.uAxis, vAxis: arcState.vAxis, normal: arcState.normal,
+          targetPartId: arcState.targetPartId,
+          segments: [
+            { kind: 'arc', center: circ.center, radius: circ.radius, start: circ.start, sweep: circ.sweep },
+            { kind: 'line', a: arcState.p1, b: arcState.p0 },
+          ],
+        };
+        drawnSketches.push(sk);
+        arcState = null; clearGroup(toolPreviewGroup); renderDrawnSketches();
+        finalizeSketch(sk);
+        return true;
+      }
+    }
+  }
+
+  if (rotRectState) {
+    const parts = raw.split(/[,xX]+/).map(s => parseLenMm(s));
+    if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1]) && parts[0] > 0.1 && parts[1] > 0.1) {
+      let dx = rotRectState.p1[0] - rotRectState.p0[0], dy = rotRectState.p1[1] - rotRectState.p0[1];
+      let l = Math.hypot(dx, dy);
+      if (l < 1e-5) { dx = 1; dy = 0; l = 1; }
+      const ux = dx / l, uy = dy / l;
+      const p1 = [rotRectState.p0[0] + ux * parts[0], rotRectState.p0[1] + uy * parts[0]];
+      const sgn = rotRectState.width < 0 ? -1 : 1;
+      const perp = [-uy * sgn, ux * sgn];
+      const p2 = [p1[0] + perp[0] * parts[1], p1[1] + perp[1] * parts[1]];
+      const p3 = [rotRectState.p0[0] + perp[0] * parts[1], rotRectState.p0[1] + perp[1] * parts[1]];
+      const sk = {
+        id: 'sk_' + (nextLocalId++), kind: 'polygon', closed: true,
+        planeOrigin: rotRectState.planeOrigin, uAxis: rotRectState.uAxis, vAxis: rotRectState.vAxis, normal: rotRectState.normal,
+        targetPartId: rotRectState.targetPartId,
+        points: [rotRectState.p0, p1, p2, p3],
+      };
+      drawnSketches.push(sk);
+      rotRectState = null; clearGroup(toolPreviewGroup); renderDrawnSketches();
+      finalizeSketch(sk);
+      return true;
+    }
+  }
+
+  if (polyState) {
+    const r = parseLenMm(raw);
+    if (Number.isFinite(r) && r > 0.1) {
+      const pts = [];
+      for (let i = 0; i < polySides; i++) {
+        const a = polyState.angle + (i / polySides) * Math.PI * 2;
+        pts.push([polyState.u0 + r * Math.cos(a), polyState.v0 + r * Math.sin(a)]);
+      }
+      const sk = {
+        id: 'sk_' + (nextLocalId++), kind: 'polygon', closed: true,
+        planeOrigin: polyState.planeOrigin, uAxis: polyState.uAxis, vAxis: polyState.vAxis, normal: polyState.normal,
+        targetPartId: polyState.targetPartId,
+        points: pts,
+      };
+      drawnSketches.push(sk);
+      polyState = null; renderDrawnSketches();
+      finalizeSketch(sk);
+      return true;
+    }
+  }
+
+  if (offsetState) {
+    const d = parseLenMm(raw);
+    if (Number.isFinite(d) && Math.abs(d) > 1e-3) {
+      const src = offsetState.sourceSketch;
+      const newPts = offsetPolygonJS(sampleSketchOutlineUV(src), d);
+      if (!newPts) { showToast('Offset distance too large inward', true); return true; }
+      const sk = {
+        id: 'sk_' + (nextLocalId++), kind: 'polygon', closed: true,
+        planeOrigin: src.planeOrigin, uAxis: src.uAxis, vAxis: src.vAxis, normal: src.normal,
+        targetPartId: src.targetPartId || null,
+        points: newPts,
+      };
+      drawnSketches.push(sk);
+      offsetState = null; setDragReadout(null); renderDrawnSketches();
+      finalizeSketch(sk);
+      return true;
+    }
+  }
+
+  if (activeTool === 'fillet' || activeTool === 'chamfer') {
+    const v = parseLenMm(raw);
+    if (Number.isFinite(v) && v > 1e-3) {
+      document.getElementById('fc-val').value = fmtLen(v);
+      await applyFilletOrChamfer();
+      return true;
+    }
+  }
+
+  if (activeTool === 'scale' && scaleState.partId) {
+    const part = appState?.parts?.find(p => p.id === scaleState.partId);
+    if (!part) return false;
+    const min = new THREE.Vector3(...part.bbox_min);
+    const max = new THREE.Vector3(...part.bbox_max);
+    const mid = min.clone().add(max).multiplyScalar(0.5);
+    const size = max.clone().sub(min);
+    const hasUnit = /(in|mm|")$/i.test(raw);
+    let factor;
+    if (hasUnit) {
+      const targetMm = parseLenMm(raw);
+      const refDim = Math.max(size.x, size.y, size.z, 1e-3);
+      factor = targetMm / refDim;
+    } else {
+      factor = parseFloat(raw);
+    }
+    if (Number.isFinite(factor) && Math.abs(factor) >= 1e-4) {
+      await commitScalePart(scaleState.partId, mid, [factor, factor, factor]);
+      return true;
+    }
+  }
+
+  return false;
+}

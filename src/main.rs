@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Deserializer};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
-use model::{AppState, PALETTE, PartBase, PartOp, Project, RotateSpec, SketchShape};
+use model::{AppState, PALETTE, PartBase, PartOp, PathSegDto, ProfileSeg, Project, RotateSpec, SketchShape, offset_shape_2d};
 
 const EMBED_INDEX: &str = include_str!("../web/index.html");
 const EMBED_STYLE: &str = include_str!("../web/style.css");
@@ -57,7 +57,7 @@ fn parse_args() -> Config {
                 }
             }
             "--help" | "-h" => {
-                println!("ChipCAD v0.1.1");
+                println!("ChipCAD v0.1.3");
                 println!("Usage: chipcad [--port <PORT>] [--no-open] [--web-dir <DIR>]");
                 std::process::exit(0);
             }
@@ -275,6 +275,8 @@ struct SketchExtrudeReq {
     u: Option<f64>,
     v: Option<f64>,
     radius: Option<f64>,
+    points: Option<Vec<[f64; 2]>>,
+    segments: Option<Vec<ProfileSeg>>,
     plane_origin: [f64; 3],
     u_axis: [f64; 3],
     v_axis: [f64; 3],
@@ -285,6 +287,65 @@ struct SketchExtrudeReq {
     #[serde(default)]
     through: bool,
     name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SketchOffsetReq {
+    shape: String,
+    u_min: Option<f64>,
+    u_max: Option<f64>,
+    v_min: Option<f64>,
+    v_max: Option<f64>,
+    u: Option<f64>,
+    v: Option<f64>,
+    radius: Option<f64>,
+    points: Option<Vec<[f64; 2]>>,
+    segments: Option<Vec<ProfileSeg>>,
+    distance: f64,
+}
+
+#[derive(Deserialize)]
+struct SketchSweepReq {
+    shape: String,
+    u_min: Option<f64>,
+    u_max: Option<f64>,
+    v_min: Option<f64>,
+    v_max: Option<f64>,
+    u: Option<f64>,
+    v: Option<f64>,
+    radius: Option<f64>,
+    points: Option<Vec<[f64; 2]>>,
+    segments: Option<Vec<ProfileSeg>>,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    path: Vec<PathSegDto>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FilletReq {
+    #[serde(default)]
+    edge_points: Vec<[f64; 3]>,
+    #[serde(default)]
+    all_edges: bool,
+    radius: f64,
+}
+
+#[derive(Deserialize)]
+struct ChamferReq {
+    #[serde(default)]
+    edge_points: Vec<[f64; 3]>,
+    #[serde(default)]
+    all_edges: bool,
+    distance: f64,
+}
+
+#[derive(Deserialize)]
+struct ScaleReq {
+    origin: [f64; 3],
+    factors: [f64; 3],
 }
 
 #[derive(Deserialize)]
@@ -310,6 +371,7 @@ struct TransformReq {
 #[derive(Deserialize)]
 struct PatchStepReq {
     distance: Option<f64>,
+    radius: Option<f64>,
     diameter: Option<f64>,
     width: Option<f64>,
     height: Option<f64>,
@@ -343,7 +405,17 @@ fn handle_request(
 
     match (method, path) {
         (Method::Get, "/api/health") => {
-            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.2" }))
+            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.3" }))
+        }
+
+        (Method::Post, "/api/scene/meta") => {
+            let meta: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            st.set_scene_meta(meta);
+            json_ok(&serde_json::json!({ "ok": true }))
         }
 
         (Method::Get, "/api/state") => {
@@ -392,6 +464,12 @@ fn handle_request(
                     v: body.v.unwrap_or(0.0),
                     radius: body.radius.unwrap_or(0.0),
                 },
+                "polygon" => SketchShape::Polygon {
+                    points: body.points.unwrap_or_default(),
+                },
+                "profile" => SketchShape::Profile {
+                    segments: body.segments.unwrap_or_default(),
+                },
                 other => return json_err(400, format!("Unknown shape: {other}")),
             };
             let mut st = state.lock().unwrap();
@@ -405,6 +483,77 @@ fn handle_request(
                 &body.mode,
                 body.target_part_id,
                 body.through,
+                body.name,
+            ) {
+                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/sketch/offset") => {
+            let body: SketchOffsetReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let shape = match body.shape.as_str() {
+                "rect" => SketchShape::Rect {
+                    u_min: body.u_min.unwrap_or(0.0),
+                    u_max: body.u_max.unwrap_or(0.0),
+                    v_min: body.v_min.unwrap_or(0.0),
+                    v_max: body.v_max.unwrap_or(0.0),
+                },
+                "circle" => SketchShape::Circle {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    radius: body.radius.unwrap_or(0.0),
+                },
+                "polygon" => SketchShape::Polygon {
+                    points: body.points.unwrap_or_default(),
+                },
+                "profile" => SketchShape::Profile {
+                    segments: body.segments.unwrap_or_default(),
+                },
+                other => return json_err(400, format!("Unknown shape: {other}")),
+            };
+            match offset_shape_2d(&shape, body.distance) {
+                Ok(out) => json_ok(&serde_json::json!({ "ok": true, "shape": out })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/sketch/sweep") => {
+            let body: SketchSweepReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let shape = match body.shape.as_str() {
+                "rect" => SketchShape::Rect {
+                    u_min: body.u_min.unwrap_or(0.0),
+                    u_max: body.u_max.unwrap_or(0.0),
+                    v_min: body.v_min.unwrap_or(0.0),
+                    v_max: body.v_max.unwrap_or(0.0),
+                },
+                "circle" => SketchShape::Circle {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    radius: body.radius.unwrap_or(0.0),
+                },
+                "polygon" => SketchShape::Polygon {
+                    points: body.points.unwrap_or_default(),
+                },
+                "profile" => SketchShape::Profile {
+                    segments: body.segments.unwrap_or_default(),
+                },
+                other => return json_err(400, format!("Unknown shape: {other}")),
+            };
+            let mut st = state.lock().unwrap();
+            match st.sketch_sweep(
+                shape,
+                body.plane_origin,
+                body.u_axis,
+                body.v_axis,
+                body.normal,
+                body.path,
                 body.name,
             ) {
                 Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
@@ -708,6 +857,42 @@ fn handle_request(
                     }
                 }
 
+                (Method::Post, [part_id, "fillet"]) => {
+                    let body: FilletReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.fillet_part(part_id, body.edge_points, body.all_edges, body.radius) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Post, [part_id, "chamfer"]) => {
+                    let body: ChamferReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.chamfer_part(part_id, body.edge_points, body.all_edges, body.distance) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Post, [part_id, "scale"]) => {
+                    let body: ScaleReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.scale_part(part_id, body.origin, body.factors) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
                 (Method::Post, [part_id, "cut_pocket"]) => {
                     let body: CutPocketReq = match read_json(req) {
                         Ok(v) => v,
@@ -782,7 +967,17 @@ fn handle_request(
                                 *through = v;
                             }
                         }
-                        PartOp::Transform { .. } => {}
+                        PartOp::Transform { .. } | PartOp::Scale { .. } => {}
+                        PartOp::Fillet { radius, .. } => {
+                            if let Some(v) = body.radius {
+                                *radius = v;
+                            }
+                        }
+                        PartOp::Chamfer { distance, .. } => {
+                            if let Some(v) = body.distance {
+                                *distance = v;
+                            }
+                        }
                     }
                     if let Err(e) = st.rebuild_part(part_id) {
                         st.undo().ok();

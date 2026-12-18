@@ -14,6 +14,9 @@ jobs:
   test-linux:
     name: Build & Test (Linux)
     runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: 1
+      RUSTFLAGS: "-C debuginfo=0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -21,8 +24,6 @@ jobs:
       - name: Run unit tests
         run: cargo test --locked
       - name: Build release binary
-        env:
-          CARGO_BUILD_JOBS: 2
         run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use solidcraft_kernel::api::{Loop2, MeshTolerance, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel::measure::measure;
-use solidcraft_kernel::{Body, BoolOp, boolean, box_solid, cylinder, extrude, offset_faces, transform};
+use solidcraft_kernel::{Body, BoolOp, PathSeg, boolean, box_solid, chamfer, cylinder, extrude, fillet, offset_faces, sweep, transform, transform_matrix};
 
 use crate::io;
 
@@ -21,6 +21,42 @@ pub const PALETTE: &[&str] = &[
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProfileSeg {
+    Line {
+        a: [f64; 2],
+        b: [f64; 2],
+    },
+    Arc {
+        center: [f64; 2],
+        radius: f64,
+        start: f64,
+        sweep: f64,
+    },
+    Cubic {
+        p0: [f64; 2],
+        p1: [f64; 2],
+        p2: [f64; 2],
+        p3: [f64; 2],
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PathSegDto {
+    Line {
+        a: [f64; 3],
+        b: [f64; 3],
+    },
+    Arc {
+        a: [f64; 3],
+        center: [f64; 3],
+        axis: [f64; 3],
+        angle: f64,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SketchShape {
     Rect {
         u_min: f64,
@@ -32,6 +68,12 @@ pub enum SketchShape {
         u: f64,
         v: f64,
         radius: f64,
+    },
+    Polygon {
+        points: Vec<[f64; 2]>,
+    },
+    Profile {
+        segments: Vec<ProfileSeg>,
     },
 }
 
@@ -58,6 +100,14 @@ pub enum PartBase {
         v_axis: [f64; 3],
         normal: [f64; 3],
         distance: f64,
+    },
+    Sweep {
+        shape: SketchShape,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        path: Vec<PathSegDto>,
     },
     ImportedStep {
         step_data: String,
@@ -86,6 +136,9 @@ pub enum PartBaseSummary {
     SketchExtrude {
         distance: f64,
     },
+    Sweep {
+        path_segments: usize,
+    },
     ImportedStep {
         source_name: String,
     },
@@ -107,6 +160,9 @@ impl PartBase {
             },
             PartBase::SketchExtrude { distance, .. } => PartBaseSummary::SketchExtrude {
                 distance: *distance,
+            },
+            PartBase::Sweep { path, .. } => PartBaseSummary::Sweep {
+                path_segments: path.len(),
             },
             PartBase::ImportedStep { source_name, .. } => PartBaseSummary::ImportedStep {
                 source_name: source_name.clone(),
@@ -167,6 +223,27 @@ pub enum PartOp {
         #[serde(default)]
         rotate_angle_deg: f64,
     },
+    Fillet {
+        id: String,
+        #[serde(default)]
+        edge_points: Vec<[f64; 3]>,
+        #[serde(default)]
+        all_edges: bool,
+        radius: f64,
+    },
+    Chamfer {
+        id: String,
+        #[serde(default)]
+        edge_points: Vec<[f64; 3]>,
+        #[serde(default)]
+        all_edges: bool,
+        distance: f64,
+    },
+    Scale {
+        id: String,
+        origin: [f64; 3],
+        factors: [f64; 3],
+    },
 }
 
 impl PartOp {
@@ -177,6 +254,9 @@ impl PartOp {
             PartOp::CutPocket { id, .. } => id,
             PartOp::SketchExtrude { id, .. } => id,
             PartOp::Transform { id, .. } => id,
+            PartOp::Fillet { id, .. } => id,
+            PartOp::Chamfer { id, .. } => id,
+            PartOp::Scale { id, .. } => id,
         }
     }
 }
@@ -352,6 +432,8 @@ pub struct Project {
     pub parts: Vec<Part>,
     #[serde(default = "default_next_id")]
     pub next_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_meta: Option<serde_json::Value>,
 }
 
 fn default_next_id() -> u64 {
@@ -364,6 +446,7 @@ impl Project {
             name: "Untitled".into(),
             parts: Vec::new(),
             next_id: 1,
+            scene_meta: None,
         };
         let id = p.alloc_id("part");
         p.parts.push(Part {
@@ -454,6 +537,8 @@ pub struct StateDto {
     pub can_undo: bool,
     pub can_redo: bool,
     pub parts: Vec<PartStateDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_meta: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -614,6 +699,7 @@ impl AppState {
             can_undo: !self.undo_stack.is_empty(),
             can_redo: !self.redo_stack.is_empty(),
             parts,
+            scene_meta: self.project.scene_meta.clone(),
         }
     }
 
@@ -1469,6 +1555,127 @@ impl AppState {
         Ok(())
     }
 
+    pub fn set_scene_meta(&mut self, meta: serde_json::Value) {
+        self.project.scene_meta = Some(meta);
+    }
+
+    pub fn sketch_sweep(
+        &mut self,
+        shape: SketchShape,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        path: Vec<PathSegDto>,
+        name: Option<String>,
+    ) -> Result<String, String> {
+        if path.is_empty() {
+            return Err("Sweep path must have at least one segment".into());
+        }
+        // Validate by building once before committing
+        let _ = build_sweep_body(&shape, plane_origin, u_axis, v_axis, normal, &path)?;
+        self.push_undo();
+        let id = self.project.alloc_id("part");
+        let color = self.project.next_color();
+        let part_name = name.unwrap_or_else(|| format!("Sweep {}", self.project.parts.len() + 1));
+        self.project.parts.push(Part {
+            id: id.clone(),
+            name: part_name,
+            visible: true,
+            color,
+            material: None,
+            history_enabled: true,
+            base: PartBase::Sweep {
+                shape,
+                plane_origin,
+                u_axis,
+                v_axis,
+                normal,
+                path,
+            },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        if let Err(e) = self.rebuild_part(&id) {
+            self.undo().ok();
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    pub fn fillet_part(
+        &mut self,
+        part_id: &str,
+        edge_points: Vec<[f64; 3]>,
+        all_edges: bool,
+        radius: f64,
+    ) -> Result<(), String> {
+        if !radius.is_finite() || radius <= 1e-4 {
+            return Err("Fillet radius must be positive".into());
+        }
+        if !all_edges && edge_points.is_empty() {
+            return Err("Select at least one edge (or choose All Edges)".into());
+        }
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::Fillet {
+                id: op_id,
+                edge_points,
+                all_edges,
+                radius,
+            },
+        )
+    }
+
+    pub fn chamfer_part(
+        &mut self,
+        part_id: &str,
+        edge_points: Vec<[f64; 3]>,
+        all_edges: bool,
+        distance: f64,
+    ) -> Result<(), String> {
+        if !distance.is_finite() || distance <= 1e-4 {
+            return Err("Chamfer distance must be positive".into());
+        }
+        if !all_edges && edge_points.is_empty() {
+            return Err("Select at least one edge (or choose All Edges)".into());
+        }
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::Chamfer {
+                id: op_id,
+                edge_points,
+                all_edges,
+                distance,
+            },
+        )
+    }
+
+    pub fn scale_part(
+        &mut self,
+        part_id: &str,
+        origin: [f64; 3],
+        factors: [f64; 3],
+    ) -> Result<(), String> {
+        for f in factors {
+            if !f.is_finite() || f.abs() < 1e-4 {
+                return Err("Scale factor must be non-zero and finite".into());
+            }
+        }
+        let op_id = self.project.alloc_id("op");
+        self.apply_op(
+            part_id,
+            PartOp::Scale {
+                id: op_id,
+                origin,
+                factors,
+            },
+        )
+    }
+
     pub fn export_bodies(&self, part_id: Option<&str>) -> Result<Vec<(String, &Body)>, String> {
         let mut out = Vec::new();
         for p in &self.project.parts {
@@ -1590,6 +1797,7 @@ fn try_native_base_from_sketch(
                 None
             }
         }
+        SketchShape::Polygon { .. } | SketchShape::Profile { .. } => None,
     }
 }
 
@@ -1601,19 +1809,168 @@ pub fn evaluate_part(part: &Part) -> Result<EvaluatedPart, String> {
     tessellate_body(body)
 }
 
-fn build_sketch_body(
+fn polygon_signed_area(pts: &[[f64; 2]]) -> f64 {
+    let n = pts.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut area2 = 0.0;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        area2 += a[0] * b[1] - b[0] * a[1];
+    }
+    area2 * 0.5
+}
+
+fn clean_polygon_points(points: &[[f64; 2]]) -> Result<Vec<[f64; 2]>, String> {
+    let mut pts: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for &p in points {
+        if let Some(&last) = pts.last() {
+            if (p[0] - last[0]).hypot(p[1] - last[1]) < 1e-5 {
+                continue;
+            }
+        }
+        pts.push(p);
+    }
+    if pts.len() >= 2 {
+        let first = pts[0];
+        let last = *pts.last().unwrap();
+        if (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-5 {
+            pts.pop();
+        }
+    }
+    if pts.len() < 3 {
+        return Err("Polygon must have at least 3 distinct points".into());
+    }
+    let area = polygon_signed_area(&pts);
+    if area.abs() < 1e-5 {
+        return Err("Polygon has zero area".into());
+    }
+    if area < 0.0 {
+        pts.reverse();
+    }
+    Ok(pts)
+}
+
+/// Offset a closed 2D polygon outward (positive distance) or inward (negative distance).
+pub fn offset_polygon_2d(points: &[[f64; 2]], distance: f64) -> Result<Vec<[f64; 2]>, String> {
+    let pts = clean_polygon_points(points)?;
+    if distance.abs() < 1e-6 {
+        return Ok(pts);
+    }
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let curr = pts[i];
+        let next = pts[(i + 1) % n];
+        let e1 = [curr[0] - prev[0], curr[1] - prev[1]];
+        let e2 = [next[0] - curr[0], next[1] - curr[1]];
+        let l1 = e1[0].hypot(e1[1]);
+        let l2 = e2[0].hypot(e2[1]);
+        if l1 < 1e-9 || l2 < 1e-9 {
+            return Err("Degenerate edge in polygon".into());
+        }
+        // For CCW polygon, outward normal of edge (dx, dy) is (dy, -dx) / len
+        let n1 = [e1[1] / l1, -e1[0] / l1];
+        let n2 = [e2[1] / l2, -e2[0] / l2];
+        let bx = n1[0] + n2[0];
+        let by = n1[1] + n2[1];
+        let denom = n1[0] * n2[0] + n1[1] * n2[1] + 1.0;
+        if denom.abs() < 1e-6 {
+            out.push([curr[0] + n1[0] * distance, curr[1] + n1[1] * distance]);
+        } else {
+            let mut scale = distance / denom;
+            let max_miter = distance.abs() * 4.0;
+            let blen = bx.hypot(by);
+            if blen * scale.abs() > max_miter && blen > 1e-9 {
+                scale = scale.signum() * max_miter / blen;
+            }
+            out.push([curr[0] + bx * scale, curr[1] + by * scale]);
+        }
+    }
+    if polygon_signed_area(&out) <= 1e-5 {
+        return Err("Offset collapsed the profile (distance too large inward)".into());
+    }
+    // Reject inverted edges (when inward offset crosses past the center)
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let orig_dx = pts[j][0] - pts[i][0];
+        let orig_dy = pts[j][1] - pts[i][1];
+        let new_dx = out[j][0] - out[i][0];
+        let new_dy = out[j][1] - out[i][1];
+        if orig_dx * new_dx + orig_dy * new_dy <= 1e-6 {
+            return Err("Offset collapsed the profile (distance too large inward)".into());
+        }
+    }
+    Ok(out)
+}
+
+pub fn offset_shape_2d(shape: &SketchShape, distance: f64) -> Result<SketchShape, String> {
+    match shape {
+        SketchShape::Rect { u_min, u_max, v_min, v_max } => {
+            let x0 = u_min.min(*u_max) - distance;
+            let x1 = u_min.max(*u_max) + distance;
+            let y0 = v_min.min(*v_max) - distance;
+            let y1 = v_min.max(*v_max) + distance;
+            if x1 - x0 < 1e-3 || y1 - y0 < 1e-3 {
+                return Err("Offset collapsed the rectangle".into());
+            }
+            Ok(SketchShape::Rect { u_min: x0, u_max: x1, v_min: y0, v_max: y1 })
+        }
+        SketchShape::Circle { u, v, radius } => {
+            let r = *radius + distance;
+            if r < 1e-3 {
+                return Err("Offset collapsed the circle".into());
+            }
+            Ok(SketchShape::Circle { u: *u, v: *v, radius: r })
+        }
+        SketchShape::Polygon { points } => {
+            let pts = offset_polygon_2d(points, distance)?;
+            Ok(SketchShape::Polygon { points: pts })
+        }
+        SketchShape::Profile { segments } => {
+            // Sample profile segments into a dense polygon and offset cleanly
+            let mut pts = Vec::new();
+            for seg in segments {
+                match seg {
+                    ProfileSeg::Line { a, .. } => pts.push(*a),
+                    ProfileSeg::Arc { center, radius, start, sweep } => {
+                        let steps = ((sweep.abs() / (std::f64::consts::PI / 12.0)).ceil() as usize).max(4);
+                        for i in 0..steps {
+                            let ang = start + sweep * (i as f64 / steps as f64);
+                            pts.push([center[0] + radius * ang.cos(), center[1] + radius * ang.sin()]);
+                        }
+                    }
+                    ProfileSeg::Cubic { p0, p1, p2, p3 } => {
+                        let steps = 12usize;
+                        for i in 0..steps {
+                            let t = i as f64 / steps as f64;
+                            let u = 1.0 - t;
+                            let x = u*u*u*p0[0] + 3.0*u*u*t*p1[0] + 3.0*u*t*t*p2[0] + t*t*t*p3[0];
+                            let y = u*u*u*p0[1] + 3.0*u*u*t*p1[1] + 3.0*u*t*t*p2[1] + t*t*t*p3[1];
+                            pts.push([x, y]);
+                        }
+                    }
+                }
+            }
+            let offset_pts = offset_polygon_2d(&pts, distance)?;
+            Ok(SketchShape::Polygon { points: offset_pts })
+        }
+    }
+}
+
+fn build_sketch_plane_and_region(
     shape: &SketchShape,
     plane_origin: [f64; 3],
     u_axis: [f64; 3],
     v_axis: [f64; 3],
     normal: [f64; 3],
-    start_along_n: f64,
-    end_along_n: f64,
-) -> Result<Body, String> {
+) -> Result<(Plane, Region2, f64), String> {
     let u = normalize3(u_axis)?;
     let v_raw = normalize3(v_axis)?;
     let n = normalize3(normal)?;
-    // Orthogonalize v against u
     let uv = dot3(u, v_raw);
     let v = normalize3([v_raw[0] - u[0] * uv, v_raw[1] - u[1] * uv, v_raw[2] - u[2] * uv])?;
 
@@ -1657,8 +2014,60 @@ fn build_sketch_body(
                 holes: vec![],
             }
         }
+        SketchShape::Polygon { points } => {
+            let pts = clean_polygon_points(points)?;
+            let m = pts.len();
+            let segs = (0..m)
+                .map(|i| {
+                    let a = pts[i];
+                    let b = pts[(i + 1) % m];
+                    Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) }
+                })
+                .collect();
+            Region2 { outer: Loop2 { segs }, holes: vec![] }
+        }
+        SketchShape::Profile { segments } => {
+            if segments.is_empty() {
+                return Err("Profile must have at least one segment".into());
+            }
+            let segs: Vec<Seg2> = segments
+                .iter()
+                .map(|s| match s {
+                    ProfileSeg::Line { a, b } => Seg2::Line {
+                        a: Vec2::new(a[0], a[1]),
+                        b: Vec2::new(b[0], b[1]),
+                    },
+                    ProfileSeg::Arc { center, radius, start, sweep } => Seg2::Arc {
+                        center: Vec2::new(center[0], center[1]),
+                        radius: *radius,
+                        start: *start,
+                        sweep: *sweep,
+                    },
+                    ProfileSeg::Cubic { p0, p1, p2, p3 } => Seg2::Cubic {
+                        p0: Vec2::new(p0[0], p0[1]),
+                        p1: Vec2::new(p1[0], p1[1]),
+                        p2: Vec2::new(p2[0], p2[1]),
+                        p3: Vec2::new(p3[0], p3[1]),
+                    },
+                })
+                .collect();
+            Region2 { outer: Loop2 { segs }, holes: vec![] }
+        }
     };
 
+    Ok((plane, region, sign))
+}
+
+fn build_sketch_body(
+    shape: &SketchShape,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    start_along_n: f64,
+    end_along_n: f64,
+) -> Result<Body, String> {
+    let (plane, region, sign) = build_sketch_plane_and_region(shape, plane_origin, u_axis, v_axis, normal)?;
     let a = start_along_n * sign;
     let b = end_along_n * sign;
     let (start, end) = if a <= b { (a, b) } else { (b, a) };
@@ -1671,6 +2080,39 @@ fn build_sketch_body(
         .into_iter()
         .next()
         .ok_or_else(|| "Sketch extrude produced no body".into())
+}
+
+fn build_sweep_body(
+    shape: &SketchShape,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    path: &[PathSegDto],
+) -> Result<Body, String> {
+    let (plane, region, _) = build_sketch_plane_and_region(shape, plane_origin, u_axis, v_axis, normal)?;
+    let spans: Vec<PathSeg> = path
+        .iter()
+        .map(|seg| match seg {
+            PathSegDto::Line { a, b } => Ok(PathSeg::Line {
+                a: Vec3::new(a[0], a[1], a[2]),
+                b: Vec3::new(b[0], b[1], b[2]),
+            }),
+            PathSegDto::Arc { a, center, axis, angle } => {
+                let ax = normalize3(*axis)?;
+                Ok(PathSeg::Arc {
+                    a: Vec3::new(a[0], a[1], a[2]),
+                    center: Vec3::new(center[0], center[1], center[2]),
+                    axis: Vec3::new(ax[0], ax[1], ax[2]),
+                    angle: *angle,
+                })
+            }
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if spans.is_empty() {
+        return Err("Sweep path is empty".into());
+    }
+    sweep(&plane, &region, &spans).map_err(|e| format!("Follow Me / Sweep failed: {e:?}"))
 }
 
 fn build_base(base: &PartBase) -> Result<Body, String> {
@@ -1699,6 +2141,14 @@ fn build_base(base: &PartBase) -> Result<Body, String> {
             normal,
             distance,
         } => build_sketch_body(shape, *plane_origin, *u_axis, *v_axis, *normal, 0.0, *distance),
+        PartBase::Sweep {
+            shape,
+            plane_origin,
+            u_axis,
+            v_axis,
+            normal,
+            path,
+        } => build_sweep_body(shape, *plane_origin, *u_axis, *v_axis, *normal, path),
         PartBase::ImportedStep { step_data, body_index, .. } => {
             let imported = solidcraft_kernel::step_import(step_data)
                 .map_err(|e| format!("STEP reload failed: {e:?}"))?;
@@ -1883,7 +2333,77 @@ fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
             transform(body, t, origin, axis, angle)
                 .map_err(|e| format!("Transform failed: {e:?}"))
         }
+        PartOp::Fillet { edge_points, all_edges, radius, .. } => {
+            if !radius.is_finite() || *radius <= 1e-4 {
+                return Err("Fillet radius must be positive".into());
+            }
+            let pts = collect_edge_pick_points(body, edge_points, *all_edges)?;
+            fillet(body, &pts, *radius)
+                .map_err(|e| format!("Fillet failed (radius may be too large for selected edge): {e:?}"))
+        }
+        PartOp::Chamfer { edge_points, all_edges, distance, .. } => {
+            if !distance.is_finite() || *distance <= 1e-4 {
+                return Err("Chamfer distance must be positive".into());
+            }
+            let pts = collect_edge_pick_points(body, edge_points, *all_edges)?;
+            chamfer(body, &pts, *distance)
+                .map_err(|e| format!("Chamfer failed (distance may be too large for selected edge): {e:?}"))
+        }
+        PartOp::Scale { origin, factors, .. } => {
+            let [ox, oy, oz] = *origin;
+            let [sx, sy, sz] = *factors;
+            for f in [sx, sy, sz] {
+                if !f.is_finite() || f.abs() < 1e-4 {
+                    return Err("Scale factor must be non-zero".into());
+                }
+            }
+            // Column-major 4x4: T(origin) * diag(sx, sy, sz, 1) * T(-origin)
+            let m = [
+                [sx, 0.0, 0.0, 0.0],
+                [0.0, sy, 0.0, 0.0],
+                [0.0, 0.0, sz, 0.0],
+                [ox * (1.0 - sx), oy * (1.0 - sy), oz * (1.0 - sz), 1.0],
+            ];
+            transform_matrix(body, m)
+                .map_err(|e| format!("Scale failed: {e:?}"))
+        }
     }
+}
+
+fn collect_edge_pick_points(
+    body: &Body,
+    edge_points: &[[f64; 3]],
+    all_edges: bool,
+) -> Result<Vec<Vec3>, String> {
+    if !all_edges && !edge_points.is_empty() {
+        return Ok(edge_points
+            .iter()
+            .map(|p| Vec3::new(p[0], p[1], p[2]))
+            .collect());
+    }
+    let diag = body_diag(body);
+    let tol = (diag * 0.002).clamp(0.05, 1.0);
+    let mesh = body
+        .mesh(&MeshTolerance::display(tol))
+        .map_err(|e| format!("Edge query failed: {e:?}"))?;
+    let mut pts = Vec::new();
+    for (ei, poly) in mesh.edges.iter().enumerate() {
+        if mesh.seams.get(ei).copied().unwrap_or(false) || poly.len() < 2 {
+            continue;
+        }
+        let mid_idx = poly.len() / 2;
+        let a = poly[mid_idx - 1];
+        let b = poly[mid_idx];
+        pts.push(Vec3::new(
+            (a.x + b.x) * 0.5,
+            (a.y + b.y) * 0.5,
+            (a.z + b.z) * 0.5,
+        ));
+    }
+    if pts.is_empty() {
+        return Err("No valid edges found on part".into());
+    }
+    Ok(pts)
 }
 
 pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
@@ -2340,5 +2860,157 @@ mod tests {
         let quarter = std::f64::consts::PI * 100.0 * 20.0 / 4.0;
         assert!(v1 < v0);
         assert!(approx(v0 - v1, quarter), "removed {}", v0 - v1);
+    }
+
+    #[test]
+    fn custom_polygon_and_arc_spline_profiles_extrude() {
+        let mut app = AppState::new();
+        // 1) Regular hexagon (N-gon) of radius 20 -> area = 3*sqrt(3)/2 * 400
+        let hex: Vec<[f64; 2]> = (0..6)
+            .map(|i| {
+                let a = (i as f64) * std::f64::consts::TAU / 6.0;
+                [20.0 * a.cos(), 20.0 * a.sin()]
+            })
+            .collect();
+        let hex_id = app.sketch_extrude(
+            SketchShape::Polygon { points: hex },
+            [150.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            15.0,
+            "new",
+            None,
+            false,
+            Some("Hex 1".into()),
+        ).unwrap();
+        let expected_hex_vol = 1.5 * 3.0_f64.sqrt() * 400.0 * 15.0;
+        let hv = dto_of(&app, &hex_id).volume;
+        assert!((hv - expected_hex_vol).abs() < 20.0, "hex vol={hv}, expected={expected_hex_vol}");
+
+        // 2) Profile with Line + Arc (stadium / D-shape)
+        let d_shape = SketchShape::Profile {
+            segments: vec![
+                ProfileSeg::Line { a: [0.0, -10.0], b: [0.0, 10.0] },
+                ProfileSeg::Arc {
+                    center: [0.0, 0.0],
+                    radius: 10.0,
+                    start: std::f64::consts::FRAC_PI_2,
+                    sweep: -std::f64::consts::PI,
+                },
+            ],
+        };
+        let d_id = app.sketch_extrude(
+            d_shape,
+            [220.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            10.0,
+            "new",
+            None,
+            false,
+            Some("ArcProfile".into()),
+        ).unwrap();
+        let expected_d_vol = 0.5 * std::f64::consts::PI * 100.0 * 10.0;
+        let dv = dto_of(&app, &d_id).volume;
+        assert!((dv - expected_d_vol).abs() < 15.0, "d_shape vol={dv}, expected={expected_d_vol}");
+
+        // 3) Closed Cubic spline profile
+        let spline_shape = SketchShape::Profile {
+            segments: vec![
+                ProfileSeg::Cubic { p0: [0.0, 0.0], p1: [10.0, -8.0], p2: [20.0, -8.0], p3: [30.0, 0.0] },
+                ProfileSeg::Cubic { p0: [30.0, 0.0], p1: [20.0, 14.0], p2: [10.0, 14.0], p3: [0.0, 0.0] },
+            ],
+        };
+        let sp_id = app.sketch_extrude(
+            spline_shape,
+            [280.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            12.0,
+            "new",
+            None,
+            false,
+            Some("SplineProfile".into()),
+        ).unwrap();
+        assert!(dto_of(&app, &sp_id).volume > 500.0);
+    }
+
+    #[test]
+    fn offset_2d_inward_and_outward() {
+        let sq = SketchShape::Polygon {
+            points: vec![[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]],
+        };
+        let out = offset_shape_2d(&sq, 5.0).unwrap();
+        let inn = offset_shape_2d(&sq, -5.0).unwrap();
+        let SketchShape::Polygon { points: op } = out else { panic!("expected polygon"); };
+        let SketchShape::Polygon { points: ip } = inn else { panic!("expected polygon"); };
+        assert!(approx(polygon_signed_area(&op), 50.0 * 50.0));
+        assert!(approx(polygon_signed_area(&ip), 30.0 * 30.0));
+        // Collapsing inward should error cleanly
+        assert!(offset_shape_2d(&sq, -25.0).is_err());
+    }
+
+    #[test]
+    fn follow_me_sweep_along_path() {
+        let mut app = AppState::new();
+        // Sweep a 10x10 square on XZ plane along an L-shaped path on Y then X
+        let id = app.sketch_sweep(
+            SketchShape::Rect { u_min: -5.0, u_max: 5.0, v_min: -5.0, v_max: 5.0 },
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            vec![
+                PathSegDto::Line { a: [0.0, 0.0, 0.0], b: [0.0, 50.0, 0.0] },
+                PathSegDto::Line { a: [0.0, 50.0, 0.0], b: [40.0, 50.0, 0.0] },
+            ],
+            Some("Molding".into()),
+        ).unwrap();
+        let d = dto_of(&app, &id);
+        assert!(d.volume > 7000.0 && d.volume < 11000.0, "sweep vol={}", d.volume);
+        app.undo().unwrap();
+        assert_eq!(app.project.parts.len(), 1);
+    }
+
+    #[test]
+    fn fillet_and_chamfer_with_graceful_error() {
+        let mut app = AppState::new();
+        let box_id = app.project.parts[0].id.clone(); // 100x60x20
+        let v0 = dto_of(&app, &box_id).volume;
+        // Fillet one top edge (midpoint [50, 0, 20]) with radius 4
+        app.fillet_part(&box_id, vec![[50.0, 0.0, 20.0]], false, 4.0).unwrap();
+        let v1 = dto_of(&app, &box_id).volume;
+        assert!(v1 < v0 && v1 > v0 - 1000.0, "v0={v0}, v1={v1}");
+
+        // Chamfer opposite top edge (midpoint [50, 60, 20]) with distance 3
+        app.chamfer_part(&box_id, vec![[50.0, 60.0, 20.0]], false, 3.0).unwrap();
+        let v2 = dto_of(&app, &box_id).volume;
+        assert!(v2 < v1, "v1={v1}, v2={v2}");
+
+        // Impossibly huge radius should fail gracefully and leave part intact
+        let err = app.fillet_part(&box_id, vec![[0.0, 30.0, 20.0]], false, 500.0);
+        assert!(err.is_err());
+        assert!(approx(dto_of(&app, &box_id).volume, v2));
+    }
+
+    #[test]
+    fn scale_uniform_nonuniform_and_mirror() {
+        let mut app = AppState::new();
+        let box_id = app.project.parts[0].id.clone(); // 100x60x20, vol 120000
+        // 1-axis scale along X by 1.5 around origin
+        app.scale_part(&box_id, [0.0, 0.0, 0.0], [1.5, 1.0, 1.0]).unwrap();
+        let d1 = dto_of(&app, &box_id);
+        assert!(approx(d1.bbox_max[0] - d1.bbox_min[0], 150.0));
+        assert!(approx(d1.volume, 180_000.0));
+
+        // Mirror across X=0 (factor -1)
+        app.scale_part(&box_id, [0.0, 0.0, 0.0], [-1.0, 1.0, 1.0]).unwrap();
+        let d2 = dto_of(&app, &box_id);
+        assert!(approx(d2.bbox_min[0], -150.0));
+        assert!(approx(d2.bbox_max[0], 0.0));
+        assert!(approx(d2.volume, 180_000.0));
     }
 }
