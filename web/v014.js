@@ -310,37 +310,25 @@ function openSlotHud() {
       const wid = bridge.parseLenMm(document.getElementById('v-slot-wid').value) || 16;
       const [cx, cy] = document.getElementById('v-slot-xy').value.split(',').map(v => bridge.parseLenMm(v) || 0);
       const r = Math.max(1, wid * 0.5);
-      const pts = [];
+      const segs = [];
       if (type === 'straight') {
         const half = Math.max(0.5, (len - wid) * 0.5);
-        for (let i = 0; i <= 12; i++) {
-          const a = -Math.PI / 2 + (i / 12) * Math.PI;
-          pts.push([cx + half + r * Math.cos(a), cy + r * Math.sin(a)]);
-        }
-        for (let i = 0; i <= 12; i++) {
-          const a = Math.PI / 2 + (i / 12) * Math.PI;
-          pts.push([cx - half + r * Math.cos(a), cy + r * Math.sin(a)]);
-        }
+        segs.push(
+          { kind: 'arc', center: [cx + half, cy], radius: r, start: -Math.PI / 2, sweep: Math.PI },
+          { kind: 'line', a: [cx + half, cy + r], b: [cx - half, cy + r] },
+          { kind: 'arc', center: [cx - half, cy], radius: r, start: Math.PI / 2, sweep: Math.PI },
+          { kind: 'line', a: [cx - half, cy - r], b: [cx + half, cy - r] },
+        );
       } else {
         const R = Math.max(r * 2.2, len * 0.65);
-        for (let i = 0; i <= 16; i++) {
-          const a = (i / 16) * (Math.PI / 2);
-          pts.push([cx + (R + r) * Math.cos(a), cy + (R + r) * Math.sin(a)]);
-        }
-        for (let i = 0; i <= 8; i++) {
-          const a = (i / 8) * Math.PI;
-          pts.push([cx + r * Math.cos(a), cy + R + r * Math.sin(a)]);
-        }
-        for (let i = 16; i >= 0; i--) {
-          const a = (i / 16) * (Math.PI / 2);
-          pts.push([cx + (R - r) * Math.cos(a), cy + (R - r) * Math.sin(a)]);
-        }
-        for (let i = 0; i <= 8; i++) {
-          const a = Math.PI + (i / 8) * Math.PI;
-          pts.push([cx + R + r * Math.cos(a), cy + r * Math.sin(a)]);
-        }
+        segs.push(
+          { kind: 'arc', center: [cx, cy], radius: R + r, start: 0, sweep: Math.PI / 2 },
+          { kind: 'arc', center: [cx, cy + R], radius: r, start: Math.PI / 2, sweep: Math.PI },
+          { kind: 'arc', center: [cx, cy], radius: R - r, start: Math.PI / 2, sweep: -Math.PI / 2 },
+          { kind: 'arc', center: [cx + R, cy], radius: r, start: Math.PI, sweep: Math.PI },
+        );
       }
-      bridge.addPolygonSketch(pts, getActiveFaceOrTop(getActivePartId()));
+      bridge.addProfileSketch(segs, getActiveFaceOrTop(getActivePartId()));
       bridge.showToast('Slot sketch created — use Push/Pull (P) to extrude or cut');
     };
   });
@@ -359,12 +347,15 @@ function openEllipseHud() {
       const rx = bridge.parseLenMm(document.getElementById('v-el-rx').value) || 35;
       const ry = bridge.parseLenMm(document.getElementById('v-el-ry').value) || 20;
       const [cx, cy] = document.getElementById('v-el-xy').value.split(',').map(v => bridge.parseLenMm(v) || 0);
-      const pts = [];
-      for (let i = 0; i < 48; i++) {
-        const a = (i / 48) * Math.PI * 2;
-        pts.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]);
-      }
-      bridge.addPolygonSketch(pts, getActiveFaceOrTop(getActivePartId()));
+      const k = 0.5522847498307936;
+      const kx = rx * k, ky = ry * k;
+      const segs = [
+        { kind: 'cubic', p0: [cx + rx, cy], p1: [cx + rx, cy + ky], p2: [cx + kx, cy + ry], p3: [cx, cy + ry] },
+        { kind: 'cubic', p0: [cx, cy + ry], p1: [cx - kx, cy + ry], p2: [cx - rx, cy + ky], p3: [cx - rx, cy] },
+        { kind: 'cubic', p0: [cx - rx, cy], p1: [cx - rx, cy - ky], p2: [cx - kx, cy - ry], p3: [cx, cy - ry] },
+        { kind: 'cubic', p0: [cx, cy - ry], p1: [cx + kx, cy - ry], p2: [cx + rx, cy - ky], p3: [cx + rx, cy] },
+      ];
+      bridge.addProfileSketch(segs, getActiveFaceOrTop(getActivePartId()));
       bridge.showToast('Ellipse sketch created — Push/Pull (P) to extrude');
     };
   });
@@ -385,20 +376,18 @@ function openRoundedRectHud() {
       const h = bridge.parseLenMm(document.getElementById('v-rr-h').value) || 50;
       const r = Math.min(bridge.parseLenMm(document.getElementById('v-rr-r').value) || 10, w * 0.45, h * 0.45);
       const [cx, cy] = document.getElementById('v-rr-xy').value.split(',').map(v => bridge.parseLenMm(v) || 0);
-      const corners = [
-        [cx + w / 2 - r, cy - h / 2 + r, -Math.PI / 2, 0],
-        [cx + w / 2 - r, cy + h / 2 - r, 0, Math.PI / 2],
-        [cx - w / 2 + r, cy + h / 2 - r, Math.PI / 2, Math.PI],
-        [cx - w / 2 + r, cy - h / 2 + r, Math.PI, Math.PI * 1.5],
+      const x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - h / 2, y1 = cy + h / 2;
+      const segs = [
+        { kind: 'line', a: [x0 + r, y0], b: [x1 - r, y0] },
+        { kind: 'arc', center: [x1 - r, y0 + r], radius: r, start: -Math.PI / 2, sweep: Math.PI / 2 },
+        { kind: 'line', a: [x1, y0 + r], b: [x1, y1 - r] },
+        { kind: 'arc', center: [x1 - r, y1 - r], radius: r, start: 0, sweep: Math.PI / 2 },
+        { kind: 'line', a: [x1 - r, y1], b: [x0 + r, y1] },
+        { kind: 'arc', center: [x0 + r, y1 - r], radius: r, start: Math.PI / 2, sweep: Math.PI / 2 },
+        { kind: 'line', a: [x0, y1 - r], b: [x0, y0 + r] },
+        { kind: 'arc', center: [x0 + r, y0 + r], radius: r, start: Math.PI, sweep: Math.PI / 2 },
       ];
-      const pts = [];
-      for (const [x, y, a0, a1] of corners) {
-        for (let i = 0; i <= 6; i++) {
-          const a = a0 + (a1 - a0) * (i / 6);
-          pts.push([x + r * Math.cos(a), y + r * Math.sin(a)]);
-        }
-      }
-      bridge.addPolygonSketch(pts, getActiveFaceOrTop(getActivePartId()));
+      bridge.addProfileSketch(segs, getActiveFaceOrTop(getActivePartId()));
       bridge.showToast('Rounded Rectangle created — Push/Pull (P) to extrude');
     };
   });

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use solidcraft_kernel::api::{Loop2, MeshTolerance, Plane, Region2, Seg2, Vec2, Vec3};
+use solidcraft_kernel::api::{Loop2, MeshTolerance, Plane, Region2, RegionPlace, Seg2, Vec2, Vec3};
 use solidcraft_kernel::measure::measure;
-use solidcraft_kernel::{Body, BoolOp, PathSeg, boolean, box_solid, chamfer, cylinder, extrude, fillet, offset_faces, sweep, transform, transform_matrix};
+use solidcraft_kernel::{Body, BoolOp, PathSeg, boolean, box_solid, chamfer, cylinder, extrude, fillet, offset_faces, planar_faces_on, region_place, sweep, transform, transform_matrix};
 
 use crate::io;
 use crate::ops_v014::{self, LoftSectionDto};
@@ -75,6 +75,21 @@ pub enum SketchShape {
     },
     Profile {
         segments: Vec<ProfileSeg>,
+    },
+    Slot {
+        u: f64,
+        v: f64,
+        length: f64,
+        width: f64,
+        #[serde(default)]
+        angle_deg: f64,
+    },
+    RoundedRect {
+        u: f64,
+        v: f64,
+        width: f64,
+        height: f64,
+        radius: f64,
     },
 }
 
@@ -1932,7 +1947,10 @@ fn try_native_base_from_sketch(
                 None
             }
         }
-        SketchShape::Polygon { .. } | SketchShape::Profile { .. } => None,
+        SketchShape::Polygon { .. }
+        | SketchShape::Profile { .. }
+        | SketchShape::Slot { .. }
+        | SketchShape::RoundedRect { .. } => None,
     }
 }
 
@@ -2096,6 +2114,23 @@ pub fn offset_shape_2d(shape: &SketchShape, distance: f64) -> Result<SketchShape
             let offset_pts = offset_polygon_2d(&pts, distance)?;
             Ok(SketchShape::Polygon { points: offset_pts })
         }
+        SketchShape::Slot { u, v, length, width, angle_deg } => {
+            let nw = *width + 2.0 * distance;
+            let nl = *length + 2.0 * distance;
+            if nw < 1e-3 || nl < 1e-3 {
+                return Err("Offset collapsed the slot".into());
+            }
+            Ok(SketchShape::Slot { u: *u, v: *v, length: nl, width: nw, angle_deg: *angle_deg })
+        }
+        SketchShape::RoundedRect { u, v, width, height, radius } => {
+            let nw = *width + 2.0 * distance;
+            let nh = *height + 2.0 * distance;
+            if nw < 1e-3 || nh < 1e-3 {
+                return Err("Offset collapsed the rounded rectangle".into());
+            }
+            let nr = (*radius + distance).max(0.0).min(nw.min(nh) * 0.5 - 1e-4).max(0.0);
+            Ok(SketchShape::RoundedRect { u: *u, v: *v, width: nw, height: nh, radius: nr })
+        }
     }
 }
 
@@ -2190,6 +2225,86 @@ pub(crate) fn build_sketch_plane_and_region(
                 })
                 .collect();
             Region2 { outer: Loop2 { segs }, holes: vec![] }
+        }
+        SketchShape::Slot { u: cu, v: cv, length, width, angle_deg } => {
+            if *width < 1e-3 || *length < 1e-3 {
+                return Err("Slot length and width must be positive".into());
+            }
+            let r = *width * 0.5;
+            if *length <= *width + 1e-4 {
+                Region2 {
+                    outer: Loop2::circle(Vec2::new(*cu, *cv), r),
+                    holes: vec![],
+                }
+            } else {
+                let half = (*length - *width) * 0.5;
+                let theta = angle_deg.to_radians();
+                let (sin_t, cos_t) = theta.sin_cos();
+                let c1 = Vec2::new(*cu + half * cos_t, *cv + half * sin_t);
+                let c2 = Vec2::new(*cu - half * cos_t, *cv - half * sin_t);
+                let off_n = Vec2::new(-r * sin_t, r * cos_t);
+                let p_br = Vec2::new(c1.x - off_n.x, c1.y - off_n.y);
+                let p_tr = Vec2::new(c1.x + off_n.x, c1.y + off_n.y);
+                let p_tl = Vec2::new(c2.x + off_n.x, c2.y + off_n.y);
+                let p_bl = Vec2::new(c2.x - off_n.x, c2.y - off_n.y);
+                let segs = vec![
+                    Seg2::Arc {
+                        center: c1,
+                        radius: r,
+                        start: theta - std::f64::consts::FRAC_PI_2,
+                        sweep: std::f64::consts::PI,
+                    },
+                    Seg2::Line { a: p_tr, b: p_tl },
+                    Seg2::Arc {
+                        center: c2,
+                        radius: r,
+                        start: theta + std::f64::consts::FRAC_PI_2,
+                        sweep: std::f64::consts::PI,
+                    },
+                    Seg2::Line { a: p_bl, b: p_br },
+                ];
+                Region2 { outer: Loop2 { segs }, holes: vec![] }
+            }
+        }
+        SketchShape::RoundedRect { u: cu, v: cv, width, height, radius } => {
+            if *width < 1e-3 || *height < 1e-3 {
+                return Err("Rounded rectangle width and height must be positive".into());
+            }
+            let hw = *width * 0.5;
+            let hh = *height * 0.5;
+            let x0 = *cu - hw;
+            let x1 = *cu + hw;
+            let y0 = *cv - hh;
+            let y1 = *cv + hh;
+            let max_r = (hw.min(hh) - 1e-4).max(0.0);
+            let r = radius.clamp(0.0, max_r);
+            if r < 1e-4 {
+                let p = [
+                    Vec2::new(x0, y0),
+                    Vec2::new(x1, y0),
+                    Vec2::new(x1, y1),
+                    Vec2::new(x0, y1),
+                ];
+                Region2 {
+                    outer: Loop2 {
+                        segs: (0..4).map(|i| Seg2::Line { a: p[i], b: p[(i + 1) % 4] }).collect(),
+                    },
+                    holes: vec![],
+                }
+            } else {
+                let fpi2 = std::f64::consts::FRAC_PI_2;
+                let segs = vec![
+                    Seg2::Line { a: Vec2::new(x0 + r, y0), b: Vec2::new(x1 - r, y0) },
+                    Seg2::Arc { center: Vec2::new(x1 - r, y0 + r), radius: r, start: -fpi2, sweep: fpi2 },
+                    Seg2::Line { a: Vec2::new(x1, y0 + r), b: Vec2::new(x1, y1 - r) },
+                    Seg2::Arc { center: Vec2::new(x1 - r, y1 - r), radius: r, start: 0.0, sweep: fpi2 },
+                    Seg2::Line { a: Vec2::new(x1 - r, y1), b: Vec2::new(x0 + r, y1) },
+                    Seg2::Arc { center: Vec2::new(x0 + r, y1 - r), radius: r, start: fpi2, sweep: fpi2 },
+                    Seg2::Line { a: Vec2::new(x0, y1 - r), b: Vec2::new(x0, y0 + r) },
+                    Seg2::Arc { center: Vec2::new(x0 + r, y0 + r), radius: r, start: std::f64::consts::PI, sweep: fpi2 },
+                ];
+                Region2 { outer: Loop2 { segs }, holes: vec![] }
+            }
         }
     };
 
@@ -2385,15 +2500,127 @@ pub(crate) fn body_diag(body: &Body) -> f64 {
     }
 }
 
+/// Boolean subtraction fallback for inward/cut Push/Pull when `offset_faces` cannot
+/// move a face past an opposite wall or step. Extracts the planar face's exact B-Rep
+/// profile in its local (u, v) plane, extrudes a cutter prism (with 0.05 mm start-side
+/// clearance and through-wall overshoot when reaching the opposite wall), and cuts it.
+fn push_pull_through_cut_fallback(
+    body: &Body,
+    face_point: [f64; 3],
+    normal: [f64; 3],
+    distance: f64,
+) -> Result<Body, String> {
+    let depth = -distance;
+    if depth <= 1e-5 {
+        return Err("Fallback only applies to inward/cut Push/Pull".into());
+    }
+    let n = match normalize3(normal) {
+        Ok(v) => v,
+        Err(_) => {
+            let faces = body.faces(0.05).map_err(|e| format!("Face query failed: {e:?}"))?;
+            faces
+                .into_iter()
+                .filter_map(|f| {
+                    let fnm = f.plane_normal?;
+                    let dx = f.centroid.x - face_point[0];
+                    let dy = f.centroid.y - face_point[1];
+                    let dz = f.centroid.z - face_point[2];
+                    Some((dx * dx + dy * dy + dz * dz, [fnm.x, fnm.y, fnm.z]))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .and_then(|(_, v)| normalize3(v).ok())
+                .ok_or_else(|| "Could not determine planar face normal for Push/Pull cut".to_string())?
+        }
+    };
+
+    let plane = plane_from_point_normal(face_point, n)?;
+    let on_plane = planar_faces_on(body, &plane, 0.25)
+        .map_err(|e| format!("Planar face extraction failed: {e:?}"))?;
+
+    let matching: Vec<_> = on_plane
+        .into_iter()
+        .filter(|pf| pf.outward.x * n[0] + pf.outward.y * n[1] + pf.outward.z * n[2] > 0.5)
+        .collect();
+    if matching.is_empty() {
+        return Err("No matching planar face found on Push/Pull plane".into());
+    }
+
+    let origin_2d = Vec2::new(0.0, 0.0);
+    let chosen = matching
+        .iter()
+        .find(|pf| {
+            pf.regions.iter().any(|r| {
+                matches!(
+                    region_place(r, origin_2d),
+                    Ok(RegionPlace::Inside | RegionPlace::Boundary)
+                )
+            })
+        })
+        .unwrap_or(&matching[0]);
+
+    if chosen.regions.is_empty() {
+        return Err("Selected planar face has no boundary regions".into());
+    }
+
+    // Check how far the body extends behind this face along -n so through-cuts cleanly overshoot.
+    let mut max_reach = 0.0_f64;
+    if let Ok(m) = measure(body) {
+        let xs = [m.bbox.min.x, m.bbox.max.x];
+        let ys = [m.bbox.min.y, m.bbox.max.y];
+        let zs = [m.bbox.min.z, m.bbox.max.z];
+        for &x in &xs {
+            for &y in &ys {
+                for &z in &zs {
+                    let reach = (face_point[0] - x) * n[0]
+                        + (face_point[1] - y) * n[1]
+                        + (face_point[2] - z) * n[2];
+                    if reach > max_reach {
+                        max_reach = reach;
+                    }
+                }
+            }
+        }
+    }
+
+    let cut_end = if max_reach > 0.0 && depth >= max_reach - 0.5 {
+        -(depth.max(max_reach) + 1.0)
+    } else {
+        -depth
+    };
+
+    let cutters = extrude(&plane, &chosen.regions, cut_end, 0.05)
+        .map_err(|e| format!("Through-cut tool extrude failed: {e:?}"))?;
+    if cutters.is_empty() {
+        return Err("Through-cut tool produced no body".into());
+    }
+
+    let mut current = body.clone();
+    for tool in &cutters {
+        current = boolean(&current, tool, BoolOp::Cut)
+            .map_err(|e| format!("Through-cut boolean failed: {e:?}"))?
+            .ok_or_else(|| "Push/Pull cut removed the entire part".to_string())?;
+    }
+    Ok(current)
+}
+
 fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
     match op {
-        PartOp::PushPull { face_point, distance, .. } => {
+        PartOp::PushPull { face_point, normal, distance, .. } => {
             if distance.abs() < 1e-6 {
                 return Ok(body.clone());
             }
             let pt = Vec3::new(face_point[0], face_point[1], face_point[2]);
-            offset_faces(body, &[pt], *distance)
-                .map_err(|e| format!("Push/Pull failed: {e:?}"))
+            match offset_faces(body, &[pt], *distance) {
+                Ok(next) => Ok(next),
+                Err(e) => {
+                    if *distance < 0.0 {
+                        if let Ok(cut_body) = push_pull_through_cut_fallback(body, *face_point, *normal, *distance) {
+                            return Ok(cut_body);
+                        }
+                    }
+                    Err(format!("Push/Pull failed: {e:?}"))
+                }
+            }
         }
         PartOp::CutHole { face_point, normal, diameter, depth, through, .. } => {
             if *diameter <= 0.0 {
@@ -2616,12 +2843,16 @@ pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
         let dz = m.bbox.max.z - m.bbox.min.z;
         (dx * dx + dy * dy + dz * dz).sqrt().max(1.0)
     };
-    let tol = (diag * 0.001).clamp(0.02, 0.5);
+    let chord = (diag * 0.0005).clamp(0.01, 0.25);
+    let mesh_tol = MeshTolerance {
+        chord,
+        angle: Some(std::f64::consts::PI / 36.0),
+    };
     let mesh = body
-        .mesh(&MeshTolerance::display(tol))
+        .mesh(&mesh_tol)
         .map_err(|e| format!("Tessellation failed: {e:?}"))?;
     let raw_faces = body
-        .faces(tol)
+        .faces(chord)
         .map_err(|e| format!("Face query failed: {e:?}"))?;
 
     let faces = raw_faces
@@ -3235,5 +3466,94 @@ mod tests {
         assert!(approx(d2.bbox_min[0], -150.0));
         assert!(approx(d2.bbox_max[0], 0.0));
         assert!(approx(d2.volume, 180_000.0));
+    }
+
+    #[test]
+    fn push_pull_through_cut_boolean_fallback() {
+        let mut app = AppState::new_with_starter_box();
+        let box_id = app.project.parts[0].id.clone(); // 100x60x20, vol = 120,000
+        // Add a 30x30x10 boss on top of the box (z = 20..30)
+        app.sketch_extrude(
+            SketchShape::Rect { u_min: 35.0, u_max: 65.0, v_min: 15.0, v_max: 45.0 },
+            [0.0, 0.0, 20.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            10.0,
+            "join",
+            Some(box_id.clone()),
+            false,
+            None,
+        ).unwrap();
+        let v_boss = dto_of(&app, &box_id).volume;
+        assert!((v_boss - 129_000.0).abs() < 10.0, "expected 129000, got {v_boss}");
+
+        // Push the boss top face all the way through the 10mm boss + 20mm plate (-35mm)
+        app.apply_op(
+            &box_id,
+            PartOp::PushPull {
+                id: "pp_through".into(),
+                face_point: [50.0, 30.0, 30.0],
+                normal: [0.0, 0.0, 1.0],
+                distance: -35.0,
+            },
+        ).unwrap();
+        let v_cut = dto_of(&app, &box_id).volume;
+        // 100*60*20 - 30*30*20 = 102,000
+        assert!((v_cut - 102_000.0).abs() < 20.0, "expected ~102000 after through-cut, got {v_cut}");
+    }
+
+    #[test]
+    fn smooth_brep_curves_circle_slot_rounded_rect_arc() {
+        let mut app = AppState::new();
+
+        // 1. Circle (r = 20, h = 10) -> vol = pi * 400 * 10 ~= 12566.37
+        let cid = app.sketch_extrude(
+            SketchShape::Circle { u: 0.0, v: 0.0, radius: 20.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            10.0, "new", None, false, Some("SmoothCircle".into()),
+        ).unwrap();
+        let cd = dto_of(&app, &cid);
+        let exp_c = std::f64::consts::PI * 20.0 * 20.0 * 10.0;
+        assert!((cd.volume - exp_c).abs() < 5.0, "circle vol={} exp={}", cd.volume, exp_c);
+        assert!(cd.mesh.indices.len() / 3 >= 100, "circle mesh too coarse: {} tris", cd.mesh.indices.len() / 3);
+
+        // 2. Slot (length = 60, width = 16, h = 10) -> area = 44*16 + pi*64
+        let sid = app.sketch_extrude(
+            SketchShape::Slot { u: 80.0, v: 0.0, length: 60.0, width: 16.0, angle_deg: 0.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            10.0, "new", None, false, Some("SmoothSlot".into()),
+        ).unwrap();
+        let sd = dto_of(&app, &sid);
+        let exp_s = ((60.0 - 16.0) * 16.0 + std::f64::consts::PI * 8.0 * 8.0) * 10.0;
+        assert!((sd.volume - exp_s).abs() < 5.0, "slot vol={} exp={}", sd.volume, exp_s);
+        assert!(sd.mesh.indices.len() / 3 >= 100, "slot mesh too coarse: {} tris", sd.mesh.indices.len() / 3);
+
+        // 3. RoundedRect (80x50, r = 10, h = 10) -> area = 4000 - (4 - pi)*100
+        let rid = app.sketch_extrude(
+            SketchShape::RoundedRect { u: 0.0, v: 80.0, width: 80.0, height: 50.0, radius: 10.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            10.0, "new", None, false, Some("SmoothRoundedRect".into()),
+        ).unwrap();
+        let rd = dto_of(&app, &rid);
+        let exp_r = (80.0 * 50.0 - (4.0 - std::f64::consts::PI) * 100.0) * 10.0;
+        assert!((rd.volume - exp_r).abs() < 5.0, "rounded_rect vol={} exp={}", rd.volume, exp_r);
+        assert!(rd.mesh.indices.len() / 3 >= 100, "rounded_rect mesh too coarse: {} tris", rd.mesh.indices.len() / 3);
+
+        // 4. Arc-based closed Profile (semicircle r = 20, h = 10)
+        let aid = app.sketch_extrude(
+            SketchShape::Profile {
+                segments: vec![
+                    ProfileSeg::Arc { center: [80.0, 80.0], radius: 20.0, start: 0.0, sweep: std::f64::consts::PI },
+                    ProfileSeg::Line { a: [60.0, 80.0], b: [100.0, 80.0] },
+                ],
+            },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            10.0, "new", None, false, Some("SmoothArc".into()),
+        ).unwrap();
+        let ad = dto_of(&app, &aid);
+        let exp_a = 0.5 * std::f64::consts::PI * 20.0 * 20.0 * 10.0;
+        assert!((ad.volume - exp_a).abs() < 5.0, "arc profile vol={} exp={}", ad.volume, exp_a);
+        assert!(ad.mesh.indices.len() / 3 >= 50, "arc mesh too coarse: {} tris", ad.mesh.indices.len() / 3);
     }
 }

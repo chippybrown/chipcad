@@ -22,6 +22,7 @@ const EMBED_APP: &str = include_str!("../web/app.js");
 const EMBED_ICONS: &str = include_str!("../web/icons.js");
 const EMBED_TOOLBAR: &str = include_str!("../web/toolbar.js");
 const EMBED_V014: &str = include_str!("../web/v014.js");
+const EMBED_INFERENCE: &str = include_str!("../web/inference.js");
 const EMBED_THREE: &str = include_str!("../web/vendor/three.module.min.js");
 const EMBED_ORBIT: &str = include_str!("../web/vendor/OrbitControls.js");
 
@@ -162,30 +163,56 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
-    let (rel, mime, embedded) = match path {
-        "/" | "/index.html" => ("index.html", "text/html; charset=utf-8", EMBED_INDEX),
-        "/style.css" => ("style.css", "text/css; charset=utf-8", EMBED_STYLE),
-        "/app.js" => ("app.js", "application/javascript; charset=utf-8", EMBED_APP),
-        "/icons.js" => ("icons.js", "application/javascript; charset=utf-8", EMBED_ICONS),
-        "/toolbar.js" => ("toolbar.js", "application/javascript; charset=utf-8", EMBED_TOOLBAR),
-        "/v014.js" => ("v014.js", "application/javascript; charset=utf-8", EMBED_V014),
-        "/vendor/three.module.min.js" => (
+    let known = match path {
+        "/" | "/index.html" => Some(("index.html", "text/html; charset=utf-8", EMBED_INDEX)),
+        "/style.css" => Some(("style.css", "text/css; charset=utf-8", EMBED_STYLE)),
+        "/app.js" => Some(("app.js", "application/javascript; charset=utf-8", EMBED_APP)),
+        "/icons.js" => Some(("icons.js", "application/javascript; charset=utf-8", EMBED_ICONS)),
+        "/toolbar.js" => Some(("toolbar.js", "application/javascript; charset=utf-8", EMBED_TOOLBAR)),
+        "/v014.js" => Some(("v014.js", "application/javascript; charset=utf-8", EMBED_V014)),
+        "/inference.js" => Some(("inference.js", "application/javascript; charset=utf-8", EMBED_INFERENCE)),
+        "/vendor/three.module.min.js" => Some((
             "vendor/three.module.min.js",
             "application/javascript; charset=utf-8",
             EMBED_THREE,
-        ),
-        "/vendor/OrbitControls.js" => (
+        )),
+        "/vendor/OrbitControls.js" => Some((
             "vendor/OrbitControls.js",
             "application/javascript; charset=utf-8",
             EMBED_ORBIT,
-        ),
-        _ => return None,
+        )),
+        _ => None,
     };
 
-    let bytes = if let Some(dir) = web_dir {
-        fs::read(dir.join(rel)).unwrap_or_else(|_| embedded.as_bytes().to_vec())
+    let (mime, bytes) = if let Some((rel, mime, embedded)) = known {
+        let bytes = if let Some(dir) = web_dir {
+            fs::read(dir.join(rel)).unwrap_or_else(|_| embedded.as_bytes().to_vec())
+        } else {
+            embedded.as_bytes().to_vec()
+        };
+        (mime, bytes)
+    } else if let Some(dir) = web_dir {
+        let rel = path.strip_prefix('/')?;
+        if rel.is_empty() || rel.contains("..") || rel.contains('\\') || rel.starts_with('/') {
+            return None;
+        }
+        let mime = if rel.ends_with(".js") {
+            "application/javascript; charset=utf-8"
+        } else if rel.ends_with(".css") {
+            "text/css; charset=utf-8"
+        } else if rel.ends_with(".svg") {
+            "image/svg+xml"
+        } else if rel.ends_with(".ico") {
+            "image/x-icon"
+        } else if rel.ends_with(".png") {
+            "image/png"
+        } else {
+            return None;
+        };
+        let bytes = fs::read(dir.join(rel)).ok()?;
+        (mime, bytes)
     } else {
-        embedded.as_bytes().to_vec()
+        return None;
     };
 
     Some(
@@ -285,6 +312,10 @@ struct SketchExtrudeReq {
     u: Option<f64>,
     v: Option<f64>,
     radius: Option<f64>,
+    length: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+    angle_deg: Option<f64>,
     points: Option<Vec<[f64; 2]>>,
     segments: Option<Vec<ProfileSeg>>,
     plane_origin: [f64; 3],
@@ -309,6 +340,10 @@ struct SketchOffsetReq {
     u: Option<f64>,
     v: Option<f64>,
     radius: Option<f64>,
+    length: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+    angle_deg: Option<f64>,
     points: Option<Vec<[f64; 2]>>,
     segments: Option<Vec<ProfileSeg>>,
     distance: f64,
@@ -324,6 +359,10 @@ struct SketchSweepReq {
     u: Option<f64>,
     v: Option<f64>,
     radius: Option<f64>,
+    length: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+    angle_deg: Option<f64>,
     points: Option<Vec<[f64; 2]>>,
     segments: Option<Vec<ProfileSeg>>,
     plane_origin: [f64; 3],
@@ -650,7 +689,7 @@ fn handle_request(
 
     match (method, path) {
         (Method::Get, "/api/health") => {
-            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": "0.1.4" }))
+            json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": env!("CARGO_PKG_VERSION") }))
         }
 
         (Method::Post, "/api/scene/meta") => {
@@ -715,6 +754,20 @@ fn handle_request(
                 "profile" => SketchShape::Profile {
                     segments: body.segments.unwrap_or_default(),
                 },
+                "slot" => SketchShape::Slot {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    length: body.length.unwrap_or(0.0),
+                    width: body.width.unwrap_or(0.0),
+                    angle_deg: body.angle_deg.unwrap_or(0.0),
+                },
+                "rounded_rect" => SketchShape::RoundedRect {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    width: body.width.unwrap_or(0.0),
+                    height: body.height.unwrap_or(0.0),
+                    radius: body.radius.unwrap_or(0.0),
+                },
                 other => return json_err(400, format!("Unknown shape: {other}")),
             };
             let mut st = state.lock().unwrap();
@@ -758,6 +811,20 @@ fn handle_request(
                 "profile" => SketchShape::Profile {
                     segments: body.segments.unwrap_or_default(),
                 },
+                "slot" => SketchShape::Slot {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    length: body.length.unwrap_or(0.0),
+                    width: body.width.unwrap_or(0.0),
+                    angle_deg: body.angle_deg.unwrap_or(0.0),
+                },
+                "rounded_rect" => SketchShape::RoundedRect {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    width: body.width.unwrap_or(0.0),
+                    height: body.height.unwrap_or(0.0),
+                    radius: body.radius.unwrap_or(0.0),
+                },
                 other => return json_err(400, format!("Unknown shape: {other}")),
             };
             match offset_shape_2d(&shape, body.distance) {
@@ -788,6 +855,20 @@ fn handle_request(
                 },
                 "profile" => SketchShape::Profile {
                     segments: body.segments.unwrap_or_default(),
+                },
+                "slot" => SketchShape::Slot {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    length: body.length.unwrap_or(0.0),
+                    width: body.width.unwrap_or(0.0),
+                    angle_deg: body.angle_deg.unwrap_or(0.0),
+                },
+                "rounded_rect" => SketchShape::RoundedRect {
+                    u: body.u.unwrap_or(0.0),
+                    v: body.v.unwrap_or(0.0),
+                    width: body.width.unwrap_or(0.0),
+                    height: body.height.unwrap_or(0.0),
+                    radius: body.radius.unwrap_or(0.0),
                 },
                 other => return json_err(400, format!("Unknown shape: {other}")),
             };

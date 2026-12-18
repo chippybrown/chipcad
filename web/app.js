@@ -2699,8 +2699,8 @@ function sampleSketchOutlineUV(sk) {
   }
   if (sk.kind === 'circle') {
     const pts = [];
-    for (let i = 0; i < 48; i++) {
-      const a = (i / 48) * Math.PI * 2;
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
       pts.push([sk.u + Math.cos(a) * sk.radius, sk.v + Math.sin(a) * sk.radius]);
     }
     return pts;
@@ -2717,14 +2717,14 @@ function sampleSketchOutlineUV(sk) {
       if (seg.kind === 'line') {
         pts.push(seg.a);
       } else if (seg.kind === 'arc') {
-        const steps = Math.max(6, Math.ceil(Math.abs(seg.sweep) / (Math.PI / 12)));
+        const steps = Math.max(12, Math.ceil(Math.abs(seg.sweep) / (Math.PI / 36)));
         for (let i = 0; i < steps; i++) {
           const a = seg.start + seg.sweep * (i / steps);
           pts.push([seg.center[0] + seg.radius * Math.cos(a), seg.center[1] + seg.radius * Math.sin(a)]);
         }
       } else if (seg.kind === 'cubic') {
-        for (let i = 0; i < 12; i++) {
-          const t = i / 12, u = 1 - t;
+        for (let i = 0; i < 24; i++) {
+          const t = i / 24, u = 1 - t;
           pts.push([
             u*u*u*seg.p0[0] + 3*u*u*t*seg.p1[0] + 3*u*t*t*seg.p2[0] + t*t*t*seg.p3[0],
             u*u*u*seg.p0[1] + 3*u*u*t*seg.p1[1] + 3*u*t*t*seg.p2[1] + t*t*t*seg.p3[1],
@@ -3243,7 +3243,7 @@ function renderSketchShape(sk, colorHex = 0x2563eb) {
       sketchGroup.add(fill);
     }
   } else if (sk.kind === 'circle') {
-    const segs = 48;
+    const segs = 72;
     for (let i = 0; i <= segs; i++) {
       const ang = (i / segs) * Math.PI * 2;
       const u = sk.u + Math.cos(ang) * sk.radius;
@@ -3252,7 +3252,7 @@ function renderSketchShape(sk, colorHex = 0x2563eb) {
     }
     if (sk.radius > 0.1) {
       const fill = new THREE.Mesh(
-        new THREE.CircleGeometry(sk.radius, 48),
+        new THREE.CircleGeometry(sk.radius, 72),
         new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthTest: false })
       );
       const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
@@ -6629,7 +6629,7 @@ scene.add(v013OverlayGroup);
 
 let lineState = null;
 let arcMode = '2pt';
-let arcSegments = 24;
+let arcSegments = 64;
 let arcState = null;
 let splineState = null;
 let rotRectState = null;
@@ -8412,11 +8412,13 @@ window.ChipCAD = {
     syncGuideLabels();
   },
   addPolygonSketch: (pts, faceCtx) => {
-    const planeOrigin = faceCtx?.point ? [...faceCtx.point] : [0, 0, 0];
-    const normal = faceCtx?.normal ? [...faceCtx.normal] : [0, 0, 1];
-    const basis = makePlaneBasis(normal);
-    const uAxis = faceCtx?.uAxis || [basis.u.x, basis.u.y, basis.u.z];
-    const vAxis = faceCtx?.vAxis || [basis.v.x, basis.v.y, basis.v.z];
+    const pArr = faceCtx?.point ? [...faceCtx.point] : [0, 0, 0];
+    const nArr = faceCtx?.normal ? [...faceCtx.normal] : [0, 0, 1];
+    const basis = makePlaneBasis(nArr);
+    const planeOrigin = new THREE.Vector3(pArr[0], pArr[1], pArr[2]);
+    const uAxis = faceCtx?.uAxis ? new THREE.Vector3(...faceCtx.uAxis) : basis.u.clone();
+    const vAxis = faceCtx?.vAxis ? new THREE.Vector3(...faceCtx.vAxis) : basis.v.clone();
+    const normal = basis.n.clone();
     const sk = {
       id: 'sk_' + (nextLocalId++),
       kind: 'polygon',
@@ -8424,6 +8426,27 @@ window.ChipCAD = {
       planeOrigin, uAxis, vAxis, normal,
       targetPartId: faceCtx?.partId || null,
       points: pts,
+    };
+    drawnSketches.push(sk);
+    renderDrawnSketches();
+    finalizeSketch(sk);
+    return sk;
+  },
+  addProfileSketch: (segments, faceCtx) => {
+    const pArr = faceCtx?.point ? [...faceCtx.point] : [0, 0, 0];
+    const nArr = faceCtx?.normal ? [...faceCtx.normal] : [0, 0, 1];
+    const basis = makePlaneBasis(nArr);
+    const planeOrigin = new THREE.Vector3(pArr[0], pArr[1], pArr[2]);
+    const uAxis = faceCtx?.uAxis ? new THREE.Vector3(...faceCtx.uAxis) : basis.u.clone();
+    const vAxis = faceCtx?.vAxis ? new THREE.Vector3(...faceCtx.vAxis) : basis.v.clone();
+    const normal = basis.n.clone();
+    const sk = {
+      id: 'sk_' + (nextLocalId++),
+      kind: 'profile',
+      closed: true,
+      planeOrigin, uAxis, vAxis, normal,
+      targetPartId: faceCtx?.partId || null,
+      segments,
     };
     drawnSketches.push(sk);
     renderDrawnSketches();
