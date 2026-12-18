@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ChipCAD v0.1.5</title>
-  <link rel="stylesheet" href="/style.css?v=0.1.5a" />
+  <link rel="stylesheet" href="/style.css?v=0.1.5b" />
 </head>
 <body>
   <header class="toolbar">
@@ -148,8 +148,13 @@
     </div>
   </header>
   <nav id="cad-pinned-bar" class="cad-pinned-bar" aria-label="Pinned Tools"></nav>
+  <nav id="cad-top-ribbon" class="cad-top-ribbon" aria-label="3D tools"></nav>
 
   <div class="workspace">
+    <!-- v0.1.5b always-visible vertical left icon dock -->
+    <nav id="cad-left-dock" class="cad-left-dock" aria-label="Drawing and selection tools">
+      <button id="btn-parts-toggle" class="cc-parts-toggle" title="Collapse Parts panel" aria-expanded="true"></button>
+    </nav>
     <aside class="sidebar">
       <div class="panel-header">
         <span>Parts</span>
@@ -162,7 +167,7 @@
       </div>
     </aside>
 
-    <main class="viewport-wrap">
+    <main class="viewport-wrap" id="viewport-wrap">
       <div id="viewport" class="viewport"></div>
       <!-- Overlay layer for 3D-projected dimension callouts, inference tooltip, live drag pills -->
       <div id="overlay-layer" class="overlay-layer"></div>
@@ -357,7 +362,7 @@
     <span id="vcb-pill" class="vcb-pill hidden"></span>
   </footer>
 
-  <script src="/inference.js?v=0.1.5a"></script>
-  <script type="module" src="/app.js?v=0.1.5a"></script>
+  <script src="/inference.js?v=0.1.5b"></script>
+  <script type="module" src="/app.js?v=0.1.5b"></script>
 </body>
 </html>

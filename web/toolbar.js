@@ -1,5 +1,5 @@
 // ChipCAD v0.1.4 — Grouped Dropdown Flyout Toolbar & Per-Tool Pinning System
-import { iconSvg } from '/icons.js';
+import { iconSvg, iconCategory } from '/icons.js';
 
 export const PIN_STORAGE_KEY = 'chipcad_pinned_tools';
 
@@ -297,6 +297,7 @@ export function renderToolbar() {
 
 export function initToolbar() {
   renderToolbar();
+  initV015bUi();
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.cad-group-wrap')) closeAllGroupDropdowns();
   });
@@ -304,4 +305,377 @@ export function initToolbar() {
     resetPinnedTools();
     window.ChipCAD?.showToast?.('Reset pinned toolbar to defaults');
   });
+}
+
+// ============================================================================
+// ChipCAD v0.1.5b — Left icon dock, top icon ribbon, collapsible Parts panel,
+// and context-sensitive floating action bar (Face / Edge / Part).
+// ============================================================================
+// (iconCategory imported at top)
+
+export const LEFT_DOCK = [
+  { id: 'select', variants: [] },
+  { id: 'eraser', variants: [] },
+  { id: 'paint', variants: [] },
+  { sep: true },
+  { id: 'line', variants: [] },
+  { id: 'rect', variants: ['rot_rect', 'rounded_rect'] },
+  { id: 'circle', variants: ['polygon', 'ellipse'] },
+  { id: 'arc', variants: [] },
+  { id: 'polygon', variants: [] },
+  { id: 'spline', variants: [] },
+  { id: 'slot', variants: [] },
+  { id: 'offset', variants: [] },
+];
+
+export const TOP_RIBBON = [
+  { label: '3D Create', tools: [
+    { id: 'push_pull' }, { id: 'follow_me' }, { id: 'revolve' }, { id: 'loft' }, { id: 'text_tool' },
+  ] },
+  { label: 'Modify', tools: [
+    { id: 'fillet', variants: ['chamfer', 'sketch_fillet'] }, { id: 'chamfer' }, { id: 'shell' },
+    { id: 'hole_wizard' }, { id: 'draft' }, { id: 'direct_face' }, { id: 'rib_emboss' }, { id: 'thread' },
+  ] },
+  { label: 'Cut', tools: [
+    { id: 'boolean_combine' }, { id: 'split_body' },
+  ] },
+  { label: 'Transform', tools: [
+    { id: 'move' }, { id: 'rotate' }, { id: 'scale', variants: ['mirror_3d'] }, { id: 'mirror_3d' },
+    { id: 'pattern_3d' }, { id: 'align' }, { id: 'woodwork_joints' }, { id: 'assemblies' },
+  ] },
+  { label: 'Measure', tools: [
+    { id: 'tape' }, { id: 'dim' }, { id: 'protractor' }, { id: 'construction_geom' }, { id: 'section' }, { id: 'mass_props' },
+  ] },
+];
+
+export const CONTEXT_ACTIONS = {
+  face: [
+    { id: 'push_pull', label: 'Push/Pull' }, { id: 'offset', label: 'Offset' },
+    { id: 'rect', label: 'Rect on Face' }, { id: 'circle', label: 'Circle on Face' },
+    { id: 'line', label: 'Line on Face' }, { id: 'hole_wizard', label: 'Hole' },
+    { id: 'shell', label: 'Shell' }, { id: 'draft', label: 'Draft' }, { id: 'paint', label: 'Paint' },
+  ],
+  edge: [
+    { id: 'fillet', label: 'Fillet' }, { id: 'chamfer', label: 'Chamfer' }, { id: 'follow_me', label: 'Follow Me' },
+    { id: 'move', label: 'Move' }, { id: 'dim', label: 'Dimension' },
+  ],
+  part: [
+    { id: 'move', label: 'Move' }, { id: 'rotate', label: 'Rotate' }, { id: 'scale', label: 'Scale' },
+    { id: 'mirror_3d', label: 'Mirror' }, { id: 'pattern_3d', label: 'Pattern' }, { id: 'split_body', label: 'Split' },
+    { id: 'boolean_combine', label: 'Combine' }, { id: 'woodwork_joints', label: 'Woodwork Joints' },
+  ],
+};
+
+const PARTS_COLLAPSE_KEY = 'chipcad_parts_collapsed_v015b';
+
+function tip(t) {
+  return t.name + (t.key ? ' (' + t.key + ')' : '') + ' — ' + t.desc;
+}
+
+function closeFlyouts(except) {
+  document.querySelectorAll('.cc-flyout').forEach(f => { if (f !== except) f.classList.add('hidden'); });
+}
+
+function makeToolButton(tid, cls, size, variants) {
+  const t = TOOL_MAP.get(tid);
+  const wrap = document.createElement('div');
+  wrap.className = 'cc-tool-wrap';
+  const btn = document.createElement('button');
+  btn.className = cls;
+  btn.dataset.tool = tid;
+  btn.dataset.cat = iconCategory(tid);
+  btn.title = t ? tip(t) : tid;
+  btn.setAttribute('aria-label', t ? t.name : tid);
+  btn.innerHTML = iconSvg(tid, size);
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeFlyouts();
+    closeAllGroupDropdowns();
+    window.ChipCAD?.setTool?.(tid);
+  });
+  wrap.appendChild(btn);
+  if (variants && variants.length) {
+    const chev = document.createElement('button');
+    chev.className = 'cc-variant-chev';
+    chev.title = 'More ' + (t ? t.name : '') + ' variants';
+    chev.innerHTML = '<svg viewBox="0 0 8 8" width="7" height="7"><path d="M8 0v8H0z" fill="currentColor"/></svg>';
+    const fly = document.createElement('div');
+    fly.className = 'cc-flyout hidden';
+    for (const vid of [tid, ...variants]) {
+      const vt = TOOL_MAP.get(vid);
+      if (!vt) continue;
+      const vb = document.createElement('button');
+      vb.className = 'cc-flyout-item';
+      vb.dataset.tool = vid;
+      vb.dataset.cat = iconCategory(vid);
+      vb.title = tip(vt);
+      vb.innerHTML = iconSvg(vid, 18) + '<span>' + vt.name + '</span>' + (vt.key ? '<kbd class="cad-kbd">' + vt.key + '</kbd>' : '');
+      vb.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeFlyouts();
+        window.ChipCAD?.setTool?.(vid);
+      });
+      fly.appendChild(vb);
+    }
+    chev.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = fly.classList.contains('hidden');
+      closeFlyouts(fly);
+      closeAllGroupDropdowns();
+      fly.classList.toggle('hidden', !open);
+    });
+    wrap.appendChild(chev);
+    wrap.appendChild(fly);
+  }
+  return wrap;
+}
+
+export function renderLeftDock() {
+  const dock = document.getElementById('cad-left-dock');
+  if (!dock) return;
+  const cur = window.ChipCAD?.getActiveTool?.() || 'select';
+  dock.querySelectorAll('.cc-dock-tools').forEach(n => n.remove());
+  const host = document.createElement('div');
+  host.className = 'cc-dock-tools';
+  for (const item of LEFT_DOCK) {
+    if (item.sep) {
+      const s = document.createElement('div');
+      s.className = 'cc-dock-sep';
+      host.appendChild(s);
+      continue;
+    }
+    host.appendChild(makeToolButton(item.id, 'cc-dock-btn', 22, item.variants));
+  }
+  dock.insertBefore(host, dock.firstChild);
+  syncDockActive(cur);
+}
+
+function syncDockActive(cur) {
+  document.querySelectorAll('#cad-left-dock [data-tool], #cad-top-ribbon [data-tool], #cad-context-bar [data-tool]').forEach(el => {
+    el.classList.toggle('active', el.dataset.tool === cur);
+  });
+}
+
+export function renderTopRibbon() {
+  const host = document.getElementById('cad-top-ribbon');
+  if (!host) return;
+  const cur = window.ChipCAD?.getActiveTool?.() || 'select';
+  host.innerHTML = '';
+  for (const grp of TOP_RIBBON) {
+    const g = document.createElement('div');
+    g.className = 'cc-ribbon-group';
+    g.dataset.label = grp.label;
+    const row = document.createElement('div');
+    row.className = 'cc-ribbon-row';
+    for (const t of grp.tools) row.appendChild(makeToolButton(t.id, 'cc-ribbon-btn', 20, t.variants));
+    const lbl = document.createElement('div');
+    lbl.className = 'cc-ribbon-label';
+    lbl.textContent = grp.label;
+    g.appendChild(row);
+    g.appendChild(lbl);
+    host.appendChild(g);
+  }
+  syncDockActive(cur);
+}
+
+// ---- Parts panel collapse / expand ----
+function applyPartsCollapsed(collapsed) {
+  const sb = document.querySelector('.sidebar');
+  const btn = document.getElementById('btn-parts-toggle');
+  if (!sb) return;
+  sb.classList.toggle('collapsed', collapsed);
+  if (btn) {
+    btn.classList.toggle('collapsed', collapsed);
+    btn.title = collapsed ? 'Expand Parts panel' : 'Collapse Parts panel';
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    btn.innerHTML = collapsed
+      ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>';
+  }
+  // Nudge the renderer in case ResizeObserver fires late
+  requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+}
+
+export function togglePartsPanel(force) {
+  const sb = document.querySelector('.sidebar');
+  if (!sb) return;
+  const collapsed = typeof force === 'boolean' ? force : !sb.classList.contains('collapsed');
+  applyPartsCollapsed(collapsed);
+  try { localStorage.setItem(PARTS_COLLAPSE_KEY, collapsed ? '1' : '0'); } catch {}
+}
+
+// ---- Context-sensitive floating action bar ----
+let ctxState = { kind: null, dismissedSig: null, lastSig: null, partFromList: false, wholePart: false, lastWholeSig: null };
+let ctxBar = null;
+
+function selectionSignature(sel) {
+  if (!sel) return '';
+  const f = (sel.faces || []).map(x => x.partId + ':' + x.faceIndex + ':' + (x.splitRegion ?? '')).join(',');
+  const e = (sel.edges || []).map(x => x.partId + ':' + x.edgeKey).join(',');
+  return (sel.partId || '') + '|' + f + '|' + e + '|' + (ctxState.partFromList ? 'L' : '') + (ctxState.wholePart ? 'W' : '');
+}
+
+export function classifySelection(sel) {
+  if (!sel) return null;
+  const faces = sel.faces || [];
+  const edges = sel.edges || [];
+  if ((ctxState.wholePart || ctxState.partFromList) && sel.partId) return 'part';
+  if (faces.length === 0 && edges.length === 0) return null;
+  if (edges.length > 0 && faces.length === 0) return 'edge';
+  if (faces.length === 1) return 'face';
+  if (faces.length > 1) return 'part';
+  return null;
+}
+
+function ensureCtxBar() {
+  if (ctxBar) return ctxBar;
+  const wrap = document.querySelector('.viewport-wrap');
+  if (!wrap) return null;
+  ctxBar = document.createElement('div');
+  ctxBar.id = 'cad-context-bar';
+  ctxBar.className = 'cad-context-bar hidden';
+  ctxBar.setAttribute('role', 'toolbar');
+  wrap.appendChild(ctxBar);
+  return ctxBar;
+}
+
+function renderCtxBar(kind) {
+  const bar = ensureCtxBar();
+  if (!bar) return;
+  if (!kind) {
+    bar.classList.add('hidden');
+    bar.dataset.kind = '';
+    return;
+  }
+  if (bar.dataset.kind !== kind) {
+    bar.dataset.kind = kind;
+    bar.innerHTML = '';
+    const tag = document.createElement('span');
+    tag.className = 'cc-ctx-tag cc-ctx-' + kind;
+    tag.textContent = kind === 'face' ? 'Face' : kind === 'edge' ? 'Edge' : 'Part';
+    bar.appendChild(tag);
+    for (const a of CONTEXT_ACTIONS[kind]) {
+      const t = TOOL_MAP.get(a.id);
+      const b = document.createElement('button');
+      b.className = 'cc-ctx-btn';
+      b.dataset.tool = a.id;
+      b.dataset.cat = iconCategory(a.id);
+      b.title = t ? tip(t) : a.label;
+      b.innerHTML = iconSvg(a.id, 18) + '<span>' + a.label + '</span>';
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        // Switch straight into the tool; selection arrays are untouched by setTool.
+        window.ChipCAD?.setTool?.(a.id);
+        bar.classList.add('hidden');
+        ctxState.dismissedSig = ctxState.lastSig;
+      });
+      bar.appendChild(b);
+    }
+  }
+  bar.classList.remove('hidden');
+  const cur = window.ChipCAD?.getActiveTool?.();
+  bar.querySelectorAll('[data-tool]').forEach(el => el.classList.toggle('active', el.dataset.tool === cur));
+}
+
+export function updateContextBar() {
+  const api = window.ChipCAD;
+  if (!api?.getSelection) return;
+  const sel = api.getSelection();
+  const sig = selectionSignature(sel);
+  ctxState.lastSig = sig;
+  const tool = api.getActiveTool?.();
+  let kind = classifySelection(sel);
+  if (tool !== 'select') kind = null;
+  if (ctxState.dismissedSig && ctxState.dismissedSig === sig) kind = null;
+  renderCtxBar(kind);
+}
+
+function scheduleCtxUpdate(delay = 30) {
+  setTimeout(updateContextBar, delay);
+}
+
+export function initV015bUi() {
+  renderLeftDock();
+  renderTopRibbon();
+
+  let collapsed = false;
+  try { collapsed = localStorage.getItem(PARTS_COLLAPSE_KEY) === '1'; } catch {}
+  applyPartsCollapsed(collapsed);
+  document.getElementById('btn-parts-toggle')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    togglePartsPanel();
+  });
+
+  document.addEventListener('click', () => closeFlyouts());
+
+  const canvas = document.querySelector('#viewport canvas');
+  if (canvas) {
+    // Track click multiplicity on the same part to detect triple-click (whole part)
+    let lastClick = null;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      canvas._ccDown = { x: e.clientX, y: e.clientY };
+    }, true);
+    canvas.addEventListener('pointerup', (e) => {
+      if (e.button !== 0) return;
+      const d = canvas._ccDown;
+      if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return;
+      ctxState.partFromList = false;
+      const now = performance.now();
+      const count = lastClick && (now - lastClick.t) < 500 && Math.hypot(e.clientX - lastClick.x, e.clientY - lastClick.y) < 10 ? lastClick.n + 1 : 1;
+      lastClick = { t: now, x: e.clientX, y: e.clientY, n: count };
+      setTimeout(() => {
+        const sel = window.ChipCAD?.getSelection?.();
+        if (count >= 3 && sel?.partId && (sel.faces || []).length > 1) ctxState.wholePart = true;
+        else if (count === 1) ctxState.wholePart = false;
+        if (!sel || ((sel.faces || []).length === 0 && (sel.edges || []).length === 0)) ctxState.wholePart = false;
+        ctxState.dismissedSig = null;
+        updateContextBar();
+      }, 40);
+    }, true);
+  }
+
+  const partsList = document.getElementById('parts-list');
+  if (partsList) {
+    partsList.addEventListener('click', (e) => {
+      if (e.target.closest('.part-icon-btn')) return;
+      if (!e.target.closest('.part-row')) return;
+      setTimeout(() => {
+        ctxState.partFromList = true;
+        ctxState.wholePart = false;
+        ctxState.dismissedSig = null;
+        updateContextBar();
+      }, 40);
+    });
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      ctxState.dismissedSig = '__esc__';
+      ctxState.wholePart = false;
+      ctxState.partFromList = false;
+      setTimeout(() => {
+        ctxState.dismissedSig = selectionSignature(window.ChipCAD?.getSelection?.());
+        renderCtxBar(null);
+        closeFlyouts();
+      }, 10);
+    } else {
+      scheduleCtxUpdate(60);
+    }
+  });
+
+  // Keep dock/ribbon highlight in sync when tools change from anywhere
+  const syncAll = () => {
+    const cur = window.ChipCAD?.getActiveTool?.();
+    if (cur) syncDockActive(cur);
+  };
+  document.addEventListener('click', () => setTimeout(syncAll, 20), true);
+  window.addEventListener('keydown', () => setTimeout(syncAll, 20));
+
+  if (window.ChipCAD) {
+    window.ChipCAD.getContextKind = () => (ctxBar && !ctxBar.classList.contains('hidden')) ? ctxBar.dataset.kind : null;
+    window.ChipCAD.togglePartsPanel = togglePartsPanel;
+    window.ChipCAD.updateContextBar = updateContextBar;
+  }
+  ensureCtxBar();
 }

@@ -1175,3 +1175,134 @@ body { display: flex; flex-direction: column; }
   vertical-align: middle;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
 }
+
+/* ================= ChipCAD v0.1.5b: colorized docks, ribbon, context bar ================= */
+/* Slimmer Parts panel */
+.sidebar { width: 232px; min-width: 200px; transition: width 0.16s ease, min-width 0.16s ease; }
+.sidebar.collapsed {
+  width: 0 !important; min-width: 0 !important; border-right: 0;
+  overflow: hidden; visibility: hidden;
+}
+
+/* Always-visible vertical left icon dock */
+.cad-left-dock {
+  width: 48px; flex: 0 0 48px;
+  display: flex; flex-direction: column; align-items: center;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border-right: 1px solid #dbe2ea;
+  padding: 6px 0 6px; z-index: 35; user-select: none;
+  overflow: visible;
+}
+.cc-dock-tools {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  flex: 1; overflow-y: auto; overflow-x: visible; scrollbar-width: none; width: 100%;
+}
+.cc-dock-tools::-webkit-scrollbar { display: none; }
+.cc-dock-sep { width: 28px; height: 1px; background: #dbe2ea; margin: 3px 0; flex-shrink: 0; }
+.cc-tool-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+.cc-dock-btn, .cc-ribbon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1.5px solid transparent; border-radius: 8px;
+  background: #ffffff; cursor: pointer; padding: 0;
+  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+}
+.cc-dock-btn { width: 38px; height: 36px; border-color: #e2e8f0; }
+.cc-ribbon-btn { width: 32px; height: 30px; }
+.cc-dock-btn:hover, .cc-ribbon-btn:hover { background: #f1f5f9; border-color: #cbd5e1; }
+.cc-dock-btn.active, .cc-ribbon-btn.active {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35), inset 0 0 0 1px #fbbf24;
+}
+.cc-dock-btn[data-cat="draw"].active, .cc-ribbon-btn[data-cat="draw"].active { background: #ecfdf5; border-color: #059669; box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.3); }
+.cc-dock-btn[data-cat="transform"].active, .cc-ribbon-btn[data-cat="transform"].active { background: #f5f3ff; border-color: #7c3aed; box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.3); }
+.cc-dock-btn[data-cat="measure"].active, .cc-ribbon-btn[data-cat="measure"].active { background: #ecfeff; border-color: #0891b2; box-shadow: 0 0 0 2px rgba(8, 145, 178, 0.3); }
+.cc-dock-btn[data-cat="cut"].active, .cc-ribbon-btn[data-cat="cut"].active { background: #fff1f2; border-color: #e11d48; box-shadow: 0 0 0 2px rgba(225, 29, 72, 0.3); }
+.cc-dock-btn[data-cat="select"].active, .cc-ribbon-btn[data-cat="select"].active { background: #eef2ff; border-color: #4338ca; box-shadow: 0 0 0 2px rgba(67, 56, 202, 0.3); }
+.cc-dock-btn svg, .cc-ribbon-btn svg { display: block; }
+
+/* Tiny corner chevron for sub-variants */
+.cc-variant-chev {
+  position: absolute; right: -1px; bottom: -1px;
+  width: 11px; height: 11px; padding: 0 0 1px 1px;
+  border: 0; background: transparent; color: #64748b; cursor: pointer;
+  display: flex; align-items: flex-end; justify-content: flex-end; line-height: 0;
+}
+.cc-variant-chev:hover { color: #0f172a; }
+.cc-flyout {
+  position: absolute; z-index: 1600;
+  background: #ffffff; border: 1px solid #cbd5e1; border-radius: 9px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.2);
+  padding: 4px; display: flex; flex-direction: column; gap: 2px; min-width: 170px;
+}
+.cc-flyout.hidden { display: none; }
+.cad-left-dock .cc-flyout { left: calc(100% + 6px); top: 0; }
+.cad-top-ribbon .cc-flyout { top: calc(100% + 4px); left: 0; }
+.cc-flyout-item {
+  display: flex; align-items: center; gap: 8px;
+  border: 0; background: transparent; border-radius: 6px;
+  padding: 5px 7px; cursor: pointer; font-size: 12px; color: #0f172a; text-align: left; white-space: nowrap;
+}
+.cc-flyout-item span { flex: 1; }
+.cc-flyout-item:hover { background: #f1f5f9; }
+.cc-flyout-item.active { background: #fef3c7; }
+
+/* Parts panel collapse toggle (bottom of dock, always reachable) */
+.cc-parts-toggle {
+  margin-top: 6px; width: 34px; height: 28px; flex-shrink: 0;
+  border: 1px solid #cbd5e1; border-radius: 7px; background: #f8fafc; color: #334155;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.cc-parts-toggle:hover { background: #e2e8f0; }
+.cc-parts-toggle.collapsed { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+
+/* Top icon ribbon */
+.cad-pinned-bar { display: none !important; }
+.cad-top-ribbon {
+  display: flex; align-items: stretch; gap: 4px;
+  padding: 3px 8px 2px;
+  background: #ffffff; border-bottom: 1px solid #dbe2ea;
+  flex-shrink: 0; flex-wrap: wrap; z-index: 32; user-select: none;
+  overflow: visible;
+}
+.cc-ribbon-group {
+  display: flex; flex-direction: column; align-items: center;
+  padding: 0 6px; border-right: 1px solid #e2e8f0;
+}
+.cc-ribbon-group:last-child { border-right: 0; }
+.cc-ribbon-row { display: flex; align-items: center; gap: 2px; }
+.cc-ribbon-label {
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+  color: #64748b; margin-top: 1px; line-height: 1.2;
+}
+
+/* Dropdown list icons: keep semantic colors visible even when active */
+.cad-dd-ico { background: #ffffff; }
+.cad-dd-item.active .cad-dd-ico { background: #ffffff; border-color: #f59e0b; }
+
+/* Context-sensitive floating action bar */
+.cad-context-bar {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 3px;
+  padding: 5px 7px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid #cbd5e1; border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.08);
+  z-index: 60; user-select: none; max-width: calc(100% - 24px); flex-wrap: wrap; justify-content: center;
+}
+.cad-context-bar.hidden { display: none; }
+.cc-ctx-tag {
+  font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
+  padding: 3px 7px; border-radius: 999px; margin-right: 3px;
+}
+.cc-ctx-face { background: #dbeafe; color: #1d4ed8; }
+.cc-ctx-edge { background: #fef3c7; color: #b45309; }
+.cc-ctx-part { background: #ede9fe; color: #6d28d9; }
+.cc-ctx-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 8px;
+  border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;
+  color: #0f172a; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.cc-ctx-btn:hover { background: #f8fafc; border-color: #94a3b8; }
+.cc-ctx-btn.active { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.3); }

@@ -78,5 +78,58 @@ export const ICONS = {
 
 export function iconSvg(name, size = 18) {
   const raw = ICONS[name] || ICONS.select;
+  return colorizeIcon(name, raw).replace('<svg ', `<svg width="${size}" height="${size}" `);
+}
+
+export function iconSvgMono(name, size = 18) {
+  const raw = ICONS[name] || ICONS.select;
   return raw.replace('<svg ', `<svg width="${size}" height="${size}" `);
+}
+
+// ---- ChipCAD v0.1.5b: colorized high-contrast semantic icon palette ----
+// Emerald = 2D Draw, Amber = 3D Create/Modify, Cyan = Measure, Coral = Cut/Erase,
+// Violet = Transform & Organize, Indigo = Select/Paint, Slate = I/O & utilities.
+export const ICON_PALETTE = {
+  draw:      { main: '#059669', accent: '#10b981' },
+  create:    { main: '#d97706', accent: '#f59e0b' },
+  measure:   { main: '#0891b2', accent: '#06b6d4' },
+  cut:       { main: '#e11d48', accent: '#fb7185' },
+  transform: { main: '#7c3aed', accent: '#a78bfa' },
+  select:    { main: '#4338ca', accent: '#6366f1' },
+  util:      { main: '#475569', accent: '#94a3b8' },
+};
+
+export const ICON_CATEGORY = {
+  select: 'select', paint: 'select',
+  eraser: 'cut', boolean_combine: 'cut', split_body: 'cut', hole_wizard: 'cut',
+  line: 'draw', rect: 'draw', rot_rect: 'draw', circle: 'draw', polygon: 'draw', arc: 'draw',
+  spline: 'draw', slot: 'draw', ellipse: 'draw', rounded_rect: 'draw',
+  sketch_fillet: 'draw', mirror_2d: 'draw', sketch_pattern: 'draw', construction_toggle: 'draw',
+  constraints: 'draw', project_intersect: 'draw', text_tool: 'draw',
+  offset: 'create', push_pull: 'create', follow_me: 'create', revolve: 'create', loft: 'create',
+  fillet: 'create', chamfer: 'create', shell: 'create', rib_emboss: 'create', draft: 'create',
+  thread: 'create', direct_face: 'create',
+  woodwork_joints: 'transform', move: 'transform', rotate: 'transform', scale: 'transform',
+  mirror_3d: 'transform', pattern_3d: 'transform', align: 'transform', assemblies: 'transform',
+  tape: 'measure', dim: 'measure', protractor: 'measure', construction_geom: 'measure',
+  section: 'measure', mass_props: 'measure',
+  dxf_svg: 'util', mesh_slicer: 'util', parameters: 'util', drawings: 'util',
+};
+
+export function iconCategory(name) {
+  return ICON_CATEGORY[name] || 'util';
+}
+
+// Colorize: primary strokes in the semantic color, filled shapes get a soft tint,
+// and small endpoint dots become a contrasting dark/amber accent so icons read as multi-color.
+export function colorizeIcon(name, svg) {
+  const cat = iconCategory(name);
+  const pal = ICON_PALETTE[cat];
+  const dot = (cat === 'transform' || cat === 'select') ? '#f59e0b' : (cat === 'cut' ? '#881337' : '#1e293b');
+  let out = svg.replace('<svg ', '<svg data-cat="' + cat + '" ');
+  out = out.replace(/fill="currentColor" fill-opacity="([0-9.]+)"/g, (m, op) => 'fill="' + pal.accent + '" fill-opacity="' + Math.min(0.42, parseFloat(op) * 1.9).toFixed(2) + '"');
+  out = out.replace(/stroke="currentColor"/g, 'stroke="' + pal.main + '"');
+  out = out.replace(/<circle([^>]*?)fill="currentColor"/g, (m, a) => '<circle' + a + 'fill="' + dot + '"');
+  out = out.replace(/fill="currentColor"/g, 'fill="' + pal.main + '"');
+  return out;
 }
