@@ -3516,7 +3516,8 @@ mod tests {
         let cd = dto_of(&app, &cid);
         let exp_c = std::f64::consts::PI * 20.0 * 20.0 * 10.0;
         assert!((cd.volume - exp_c).abs() < 5.0, "circle vol={} exp={}", cd.volume, exp_c);
-        assert!(cd.mesh.indices.len() / 3 >= 100, "circle mesh too coarse: {} tris", cd.mesh.indices.len() / 3);
+        let c_tris = cd.mesh.as_ref().unwrap().indices.len() / 3;
+        assert!(c_tris >= 100, "circle mesh too coarse: {c_tris} tris");
 
         // 2. Slot (length = 60, width = 16, h = 10) -> area = 44*16 + pi*64
         let sid = app.sketch_extrude(
@@ -3527,7 +3528,8 @@ mod tests {
         let sd = dto_of(&app, &sid);
         let exp_s = ((60.0 - 16.0) * 16.0 + std::f64::consts::PI * 8.0 * 8.0) * 10.0;
         assert!((sd.volume - exp_s).abs() < 5.0, "slot vol={} exp={}", sd.volume, exp_s);
-        assert!(sd.mesh.indices.len() / 3 >= 100, "slot mesh too coarse: {} tris", sd.mesh.indices.len() / 3);
+        let s_tris = sd.mesh.as_ref().unwrap().indices.len() / 3;
+        assert!(s_tris >= 100, "slot mesh too coarse: {s_tris} tris");
 
         // 3. RoundedRect (80x50, r = 10, h = 10) -> area = 4000 - (4 - pi)*100
         let rid = app.sketch_extrude(
@@ -3538,7 +3540,8 @@ mod tests {
         let rd = dto_of(&app, &rid);
         let exp_r = (80.0 * 50.0 - (4.0 - std::f64::consts::PI) * 100.0) * 10.0;
         assert!((rd.volume - exp_r).abs() < 5.0, "rounded_rect vol={} exp={}", rd.volume, exp_r);
-        assert!(rd.mesh.indices.len() / 3 >= 100, "rounded_rect mesh too coarse: {} tris", rd.mesh.indices.len() / 3);
+        let r_tris = rd.mesh.as_ref().unwrap().indices.len() / 3;
+        assert!(r_tris >= 100, "rounded_rect mesh too coarse: {r_tris} tris");
 
         // 4. Arc-based closed Profile (semicircle r = 20, h = 10)
         let aid = app.sketch_extrude(
@@ -3554,6 +3557,7 @@ mod tests {
         let ad = dto_of(&app, &aid);
         let exp_a = 0.5 * std::f64::consts::PI * 20.0 * 20.0 * 10.0;
         assert!((ad.volume - exp_a).abs() < 5.0, "arc profile vol={} exp={}", ad.volume, exp_a);
-        assert!(ad.mesh.indices.len() / 3 >= 50, "arc mesh too coarse: {} tris", ad.mesh.indices.len() / 3);
+        let a_tris = ad.mesh.as_ref().unwrap().indices.len() / 3;
+        assert!(a_tris >= 50, "arc mesh too coarse: {a_tris} tris");
     }
 }
