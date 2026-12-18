@@ -4902,11 +4902,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Boot
-initPaintBucketUi();
-syncPrefsUi();
-setTool('push_pull');
-apiCall('/api/state');
+// (Boot moved to the end of this module: setTool() touches v0.1.3 state declared later with let.)
 
 // ---- Refresh / Live Update Detector Button ----
 (function initVersionRefreshButton() {
@@ -6816,3 +6812,11 @@ setTimeout(() => {
     v014Ctrl.loadMeta(appState.scene_meta.v014);
   }
 }, 400);
+
+// Boot (moved here from mid-module in v0.1.4b: calling setTool() before the
+// v0.1.3 'let lineState...' declarations threw a TDZ ReferenceError and aborted
+// module evaluation, so the toolbar never initialised).
+initPaintBucketUi();
+syncPrefsUi();
+setTool('push_pull');
+apiCall('/api/state');
