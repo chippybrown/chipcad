@@ -1759,7 +1759,7 @@ camera.updateProjectionMatrix();
 controls.minDistance = 0.5;
 renderer.domElement.addEventListener('wheel', (e) => {
   if (dimEditRec && dimEditRec.editing) return; // dimension editor owns the wheel
-  if (typeof isPpWheelActive === 'function' && isPpWheelActive()) return; // Push/Pull owns the wheel
+  if (typeof isPpWheelActive === 'function' && isPpWheelActive() && !(e.ctrlKey && !e.altKey)) return; // Push/Pull owns the wheel (Ctrl+wheel still zooms, CC-113)
   e.preventDefault();
   let notches = e.deltaY;
   if (prefs.invertScroll) notches = -notches; // CC-91 Invert Scroll Zoom
@@ -4455,8 +4455,9 @@ function ppFmtDelta(deltaMm) {
 
 function ppWheelStepInfo(e) {
   const inches = prefs.units === 'in';
-  if (e && e.shiftKey) return { mm: inches ? 25.4 / 32 : 0.1, label: inches ? '1/32"' : '0.1 mm' };
-  if (e && (e.ctrlKey || e.altKey || e.metaKey)) return { mm: inches ? 25.4 / 4 : 10, label: inches ? '1/4"' : '10 mm' };
+  // CC-113: Shift = fine, Alt = coarse (Ctrl+wheel zooms the camera instead)
+  if (e && e.shiftKey) return { mm: inches ? 25.4 / 64 : 0.1, label: inches ? '1/64"' : '0.1 mm' };
+  if (e && e.altKey) return { mm: inches ? 25.4 / 2 : 10, label: inches ? '1/2"' : '10 mm' };
   return { mm: inches ? 25.4 / 16 : 1, label: inches ? '1/16"' : '1 mm' };
 }
 
@@ -4518,66 +4519,27 @@ function ppStickyHint(drag) {
   const st = ppWheelStepInfo(null).label;
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : '') +
-    ' — Wheel ±' + st + ' (Shift ±' + fine + ') · Click away to apply · Esc cancels';
+    ' — Scroll wheel or type distance (Shift ±' + fine + ') • Enter to apply · Esc cancels';
 }
 
 function ppUpdateFromArrowDrag(e) {
+  // CC-113: dragging the Push/Pull arrow no longer changes the distance; the wheel / typed value rules.
   const drag = ppDrag;
-  if (!drag || !drag.draggingArrow) return;
-  const ref = ppFindUpToRef(e, drag);
-  if (ref) {
-    const d = ppUpToDistance(drag, ref);
-    if (Number.isFinite(d)) {
-      drag.deltaMm = Math.round(d * 1e6) / 1e6;
-      drag.upTo = 'Up to ' + ref.kind;
-      drag.upToRef = ref;
-      ppApplyDeltaToPreview(drag, e, drag.upTo);
-      ppDrawUpToVisual(drag, ref);
-      statusHintEl.textContent = 'Push/Pull: ' + drag.upTo + ' (' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + ') — release to apply';
-      return;
-    }
+  if (!drag) return;
+  if (ppDragBadge.style.display !== 'none' && e && e.clientX != null) {
+    ppDragBadge.style.left = (e.clientX + 14) + 'px';
+    ppDragBadge.style.top = (e.clientY - 26) + 'px';
   }
-  drag.upTo = null;
-  drag.upToRef = null;
-  ppClearUpToVisual();
-  const t = rayAxisParam(e, drag.origin, drag.normal);
-  let deltaMm = (drag.dragBaseDeltaMm || 0) + (t - drag.dragStartT);
-  if (!e.altKey) {
-    const stepMm = prefs.units === 'in' ? 3.175 : 1.0;
-    deltaMm = Math.round(deltaMm / stepMm) * stepMm;
-  }
-  drag.deltaMm = deltaMm;
-  drag.wheelDeltaMm = deltaMm;
-  drag.ctrlNew = drag.isRadialCylinder ? false : (e.ctrlKey || ppMode === 'new');
-  ppApplyDeltaToPreview(drag, e, null);
-  ppStickyHint(drag);
 }
 
 function ppUpdateFromHover(e) {
+  // CC-113: moving the mouse never changes the Push/Pull distance. Only the scroll wheel
+  // or typing a distance does. (Explicit Up To Surface / Up To Point picks still snap on click.)
   const drag = ppDrag;
-  if (!drag || drag.draggingArrow) return;
-  // Once the user has dialed a wheel distance, keep it locked so moving the mouse to click away applies that exact value
-  if (Math.abs(drag.wheelDeltaMm || 0) >= 0.01) return;
-  const ref = ppFindUpToRef(e, drag);
-  if (ref) {
-    const d = ppUpToDistance(drag, ref);
-    if (Number.isFinite(d)) {
-      drag.deltaMm = Math.round(d * 1e6) / 1e6;
-      drag.upTo = 'Up to ' + ref.kind;
-      drag.upToRef = ref;
-      ppApplyDeltaToPreview(drag, e, drag.upTo);
-      ppDrawUpToVisual(drag, ref);
-      ppStickyHint(drag);
-      return;
-    }
-  }
-  if (drag.upTo) {
-    drag.upTo = null;
-    drag.upToRef = null;
-    ppClearUpToVisual();
-    drag.deltaMm = drag.wheelDeltaMm || 0;
-    ppApplyDeltaToPreview(drag, e, null);
-    ppStickyHint(drag);
+  if (!drag) return;
+  if (ppDragBadge.style.display !== 'none' && e && e.clientX != null) {
+    ppDragBadge.style.left = (e.clientX + 14) + 'px';
+    ppDragBadge.style.top = (e.clientY - 26) + 'px';
   }
 }
 
@@ -4741,12 +4703,9 @@ window.addEventListener('pointerup', async (e) => {
   drag.draggingArrow = false;
   controls.enabled = true;
   const movedPx = Math.hypot(e.clientX - (drag.downX ?? e.clientX), e.clientY - (drag.downY ?? e.clientY));
-  if (movedPx < 5 && Math.abs(drag.deltaMm) < 0.05) {
-    drag.sticky = true;
-    ppStickyHint(drag);
-    return;
-  }
-  await ppCommitDrag(drag);
+  // CC-113: releasing the arrow never commits or changes the distance; Enter / Apply commits.
+  drag.sticky = true;
+  ppStickyHint(drag);
 });
 
 function isPpWheelActive() {
@@ -4763,6 +4722,7 @@ function isPpWheelActive() {
 
 window.addEventListener('wheel', (e) => {
   if (!isPpWheelActive()) return;
+  if (e.ctrlKey && !e.altKey) return; // CC-113: Ctrl+wheel still zooms the camera mid-Push/Pull
   const el = e.target;
   if (el && el.closest) {
     // Allow normal scrolling inside sidebars, inspector, modals, menus, and form inputs
@@ -4797,8 +4757,8 @@ window.addEventListener('wheel', (e) => {
   ppClearUpToVisual();
   ppApplyDeltaToPreview(ppDrag, e, null);
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
-  const coarse = ppWheelStepInfo({ ctrlKey: true }).label;
-  statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(ppDrag.deltaMm) + ' ' + prefs.units + ' (Wheel ±' + step.label + ' · Click away to apply · Shift ±' + fine + ' · Ctrl ±' + coarse + ' · Esc cancels)';
+  const coarse = ppWheelStepInfo({ altKey: true }).label;
+  statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(ppDrag.deltaMm) + ' ' + prefs.units + ' — Scroll wheel or type distance • Enter to apply (Shift ±' + fine + ' · Alt ±' + coarse + ' · Esc cancels)';
 }, { passive: false, capture: true });
 
 window.addEventListener('keydown', (e) => {
@@ -4946,7 +4906,7 @@ function finalizeSketch(sk) {
   // (no extra click needed; wheel must not zoom the camera).
   const skTgt = getActivePpTarget();
   if (skTgt && skTgt.isSketch) ppStartWheelMode(skTgt, null);
-  else statusHintEl.textContent = 'Roll the mouse wheel to Push/Pull this profile (or drag the Green/Red arrow, or type distance + Enter).';
+  else statusHintEl.textContent = 'Push/Pull: Scroll wheel or type distance • Enter to apply.';
 }
 
 // ---- Move (M) State ----
@@ -7601,7 +7561,14 @@ ppDistInput.addEventListener('input', () => {
   }
 });
 
+let ppApplyBusy = false;
 async function applyPushPull() {
+  // CC-113: two Enter handlers are bound to the distance box; ignore the duplicate call so Enter applies exactly once.
+  if (ppApplyBusy) return false;
+  ppApplyBusy = true;
+  try { return await applyPushPullInner(); } finally { ppApplyBusy = false; }
+}
+async function applyPushPullInner() {
   const distMm = parseLenMm(ppDistInput.value);
   const activeDrag = ppDrag;
   if (activeSketch) {
@@ -9719,7 +9686,7 @@ function setTool(tool) {
       refreshHighlights();
       ppStartWheelMode(tgt, null);
     } else {
-      statusHintEl.textContent = 'Push / Pull (P): Click any face, then roll mouse wheel to push/pull, hover another face to snap Up To, or drag an arrow.';
+      statusHintEl.textContent = 'Push / Pull (P): Click any face, then scroll wheel or type distance • Enter to apply.';
     }
   } else if (tool === 'move') {
     statusHintEl.textContent = 'Move (M): Click base point on a part, drag to snap (Arrow keys lock X/Y/Z, Ctrl = Copy).';
