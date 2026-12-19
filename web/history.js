@@ -45,6 +45,13 @@
     switch (st.kind) {
       case 'push_pull': return 'Push/Pull (' + normalLabel(st.normal) + ') ' + fmt(st.distance);
       case 'sketch_extrude': {
+        // CC-109: a primitive converted to Merge/Cut from History Edit is labelled as that primitive.
+        const rec = state()?.scene_meta?.histPrimOps?.[st.id];
+        if (rec && rec.prim) {
+          const P = rec.prim;
+          const nm = P.type === 'cyl' ? 'Cylinder ⌀' + fmt(P.diameter) : P.type === 'box' ? 'Box ' + fmt(P.width) + ' × ' + fmt(P.depth) : 'Extrude';
+          return nm + (st.is_cut ? ' Cut' : ' Merge');
+        }
         const lbl = st.is_cut ? (st.through ? 'Sketch Cut (Thru)' : 'Sketch Cut') : 'Sketch Join';
         return lbl + (st.shape?.kind ? ' (' + st.shape.kind + ')' : '');
       }
@@ -555,6 +562,9 @@
     exitRollback,
     // CC-108: open the existing Edit Step pop-up for history row n (1 = base) of the selected part.
     openEditor: (n) => { const p = selPart(); if (p) openEditor(p, n); return !!p; },
+    // CC-109: which part/row the Edit Step pop-up is showing (history-params.js extends the pop-up).
+    getEditor: () => editor ? { partId: editor.partId, n: editor.n, stepId: editor.stepId } : null,
+    _cc109: true,
     closeEditor: () => closeEditor(),
     stepLabel: (st) => stepLabel(st),
     baseLabel: (part) => baseLabel(part),
