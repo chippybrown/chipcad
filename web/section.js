@@ -35,8 +35,8 @@ function init(C) {
     tiltOpen: false,
     picking: false,
     hasAnchor: false,
-    capColorMode: 'part',  // CC-117: 'part' (each cap uses its part colour) | 'custom' (all caps use capColor)
-    capColor: '#e85d04',   // CC-117: custom cap colour (high-contrast CAD cut orange)
+    capColorMode: 'part',  // CC-117: 'part' (subtle auto-contrast hatch) | 'custom' (part-coloured caps, 45° hatch lines in capColor)
+    capColor: '#e85d04',   // CC-117: custom hatch-line colour (high-contrast CAD cut orange)
   };
   const DEFAULT_CAP_COLOR = '#e85d04';
   const normHex = (h) => (typeof h === 'string' && /^#[0-9a-fA-F]{6}$/.test(h.trim())) ? h.trim().toLowerCase() : null;
@@ -80,11 +80,13 @@ function init(C) {
     '.ccs-pill button.off { opacity: 0.5; text-decoration: line-through; }',
     '.ccs-pill button.ccs-off { background: #f97316; border-color: #f97316; color: #fff; font-weight: 700; }',
     '.ccs-pill button.ccs-off:hover { background: #fb923c; }',
-    '/* CC-117: compact Cap Color control (Part | Custom swatch) kept on the single pill row. */',
+    '/* CC-117: compact Hatch Color control (Part | Custom swatch) kept on the single pill row. */',
     '.ccs-pill .ccs-capcolor { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; padding: 0 5px 0 6px; border-left: 1px solid rgba(148, 163, 184, 0.35); }',
     '.ccs-pill .ccs-capcolor .ccs-lbl { padding-right: 1px; }',
     '.ccs-pill button#ccs-cap-part { padding: 2px 7px; }',
     '.ccs-pill button#ccs-cap-part.active { background: #f97316; border-color: #f97316; color: #fff; }',
+    '.ccs-pill .ccs-cap-swatch::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(45deg, transparent 0 3px, rgba(15, 23, 42, 0.55) 3px 4.5px); pointer-events: none; }',
+    '.ccs-pill .ccs-capcolor.custom .ccs-cap-swatch::before { display: none; }',
     '.ccs-pill .ccs-cap-swatch { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; flex: 0 0 auto; border-radius: 5px; border: 1px solid rgba(148, 163, 184, 0.55); overflow: hidden; cursor: pointer; box-sizing: border-box; background: #e85d04; }',
     '.ccs-pill .ccs-cap-swatch:hover { border-color: #fdba74; }',
     '.ccs-pill .ccs-capcolor.custom .ccs-cap-swatch { border: 2px solid #fff; box-shadow: 0 0 0 1px #f97316; }',
@@ -139,7 +141,7 @@ function init(C) {
     '<button type="button" class="ccs-btn" id="ccs-flip" title="Flip: cut away the other side">Flip</button>',
     '<button type="button" class="ccs-btn" id="ccs-mid" title="Mid: move the cut to the middle of the model">Mid</button>',
     '<button type="button" class="ccs-btn" id="ccs-showplane" role="switch" aria-checked="true" title="Plane: show or hide the translucent helper rectangle and the gold drag arrow where the cut plane sits">Plane</button>',
-    '<span class="ccs-capcolor" id="ccs-capcolor" role="group" aria-label="Section cap color"><span class="ccs-lbl">Cap</span><button type="button" class="ccs-btn" id="ccs-cap-part" role="switch" aria-checked="true" title="Cap color: Part \u2014 each sliced face uses its own part color (click to switch back from Custom)">Part</button><label class="ccs-cap-swatch" id="ccs-cap-swatch" title="Cap color: Custom \u2014 click to pick one color for all sliced faces so cuts stand out from uncut board ends"><input type="color" id="ccs-cap-color" value="#e85d04" aria-label="Custom section cap color"></label></span>',
+    '<span class="ccs-capcolor" id="ccs-capcolor" role="group" aria-label="Section hatch color"><span class="ccs-lbl">Hatch</span><button type="button" class="ccs-btn" id="ccs-cap-part" role="switch" aria-checked="true" title="Hatch: Part \u2014 each sliced face keeps its own part color with a subtle auto-contrast 45\u00b0 hatch (click to switch back from Custom)">Part</button><label class="ccs-cap-swatch" id="ccs-cap-swatch" title="Hatch: Custom \u2014 click to pick a color for just the 45\u00b0 cross-hatch lines; every cut face keeps its own part color"><input type="color" id="ccs-cap-color" value="#e85d04" aria-label="Custom section hatch line color"></label></span>',
     '<button type="button" class="ccs-btn ccs-off" id="ccs-off" title="Off: hide the section cut (your axis, depth and flip are kept for next time)">Off</button>',
   ].join('\n');
   const modeBar = document.getElementById('cv-mode-bar');
@@ -272,13 +274,22 @@ function init(C) {
     return hatchTex;
   }
 
-  // CC-117: custom-colour hatch. The hatch map is multiplied by the material colour, so light lines
-  // cannot be drawn on a dark cap through the map alone. Instead the custom cap texture bakes the
-  // chosen colour plus crisp contrasting 45° lines, and the material colour is set to white.
+  // CC-117b: custom hatch. Only the 45° lines take the chosen colour; every cut face keeps its own
+  // part colour as the fill. The lines live on a transparent-background texture drawn by a thin overlay
+  // mesh per cap (unlit, so the picked colour shows exactly), sharing the cap geometry and UVs.
   let customTex = null, customTexKey = '';
-  function relLum(col) {
-    const f = (c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-    return 0.2126 * f(col.r) + 0.7152 * f(col.g) + 0.0722 * f(col.b);
+  let whiteTex = null;
+  function getWhiteTexture() {
+    if (whiteTex) return whiteTex;
+    const cv = document.createElement('canvas');
+    cv.width = 2; cv.height = 2;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 2, 2);
+    whiteTex = new THREE.CanvasTexture(cv);
+    if ('colorSpace' in whiteTex && THREE.SRGBColorSpace) whiteTex.colorSpace = THREE.SRGBColorSpace;
+    whiteTex.needsUpdate = true;
+    return whiteTex;
   }
   function getCustomHatchTexture(hex) {
     if (customTex && customTexKey === hex) return customTex;
@@ -290,17 +301,23 @@ function init(C) {
       customTex.wrapS = THREE.RepeatWrapping;
       customTex.wrapT = THREE.RepeatWrapping;
       customTex.anisotropy = 4;
+      customTex.generateMipmaps = false;   // keep thin lines from fading into averaged mip levels
+      customTex.minFilter = THREE.LinearFilter;
       if ('colorSpace' in customTex && THREE.SRGBColorSpace) customTex.colorSpace = THREE.SRGBColorSpace;
     }
     const cv = customTex.image;
     const ctx = cv.getContext('2d');
-    const base = new THREE.Color(hex);
     ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = '#' + base.getHexString();
+    ctx.clearRect(0, 0, size, size);
+    // paint the background with the line colour at alpha 0 so mipmaps / filtering never bleed black into the lines
+    ctx.fillStyle = hex;
     ctx.fillRect(0, 0, size, size);
-    const dark = relLum(base) < 0.16;
-    ctx.strokeStyle = dark ? 'rgba(248, 250, 252, 0.62)' : 'rgba(15, 23, 42, 0.34)';
-    ctx.lineWidth = 2;
+    const img = ctx.getImageData(0, 0, size, size);
+    for (let i = 3; i < img.data.length; i += 4) img.data[i] = 0;
+    ctx.putImageData(img, 0, 0);
+    ctx.strokeStyle = hex;
+    ctx.lineWidth = 4;     // slightly bolder than the subtle Part hatch so the colour reads at normal zoom
+    ctx.lineCap = 'butt';
     ctx.beginPath();
     for (let k = -size; k < size * 2; k += 16) { ctx.moveTo(k, 0); ctx.lineTo(k + size, size); }
     ctx.stroke();
@@ -309,20 +326,26 @@ function init(C) {
     return customTex;
   }
 
-  // CC-117: re-colour existing caps in place (no geometry rebuild, no new materials -> no flicker / leaks).
+  // CC-117: re-colour existing caps in place (no geometry rebuild, no new materials/textures per change -> no leaks).
   function applyCapColors() {
     const custom = S.capColorMode === 'custom';
-    const cc = custom ? new THREE.Color(S.capColor) : null;
-    const tex = custom ? getCustomHatchTexture(S.capColor) : getHatchTexture();
-    const darkCap = custom && relLum(cc) < 0.05;
+    const baseTex = custom ? getWhiteTexture() : getHatchTexture();
+    const lineTex = custom ? getCustomHatchTexture(S.capColor) : customTex;
     for (const c of capGroup.children) {
-      if (!c.userData || !c.userData.isSectionCap) continue;
+      if (!c.userData) continue;
+      if (c.userData.isSectionHatch) {
+        c.visible = custom;
+        if (lineTex && c.material.map !== lineTex) { c.material.map = lineTex; c.material.needsUpdate = true; }
+        continue;
+      }
+      if (!c.userData.isSectionCap) continue;
       if (c.isMesh && c.material && c.userData.partCapColor) {
-        if (custom) c.material.color.setHex(0xffffff); else c.material.color.copy(c.userData.partCapColor);
-        if (c.material.map !== tex) { c.material.map = tex; c.material.needsUpdate = true; }
+        // fill always stays the part's own colour, in both Part and Custom modes
+        if (!c.material.color.equals(c.userData.partCapColor)) c.material.color.copy(c.userData.partCapColor);
+        if (c.material.map !== baseTex) { c.material.map = baseTex; c.material.needsUpdate = true; }
       } else if (c.isLineSegments && c.material) {
-        // boundary outline: dark, but light on a very dark custom cap so the edge stays visible
-        c.material.color.setHex(darkCap ? 0xf1f5f9 : 0x0f172a);
+        // boundary outline stays clean and dark
+        if (c.material.color.getHex() !== 0x0f172a) c.material.color.setHex(0x0f172a);
       }
     }
   }
@@ -333,7 +356,7 @@ function init(C) {
   function clearCaps() {
     while (capGroup.children.length) {
       const c = capGroup.children.pop();
-      if (c.geometry) c.geometry.dispose();
+      if (c.geometry && !c.userData.isSectionHatch) c.geometry.dispose();
       if (c.material) {
         if (Array.isArray(c.material)) c.material.forEach(mm => mm && mm.dispose());
         else c.material.dispose();
@@ -730,6 +753,26 @@ function init(C) {
     capMesh.userData.isSectionCap = true;
     capMesh.userData.partCapColor = partColor.clone();
 
+    // CC-117b: custom-colour hatch overlay (shares geometry; hidden in Part mode)
+    const hatchMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: customTex || getWhiteTexture(),
+      transparent: true,
+      opacity: isFaded ? Math.min(0.85, opacity) : 1.0,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      toneMapped: false,
+      clippingPlanes: [],
+    });
+    const hatchMesh = new THREE.Mesh(capGeom, hatchMat);
+    hatchMesh.raycast = () => {};
+    hatchMesh.renderOrder = isFaded ? 20.5 : 10.5;
+    hatchMesh.userData.isSectionHatch = true;
+    hatchMesh.visible = S.capColorMode === 'custom';
+
     let outlineObj = null;
     if (outlinePositions.length) {
       const lineGeom = new THREE.BufferGeometry();
@@ -746,7 +789,7 @@ function init(C) {
       outlineObj.userData.isSectionCap = true;
     }
 
-    return { capMesh, outlineObj, triTotal, segCount: outlinePositions.length / 6 };
+    return { capMesh, hatchMesh, outlineObj, triTotal, segCount: outlinePositions.length / 6 };
   }
 
   function computeCapSignature() {
@@ -816,6 +859,7 @@ function init(C) {
       const built = buildPartCap(mesh, col, u, v, cutNormal, planeOrigin, plane.normal, plane.constant, isFaded, opacity);
       if (!built) continue;
       capGroup.add(built.capMesh);
+      if (built.hatchMesh) capGroup.add(built.hatchMesh);
       if (built.outlineObj) capGroup.add(built.outlineObj);
       capCount++;
       capTriangles += built.triTotal;
@@ -1311,7 +1355,7 @@ function init(C) {
     const ci = $('ccs-cap-color');
     if (ci.value.toLowerCase() !== S.capColor) ci.value = S.capColor;
     $('ccs-cap-swatch').style.background = S.capColor;
-    ci.title = custom ? ('Custom cap color ' + S.capColor + ' \u2014 click to change') : 'Custom cap color \u2014 click to use one color for all sliced faces';
+    ci.title = custom ? ('Custom hatch line color ' + S.capColor + ' \u2014 click to change') : 'Custom hatch line color \u2014 click to draw the 45\u00b0 cross-hatch lines in one chosen color (cut faces keep their part colors)';
   }
   function setCapColor(mode, hex) {
     if (mode === 'custom' || mode === 'part') S.capColorMode = mode;
@@ -1395,7 +1439,8 @@ function init(C) {
     getState: capture,
     getCapColor: () => ({ mode: S.capColorMode, color: S.capColor }),
     setCapColor: (mode, hex) => setCapColor(mode, hex),
-    capColors: () => capGroup.children.filter(c => c.isMesh).map(c => '#' + c.material.color.getHexString()),
+    capColors: () => capGroup.children.filter(c => c.isMesh && c.userData.partCapColor).map(c => '#' + c.material.color.getHexString()),
+    hatchInfo: () => ({ mode: S.capColorMode, color: S.capColor, overlays: capGroup.children.filter(c => c.userData.isSectionHatch).length, overlaysVisible: capGroup.children.filter(c => c.userData.isSectionHatch && c.visible).length, caps: capGroup.children.filter(c => c.isMesh && c.userData.partCapColor).length, children: capGroup.children.length }),
     isClipped,
     setEnabled,
     setAxis,
