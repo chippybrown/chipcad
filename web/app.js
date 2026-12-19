@@ -9261,11 +9261,11 @@ ppDistInput.addEventListener('keydown', (e) => {
 
 // Export dropdown
 const exportDd = document.getElementById('export-dropdown');
+// v0.1.28: Export lives inside the File menu as a submenu (hover / click toggles it).
 document.getElementById('btn-export-menu').onclick = (e) => {
   e.stopPropagation();
   exportDd.classList.toggle('hidden');
 };
-document.addEventListener('click', () => exportDd.classList.add('hidden'));
 exportDd.querySelectorAll('.dd-item').forEach(item => {
   item.onclick = () => {
     const fmt = item.dataset.export;
@@ -9367,13 +9367,8 @@ async function importCadFile(file) {
   window.addEventListener('drop', (e) => { if (hasFiles(e)) e.preventDefault(); });
 })();
 
-// Save / Load Project JSON
-document.getElementById('btn-save-proj').onclick = async () => {
-  try { await hierSave(); } catch (_) {}
-  window.location.href = '/api/project/save';
-};
+// Save / Load Project JSON (v0.1.28: Save/Open moved into the File menu -> Projects Folder)
 const fileLoadProj = document.getElementById('file-load-proj');
-document.getElementById('btn-load-proj').onclick = () => fileLoadProj.click();
 fileLoadProj.onchange = async () => {
   const file = fileLoadProj.files[0];
   fileLoadProj.value = '';
@@ -12700,3 +12695,356 @@ initPaintBucketUi();
 syncPrefsUi();
 setTool('select'); // v0.1.5a: clean slate starts in Select (SketchUp default)
 apiCall('/api/state');
+
+// ============================================================================
+// ChipCAD v0.1.28 — File menu, Default Projects Folder (Documents/ChipCAD),
+// Open picker from the Projects Folder, Save / Save As straight to disk.
+// ============================================================================
+const ChipCADFiles = (() => {
+  const $ = (id) => document.getElementById(id);
+  const fileMenuBtn = $('btn-file-menu');
+  const fileMenu = $('file-dropdown');
+  const exportDdEl = $('export-dropdown');
+  let settings = null;          // last /api/settings payload
+  let currentFile = null;       // filename inside the Projects Folder, or null
+
+  async function jfetch(url, opts = {}) {
+    const o = { method: opts.method || 'GET', headers: { 'Content-Type': 'application/json' }, cache: 'no-store' };
+    if (opts.body !== undefined) o.body = JSON.stringify(opts.body);
+    const res = await fetch(url, o);
+    let data = null;
+    try { data = await res.json(); } catch (_) { data = {}; }
+    return { ok: res.ok, status: res.status, data: data || {} };
+  }
+
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  async function loadSettings() {
+    const r = await jfetch('/api/settings');
+    if (r.ok) {
+      settings = r.data;
+      currentFile = r.data.current_file || null;
+      fillSettingsInputs();
+    }
+    return settings;
+  }
+
+  function fillSettingsInputs() {
+    const inp = $('projects-dir-input');
+    if (inp && settings && document.activeElement !== inp) inp.value = settings.projects_dir || '';
+    const note = $('projects-dir-note');
+    if (note && settings) {
+      note.textContent = settings.is_default
+        ? 'Default location (Documents/ChipCAD). Save and Open use this folder.'
+        : `Custom location. Default: ${settings.default_projects_dir}`;
+    }
+    const br = $('btn-projects-browse');
+    if (br && settings && settings.browse_supported === false) {
+      br.title = 'Folder picker not available here — type the path instead';
+    }
+  }
+
+  // ---------------- File menu ----------------
+  function closeFileMenu() {
+    if (!fileMenu) return;
+    fileMenu.classList.add('hidden');
+    if (exportDdEl) exportDdEl.classList.add('hidden');
+    if (fileMenuBtn) fileMenuBtn.setAttribute('aria-expanded', 'false');
+  }
+  function openFileMenu() {
+    fileMenu.classList.remove('hidden');
+    fileMenuBtn.setAttribute('aria-expanded', 'true');
+    const sp = $('settings-popover');
+    if (sp) sp.classList.add('hidden');
+  }
+  if (fileMenuBtn && fileMenu) {
+    fileMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (fileMenu.classList.contains('hidden')) openFileMenu(); else closeFileMenu();
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!fileMenu.classList.contains('hidden') && !e.target.closest('.file-menu-wrap')) closeFileMenu();
+    }, true);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !fileMenu.classList.contains('hidden')) { closeFileMenu(); }
+    });
+    fileMenu.addEventListener('click', (e) => {
+      const sub = e.target.closest('.fm-sub-toggle');
+      if (sub) {
+        e.stopPropagation();
+        exportDdEl.classList.toggle('hidden');
+        return;
+      }
+      const item = e.target.closest('[data-file-action]');
+      if (item) {
+        e.stopPropagation();
+        closeFileMenu();
+        const a = item.dataset.fileAction;
+        if (a === 'new') newProject();
+        else if (a === 'open') openProjectPicker();
+        else if (a === 'save') saveProject(false);
+        else if (a === 'saveas') saveProject(true);
+        else if (a === 'settings') openSettings();
+        return;
+      }
+      if (e.target.closest('#export-dropdown .dd-item')) closeFileMenu();
+      if (e.target.closest('#btn-import-step')) closeFileMenu();
+    });
+    const subWrap = fileMenu.querySelector('.fm-sub-wrap');
+    if (subWrap) {
+      subWrap.addEventListener('mouseenter', () => exportDdEl.classList.remove('hidden'));
+      subWrap.addEventListener('mouseleave', () => exportDdEl.classList.add('hidden'));
+    }
+  }
+
+  function openSettings() {
+    const sp = $('settings-popover');
+    if (!sp) return;
+    sp.classList.remove('hidden');
+    const tab = sp.querySelector('.sp-tab[data-sp-tab="general"]');
+    if (tab) tab.click();
+    loadSettings().then(() => { const i = $('projects-dir-input'); if (i) { i.focus(); i.select(); } });
+  }
+
+  // ---------------- Modal helpers ----------------
+  function makeModal(cls, inner) {
+    closeModals();
+    const back = document.createElement('div');
+    back.className = 'cc-modal-backdrop';
+    back.innerHTML = `<div class="cc-modal ${cls}" role="dialog" aria-modal="true">${inner}</div>`;
+    document.body.appendChild(back);
+    back.addEventListener('pointerdown', (e) => { if (e.target === back) closeModals(); });
+    return back;
+  }
+  function closeModals() {
+    document.querySelectorAll('.cc-modal-backdrop').forEach((m) => m.remove());
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.querySelector('.cc-modal-backdrop')) { e.stopPropagation(); closeModals(); }
+  }, true);
+
+  function fmtWhen(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return sameDay ? `Today ${t}` : `${d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' })} ${t}`;
+  }
+  function fmtSize(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  // ---------------- Open ----------------
+  async function openProjectPicker() {
+    await loadSettings();
+    const r = await jfetch('/api/projects');
+    const dir = (r.ok && r.data.projects_dir) || (settings && settings.projects_dir) || '';
+    const list = (r.ok && r.data.projects) || [];
+    const rows = list.length ? list.map((p) => `
+      <button type="button" class="cc-proj-row${p.filename === currentFile ? ' current' : ''}" data-filename="${escHtml(p.filename)}" title="Open ${escHtml(p.filename)}">
+        <span class="cc-proj-icon">📦</span>
+        <span class="cc-proj-main"><span class="cc-proj-name">${escHtml(p.name)}</span><span class="cc-proj-file">${escHtml(p.filename)}</span></span>
+        <span class="cc-proj-meta"><span>${escHtml(fmtWhen(p.modified_ms))}</span><span>${p.parts} part${p.parts === 1 ? '' : 's'} · ${fmtSize(p.size)}</span></span>
+      </button>`).join('')
+      : '<div class="cc-proj-empty">No saved projects in this folder yet.<br>Use <b>Save</b> (Ctrl+S) to save the current project here.</div>';
+    const back = makeModal('cc-open-modal', `
+      <div class="cc-modal-head"><span class="cc-modal-title">Open Project</span><button type="button" class="cc-modal-x" title="Close (Esc)">✕</button></div>
+      <div class="cc-modal-dir" title="${escHtml(dir)}">Projects Folder: <b>${escHtml(dir)}</b> <button type="button" class="cc-link-btn" data-act="settings">Change…</button></div>
+      <div class="cc-proj-list">${rows}</div>
+      <div class="cc-modal-foot">
+        <button type="button" class="tb-btn chip-btn" data-act="browse">Choose from computer…</button>
+        <span class="cc-foot-spacer"></span>
+        <button type="button" class="tb-btn chip-btn" data-act="cancel">Cancel</button>
+      </div>`);
+    back.querySelector('.cc-modal-x').onclick = closeModals;
+    back.querySelector('[data-act="cancel"]').onclick = closeModals;
+    back.querySelector('[data-act="browse"]').onclick = () => { closeModals(); $('file-load-proj').click(); };
+    back.querySelector('[data-act="settings"]').onclick = () => { closeModals(); openSettings(); };
+    back.querySelectorAll('.cc-proj-row').forEach((row) => {
+      row.onclick = () => openFromFolder(row.dataset.filename);
+    });
+    const first = back.querySelector('.cc-proj-row');
+    if (first) first.focus();
+  }
+
+  async function openFromFolder(filename) {
+    const r = await jfetch('/api/projects/open', { method: 'POST', body: { filename } });
+    if (!r.ok) { showToast(r.data.error || 'Could not open project', true); return; }
+    closeModals();
+    if (r.data.state) applyState(r.data.state);
+    currentFile = filename;
+    showToast(`Opened ${filename}`);
+    try { fitView(); } catch (_) {}
+  }
+
+  // ---------------- Save ----------------
+  function suggestedName() {
+    if (currentFile) return currentFile.replace(/.chipcad.json$/i, '').replace(/.json$/i, '');
+    const n = (appState && appState.project_name) || '';
+    return (!n || /^untitled/i.test(n)) ? 'Untitled' : n;
+  }
+
+  function askName(title, initial, okLabel) {
+    return new Promise((resolve) => {
+      const dir = (settings && settings.projects_dir) || '';
+      const back = makeModal('cc-save-modal', `
+        <div class="cc-modal-head"><span class="cc-modal-title">${escHtml(title)}</span><button type="button" class="cc-modal-x" title="Close (Esc)">✕</button></div>
+        <label class="cc-field-label" for="cc-save-name">Project name</label>
+        <div class="cc-name-row"><input id="cc-save-name" class="sp-path-input" type="text" spellcheck="false" autocomplete="off" value="${escHtml(initial)}" /><span class="cc-name-ext">.chipcad.json</span></div>
+        <div class="cc-modal-dir" title="${escHtml(dir)}">Saves to: <b>${escHtml(dir)}</b></div>
+        <div class="cc-save-warn hidden"></div>
+        <div class="cc-modal-foot"><span class="cc-foot-spacer"></span>
+          <button type="button" class="tb-btn chip-btn" data-act="cancel">Cancel</button>
+          <button type="button" class="tb-btn chip-btn sp-primary" data-act="ok">${escHtml(okLabel)}</button>
+        </div>`);
+      const inp = back.querySelector('#cc-save-name');
+      const done = (v) => { closeModals(); resolve(v); };
+      back.querySelector('.cc-modal-x').onclick = () => done(null);
+      back.querySelector('[data-act="cancel"]').onclick = () => done(null);
+      back.querySelector('[data-act="ok"]').onclick = () => done(inp.value.trim() || null);
+      inp.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') done(inp.value.trim() || null);
+        if (e.key === 'Escape') done(null);
+      });
+      setTimeout(() => { inp.focus(); inp.select(); }, 20);
+    });
+  }
+
+  async function doSave(name, overwrite) {
+    try { await hierSave(); } catch (_) {}
+    const body = {};
+    if (name) body.name = name;
+    if (overwrite) body.overwrite = true;
+    return jfetch('/api/projects/save', { method: 'POST', body });
+  }
+
+  async function saveProject(saveAs) {
+    await loadSettings();
+    let name = null;
+    if (saveAs || !currentFile) {
+      name = await askName(saveAs ? 'Save Project As' : 'Save Project', saveAs && currentFile ? suggestedName() + ' copy' : suggestedName(), 'Save');
+      if (!name) return;
+    }
+    let r = await doSave(name, false);
+    if (r.status === 409 && r.data.exists) {
+      const ok = await confirmOverwrite(r.data.filename);
+      if (!ok) return;
+      r = await doSave(name || r.data.filename, true);
+    }
+    if (!r.ok) { showToast(r.data.error || 'Could not save project', true); return; }
+    currentFile = r.data.filename;
+    showToast(`Saved ${r.data.path}`);
+  }
+
+  function confirmOverwrite(filename) {
+    return new Promise((resolve) => {
+      const back = makeModal('cc-save-modal', `
+        <div class="cc-modal-head"><span class="cc-modal-title">Replace existing project?</span></div>
+        <div class="cc-modal-dir"><b>${escHtml(filename)}</b> already exists in the Projects Folder.</div>
+        <div class="cc-modal-foot"><span class="cc-foot-spacer"></span>
+          <button type="button" class="tb-btn chip-btn" data-act="cancel">Cancel</button>
+          <button type="button" class="tb-btn chip-btn sp-primary" data-act="ok">Replace</button>
+        </div>`);
+      back.querySelector('[data-act="cancel"]').onclick = () => { closeModals(); resolve(false); };
+      back.querySelector('[data-act="ok"]').onclick = () => { closeModals(); resolve(true); };
+    });
+  }
+
+  async function newProject() {
+    const hasParts = appState && appState.parts && appState.parts.length;
+    if (hasParts) {
+      const ok = await new Promise((resolve) => {
+        const back = makeModal('cc-save-modal', `
+          <div class="cc-modal-head"><span class="cc-modal-title">Start a new project?</span></div>
+          <div class="cc-modal-dir">The current project will be cleared. Unsaved changes are lost (Undo can bring them back).</div>
+          <div class="cc-modal-foot"><span class="cc-foot-spacer"></span>
+            <button type="button" class="tb-btn chip-btn" data-act="save">Save first…</button>
+            <button type="button" class="tb-btn chip-btn" data-act="cancel">Cancel</button>
+            <button type="button" class="tb-btn chip-btn sp-primary" data-act="ok">New Project</button>
+          </div>`);
+        back.querySelector('[data-act="cancel"]').onclick = () => { closeModals(); resolve(false); };
+        back.querySelector('[data-act="ok"]').onclick = () => { closeModals(); resolve(true); };
+        back.querySelector('[data-act="save"]').onclick = async () => { closeModals(); await saveProject(false); resolve(false); };
+      });
+      if (!ok) return;
+    }
+    const r = await jfetch('/api/projects/new', { method: 'POST', body: {} });
+    if (r.ok) { applyState(r.data.state || r.data); currentFile = null; showToast('New project'); }
+  }
+
+  // "Choose from computer…" keeps the existing local-file load path; remember its name for Save.
+  const fileLoadProjEl = $('file-load-proj');
+  if (fileLoadProjEl) {
+    fileLoadProjEl.addEventListener('change', () => {
+      const f = fileLoadProjEl.files && fileLoadProjEl.files[0];
+      if (f) {
+        const fn = /.json$/i.test(f.name) ? f.name : null;
+        currentFile = fn;
+        jfetch('/api/projects/current', { method: 'POST', body: { filename: fn } });
+      }
+    }, true);
+  }
+
+  // ---------------- Settings: Projects Folder ----------------
+  async function saveProjectsDir(body, okMsg) {
+    const r = await jfetch('/api/settings', { method: 'POST', body });
+    const note = $('projects-dir-note');
+    if (!r.ok) {
+      if (note) { note.textContent = r.data.error || 'Could not save settings'; note.classList.add('error'); }
+      showToast(r.data.error || 'Could not save Projects Folder', true);
+      return;
+    }
+    settings = r.data;
+    const inp = $('projects-dir-input');
+    if (inp) inp.value = settings.projects_dir;
+    if (note) note.classList.remove('error');
+    fillSettingsInputs();
+    showToast(okMsg || `Projects Folder: ${settings.projects_dir}`);
+  }
+  const btnSaveSet = $('btn-projects-save');
+  if (btnSaveSet) btnSaveSet.onclick = (e) => { e.stopPropagation(); saveProjectsDir({ projects_dir: $('projects-dir-input').value }); };
+  const btnReset = $('btn-projects-reset');
+  if (btnReset) btnReset.onclick = (e) => { e.stopPropagation(); saveProjectsDir({ reset: true }, 'Projects Folder reset to Documents/ChipCAD'); };
+  const btnBrowse = $('btn-projects-browse');
+  if (btnBrowse) btnBrowse.onclick = async (e) => {
+    e.stopPropagation();
+    const note = $('projects-dir-note');
+    if (note) note.textContent = 'Choose a folder in the picker window…';
+    const r = await jfetch('/api/settings/browse_folder', { method: 'POST', body: {} });
+    if (r.ok && r.data.ok && r.data.path) {
+      $('projects-dir-input').value = r.data.path;
+      if (note) note.textContent = 'Click Save Settings to use this folder.';
+    } else if (r.ok && r.data.cancelled) {
+      fillSettingsInputs();
+    } else {
+      if (note) note.textContent = (r.data && r.data.message) || 'Folder picker unavailable — type the folder path instead.';
+    }
+  };
+  const dirInput = $('projects-dir-input');
+  if (dirInput) {
+    dirInput.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') saveProjectsDir({ projects_dir: dirInput.value });
+    });
+    dirInput.addEventListener('click', (e) => e.stopPropagation());
+  }
+  $('btn-settings')?.addEventListener('click', () => { setTimeout(loadSettings, 0); });
+
+  // ---------------- Keyboard shortcuts ----------------
+  window.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 's') { e.preventDefault(); e.stopPropagation(); closeFileMenu(); saveProject(!!e.shiftKey); }
+    else if (k === 'o') { e.preventDefault(); e.stopPropagation(); closeFileMenu(); openProjectPicker(); }
+  }, true);
+
+  loadSettings();
+  return { openProjectPicker, saveProject, openSettings, newProject, getCurrentFile: () => currentFile };
+})();
+window.ChipCADFiles = ChipCADFiles;

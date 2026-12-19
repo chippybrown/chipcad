@@ -4,6 +4,7 @@ mod mesh_io;
 mod model;
 mod ops_v014;
 mod params;
+mod projects;
 
 use std::env;
 use std::fs;
@@ -96,11 +97,11 @@ fn open_url(url: &str) {
     }
 }
 
-fn header(name: &str, value: &str) -> Header {
+pub(crate) fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
 }
 
-fn json_ok<T: serde::Serialize>(val: &T) -> Response<std::io::Cursor<Vec<u8>>> {
+pub(crate) fn json_ok<T: serde::Serialize>(val: &T) -> Response<std::io::Cursor<Vec<u8>>> {
     let body = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
     Response::from_data(body)
         .with_status_code(StatusCode(200))
@@ -108,7 +109,7 @@ fn json_ok<T: serde::Serialize>(val: &T) -> Response<std::io::Cursor<Vec<u8>>> {
         .with_header(header("Cache-Control", "no-store"))
 }
 
-fn json_err(status: u16, msg: impl Into<String>) -> Response<std::io::Cursor<Vec<u8>>> {
+pub(crate) fn json_err(status: u16, msg: impl Into<String>) -> Response<std::io::Cursor<Vec<u8>>> {
     let body = serde_json::to_vec(&serde_json::json!({ "error": msg.into() })).unwrap();
     Response::from_data(body)
         .with_status_code(StatusCode(status))
@@ -123,7 +124,7 @@ fn read_body_bytes(req: &mut Request) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Result<T, String> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Result<T, String> {
     let bytes = read_body_bytes(req)?;
     serde_json::from_slice(&bytes).map_err(|e| format!("Invalid JSON: {e}"))
 }
@@ -698,6 +699,10 @@ fn handle_request(
         if let Some(resp) = serve_static(path, web_dir) {
             return resp;
         }
+    }
+
+    if let Some(resp) = projects::handle(req, &method, path, state) {
+        return resp;
     }
 
     match (method, path) {

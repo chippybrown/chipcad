@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChipCAD v0.1.27</title>
+  <title>ChipCAD v0.1.28</title>
   <!-- v0.1.7: apply saved theme before first paint (no white flash when Dark / Slate Blue is saved) -->
   <script>
     (function () {
@@ -18,17 +18,53 @@
       document.documentElement.setAttribute('data-theme-pref', pref);
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=0.1.27" />
+  <link rel="stylesheet" href="/style.css?v=0.1.28" />
 </head>
 <body>
   <header class="toolbar">
-    <div class="brand" title="ChipCAD v0.1.27">
+    <div class="brand" title="ChipCAD v0.1.28">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
         <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
         <path d="M3 7l9 5 9-5"/>
         <path d="M12 12v10"/>
       </svg>
       <span>ChipCAD</span>
+    </div>
+
+    <div class="tb-group file-menu-group">
+      <div class="dropdown file-menu-wrap">
+        <button id="btn-file-menu" class="tb-btn file-menu-btn" title="File: New, Open, Save, Import, Export, Settings" aria-haspopup="menu" aria-expanded="false">
+          <span>File</span><span class="file-caret">▾</span>
+        </button>
+        <div id="file-dropdown" class="dropdown-menu file-menu hidden" role="menu">
+          <button class="dd-item fm-item" data-file-action="new" role="menuitem"><span>New Project</span></button>
+          <button class="dd-item fm-item" data-file-action="open" role="menuitem"><span>Open…</span><kbd>Ctrl+O</kbd></button>
+          <button class="dd-item fm-item" data-file-action="save" role="menuitem"><span>Save</span><kbd>Ctrl+S</kbd></button>
+          <button class="dd-item fm-item" data-file-action="saveas" role="menuitem"><span>Save As…</span><kbd>Ctrl+Shift+S</kbd></button>
+          <div class="dd-sep"></div>
+          <button class="dd-item fm-item" id="btn-import-step" role="menuitem" title="Import a .step/.stp, .3mf, .stl, or .obj file as part(s) (or drag a file onto the 3D view)"><span>Import…</span></button>
+          <div class="fm-sub-wrap">
+            <button class="dd-item fm-item fm-sub-toggle" id="btn-export-menu" role="menuitem" aria-haspopup="menu" title="Export STEP, STL, 3MF, DXF, or SVG"><span>Export</span><span class="fm-arrow">▸</span></button>
+            <div id="export-dropdown" class="dropdown-menu file-submenu hidden">
+          <div class="dd-section">All Visible Parts</div>
+          <button class="dd-item" data-export="step" data-scope="all">STEP (.step) — CAD / ChipCAM</button>
+          <button class="dd-item" data-export="stl" data-scope="all">STL (.stl) — 3D Printing</button>
+          <button class="dd-item" data-export="3mf" data-scope="all">3MF (.3mf) — 3D Printing</button>
+          <button class="dd-item" data-export="dxf" data-scope="all">DXF (.dxf) — 2D CNC / Laser</button>
+          <button class="dd-item" data-export="svg" data-scope="all">SVG (.svg) — 2D Vector</button>
+          <div class="dd-sep"></div>
+          <div class="dd-section">Selected Part Only</div>
+          <button class="dd-item" data-export="step" data-scope="selected">Selected → STEP</button>
+          <button class="dd-item" data-export="stl" data-scope="selected">Selected → STL</button>
+          <button class="dd-item" data-export="3mf" data-scope="selected">Selected → 3MF</button>
+          </div>
+          </div>
+          <div class="dd-sep"></div>
+          <button class="dd-item fm-item" data-file-action="settings" role="menuitem"><span>Settings…</span></button>
+        </div>
+      </div>
+      <input id="file-import-step" type="file" accept=".step,.stp,.STEP,.STP,.3mf,.3MF,.stl,.STL,.obj,.OBJ" hidden />
+      <input id="file-load-proj" type="file" accept=".json" hidden />
     </div>
 
     <div class="tb-sep"></div>
@@ -48,42 +84,6 @@
     </div>
 
     <div class="tb-sep"></div>
-
-    <div class="tb-group">
-      <button id="btn-import-step" class="tb-btn" title="Import a .step/.stp, .3mf, .stl, or .obj file as part(s) (or drag a file onto the 3D view)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        <span>Import</span>
-      </button>
-      <input id="file-import-step" type="file" accept=".step,.stp,.STEP,.STP,.3mf,.3MF,.stl,.STL,.obj,.OBJ" hidden />
-
-      <div class="dropdown">
-        <button id="btn-export-menu" class="tb-btn" title="Export STEP, STL, or 3MF">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span>Export ▾</span>
-        </button>
-        <div id="export-dropdown" class="dropdown-menu hidden">
-          <div class="dd-section">All Visible Parts</div>
-          <button class="dd-item" data-export="step" data-scope="all">STEP (.step) — CAD / ChipCAM</button>
-          <button class="dd-item" data-export="stl" data-scope="all">STL (.stl) — 3D Printing</button>
-          <button class="dd-item" data-export="3mf" data-scope="all">3MF (.3mf) — 3D Printing</button>
-          <button class="dd-item" data-export="dxf" data-scope="all">DXF (.dxf) — 2D CNC / Laser</button>
-          <button class="dd-item" data-export="svg" data-scope="all">SVG (.svg) — 2D Vector</button>
-          <div class="dd-sep"></div>
-          <div class="dd-section">Selected Part Only</div>
-          <button class="dd-item" data-export="step" data-scope="selected">Selected → STEP</button>
-          <button class="dd-item" data-export="stl" data-scope="selected">Selected → STL</button>
-          <button class="dd-item" data-export="3mf" data-scope="selected">Selected → 3MF</button>
-        </div>
-      </div>
-
-      <button id="btn-save-proj" class="tb-btn icon-only" title="Save ChipCAD project JSON">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-      </button>
-      <button id="btn-load-proj" class="tb-btn icon-only" title="Load ChipCAD project JSON">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-      </button>
-      <input id="file-load-proj" type="file" accept=".json" hidden />
-    </div>
 
     <div class="tb-spacer"></div>
 
@@ -156,6 +156,20 @@
 
           <div class="sp-sep"></div>
           <div class="sp-row">
+            <span class="sp-label">Projects Folder</span>
+          </div>
+          <div class="sp-projects" id="sp-projects">
+            <input id="projects-dir-input" class="sp-path-input" type="text" spellcheck="false" autocomplete="off" aria-label="Projects Folder path" placeholder="Documents/ChipCAD" />
+            <div class="sp-projects-btns">
+              <button type="button" id="btn-projects-browse" class="tb-btn chip-btn" title="Pick a folder">Browse…</button>
+              <button type="button" id="btn-projects-reset" class="tb-btn chip-btn" title="Reset to Documents/ChipCAD">Reset to Default</button>
+              <button type="button" id="btn-projects-save" class="tb-btn chip-btn sp-primary" title="Save the Projects Folder">Save Settings</button>
+            </div>
+            <div id="projects-dir-note" class="sp-projects-note">Saved projects go here. Default: Documents/ChipCAD</div>
+          </div>
+
+          <div class="sp-sep"></div>
+          <div class="sp-row">
             <button id="btn-clear-guides" class="tb-btn chip-btn" style="flex:1">Clear Guides</button>
             <button id="btn-clear-dims" class="tb-btn chip-btn" style="flex:1">Clear Dims</button>
           </div>
@@ -169,7 +183,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
         </svg>
-        <span id="ver-btn-label">v0.1.27</span>
+        <span id="ver-btn-label">v0.1.28</span>
       </button>
     </div>
   </header>
@@ -391,9 +405,9 @@
     <span id="vcb-pill" class="vcb-pill hidden"></span>
   </footer>
 
-  <script src="/inference.js?v=0.1.27"></script>
-  <script src="/history.js?v=0.1.27"></script>
-  <script src="/hotkeys.js?v=0.1.27"></script>
-  <script type="module" src="/app.js?v=0.1.27"></script>
+  <script src="/inference.js?v=0.1.28"></script>
+  <script src="/history.js?v=0.1.28"></script>
+  <script src="/hotkeys.js?v=0.1.28"></script>
+  <script type="module" src="/app.js?v=0.1.28"></script>
 </body>
 </html>
