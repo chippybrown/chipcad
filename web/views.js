@@ -68,10 +68,6 @@ function init(C) {
     '  <button type="button" data-cv-view="top" title="Top view">Top</button>',
     '  <button type="button" data-cv-view="fit" title="Fit all parts in view" class="cvp-fit">Fit All</button>',
     '</div>',
-    '<div class="cvp-isolate hidden" id="cvp-isolate">',
-    '  <div class="cvp-iso-head"><span class="cvp-subtitle">Isolate Fade</span><button type="button" class="cvp-uniso" id="cvp-uniso" title="Unisolate: show all parts again">Unisolate</button></div>',
-    '  <div class="cvp-iso-row"><span class="cvp-iso-lbl">Others:</span><input type="range" id="cvp-iso-fade" min="0" max="100" step="1" value="12" title="How surrounding parts are shown while isolated: 0% Hidden, 1-15% Skeleton, 16-99% Ghost, 100% Solid"><span class="cvp-iso-val" id="cvp-iso-val">Skeleton 12%</span></div>',
-    '</div>',
     '<div class="cvp-sep"></div>',
     '<div class="cvp-saved-head">',
     '  <span class="cvp-subtitle">Scenes</span>',
@@ -340,11 +336,41 @@ function init(C) {
     if (f >= 100) return 'Solid 100%';
     return 'Ghost ' + f + '%';
   }
+  // Compact readout for the top pill: just the percentage (mode name lives in the tooltip).
+  function isoFadePct(f) { return Math.round(f) + '%'; }
+  // Single-row top mode bar: every active mode pill (Isolate, Interact, later Section / Exploded)
+  // sits side by side in one horizontal line at the top of the viewport.
+  const modeBar = document.createElement('div');
+  modeBar.id = 'cv-mode-bar';
+  modeBar.className = 'cv-mode-bar';
+  modeBar.setAttribute('aria-label', 'Active view modes');
+  document.getElementById('viewport-wrap')?.appendChild(modeBar);
   const pill = document.createElement('div');
   pill.id = 'cv-iso-pill';
   pill.className = 'cv-iso-pill hidden';
-  pill.innerHTML = '<span class="cv-iso-pill-text" id="cv-iso-pill-text">Isolated</span><button type="button" id="cv-iso-pill-btn" title="Unisolate: restore the visibility from before Isolate">Unisolate</button>';
-  document.getElementById('viewport-wrap')?.appendChild(pill);
+  const FADE_TITLE = 'How the other (non-isolated) parts are shown: 0% Hidden, 1-15% Skeleton, 16-99% Ghost, 100% Solid';
+  pill.innerHTML = '<span class="cv-iso-pill-text" id="cv-iso-pill-text">Isolated</span>'
+    + '<span class="cv-iso-pill-fade"><span class="cv-iso-pill-lbl">Others:</span>'
+    + '<input type="range" id="cv-iso-pill-fade" min="0" max="100" step="1" value="12" aria-label="Other parts visibility while isolated" title="' + FADE_TITLE + '">'
+    + '<span class="cv-iso-pill-val" id="cv-iso-pill-val" title="' + FADE_TITLE + '">Skeleton 12%</span></span>'
+    + '<button type="button" id="cv-iso-pill-btn" title="Unisolate: restore the visibility from before Isolate">Unisolate</button>';
+  modeBar.appendChild(pill);
+  // Keep other top mode banners (Interact Mode) in the same single row.
+  function adoptModeBanners() {
+    const wrap = document.getElementById('viewport-wrap');
+    if (!wrap) return;
+    for (const el of wrap.querySelectorAll(':scope > .interact-banner')) modeBar.appendChild(el);
+  }
+  adoptModeBanners();
+  const wrapEl = document.getElementById('viewport-wrap');
+  if (wrapEl) new MutationObserver(adoptModeBanners).observe(wrapEl, { childList: true });
+  const pillFade = pill.querySelector('#cv-iso-pill-fade');
+  for (const ev of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'wheel', 'dblclick', 'click', 'contextmenu', 'keydown', 'keyup']) {
+    pillFade.addEventListener(ev, (e) => e.stopPropagation());
+  }
+  pillFade.addEventListener('input', (e) => {
+    applyFade(Number(e.target.value));
+  });
   for (const ev of ['pointerdown', 'mousedown', 'wheel', 'dblclick']) pill.addEventListener(ev, (e) => e.stopPropagation());
   async function doUnisolate() {
     if (C.unisolate) await C.unisolate();
@@ -356,31 +382,29 @@ function init(C) {
 
   function syncIsolateUi() {
     const st = C.getIsolateState ? C.getIsolateState() : null;
-    const box = $('cvp-isolate');
-    if (!box) return;
     const active = !!(st && st.active);
-    box.classList.toggle('hidden', !active);
     pill.classList.toggle('hidden', !active);
-    if (active) $('cv-iso-pill-text').textContent = 'Isolated: ' + (st.name || 'part');
+    if (active) {
+      const txt = 'Isolated: ' + (st.name || 'part');
+      const t = $('cv-iso-pill-text');
+      t.textContent = txt;
+      t.title = txt;
+    }
     if (st) {
-      const sl = $('cvp-iso-fade');
-      if (document.activeElement !== sl) sl.value = String(st.fade);
-      $('cvp-iso-val').textContent = isoFadeLabel(st.fade);
+      const sl = $('cv-iso-pill-fade');
+      if (sl && document.activeElement !== sl) sl.value = String(st.fade);
+      const val = $('cv-iso-pill-val');
+      if (val) { val.textContent = isoFadePct(st.fade); val.title = FADE_TITLE + ' — now: ' + isoFadeLabel(st.fade); }
     }
   }
-  $('cvp-iso-fade')?.addEventListener('input', (e) => {
-    const f = Number(e.target.value);
-    $('cvp-iso-val').textContent = isoFadeLabel(f);
+  function applyFade(f) {
+    if (!Number.isFinite(f)) return;
+    const val = $('cv-iso-pill-val');
+    if (val) { val.textContent = isoFadePct(f); val.title = FADE_TITLE + ' — now: ' + isoFadeLabel(f); }
     C.setIsolateFade && C.setIsolateFade(f);
     ownerCache.sig = '';
     updateHiddenPartAnnotations();
-  });
-  $('cvp-uniso')?.addEventListener('click', async () => {
-    if (C.unisolate) await C.unisolate();
-    syncIsolateUi();
-    ownerCache.sig = '';
-    updateHiddenPartAnnotations();
-  });
+  }
 
   // ---------------- Hidden-part binding for labels & measurements ----------------
   // Annotations follow the parts they belong to: explicit partId(s) if stored, otherwise the
@@ -591,6 +615,7 @@ function init(C) {
       grid: gridOn(),
       axes: axesOn(),
       section: window.ChipCADSection ? window.ChipCADSection.capture() : undefined,
+      isolateFade: C.getIsolateState ? C.getIsolateState().fade : undefined,
     };
   }
 
@@ -659,6 +684,7 @@ function init(C) {
     if (typeof v.grid === 'boolean' && v.grid !== gridOn()) document.getElementById('toggle-grid')?.click();
     if (typeof v.axes === 'boolean' && v.axes !== axesOn()) document.getElementById('toggle-axes')?.click();
     persistLocal(); syncUi();
+    if (typeof v.isolateFade === 'number' && Number.isFinite(v.isolateFade) && C.setIsolateFade) { C.setIsolateFade(v.isolateFade); syncIsolateUi(); }
     if (v.section && window.ChipCADSection) { try { window.ChipCADSection.restore(v.section); } catch (_) {} }
     else if (!v.section && window.ChipCADSection && window.ChipCADSection.getState().enabled) { try { window.ChipCADSection.setEnabled(false); } catch (_) {} }
     if (v.camera && Array.isArray(v.camera.position) && Array.isArray(v.camera.target)) {
