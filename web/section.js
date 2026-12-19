@@ -52,90 +52,109 @@ function init(C) {
   // ---------------- Styles ----------------
   const style = document.createElement('style');
   style.textContent = [
-    '.ccs-wrap { margin-top: 4px; border-top: 1px solid rgba(15,23,42,0.10); padding-top: 3px; }',
-    '.ccs-head { display: flex; align-items: center; justify-content: space-between; cursor: pointer; padding: 1px 2px; border-radius: 4px; }',
-    '.ccs-head:hover { background: var(--accent-soft, #eff6ff); }',
-    '.ccs-head .ccs-title-wrap { display: flex; align-items: center; gap: 3px; }',
-    '.ccs-caret { font-size: 10px; color: var(--muted, #64748b); width: 9px; display: inline-block; }',
-    '.ccs-on-dot { width: 7px; height: 7px; border-radius: 50%; background: #f97316; display: none; }',
-    '.ccs-wrap.active .ccs-on-dot { display: inline-block; }',
-    '.ccs-body { display: none; padding-top: 2px; }',
-    '.ccs-wrap.open .ccs-body { display: block; }',
-    '.ccs-wrap:not(.active) .ccs-ctrls { opacity: 0.55; }',
-    '.ccs-planes { display: grid; grid-template-columns: 1fr 1fr 1fr 1.7fr; gap: 3px; margin: 2px 0; }',
-    '.ccs-planes button, .ccs-btn { border: 1px solid rgba(15,23,42,0.14); background: rgba(255,255,255,0.7); color: var(--text); border-radius: 4px; font-size: 10px; padding: 2px 0; cursor: pointer; white-space: nowrap; }',
-    '.ccs-planes button:hover, .ccs-btn:hover { background: #dbeafe; border-color: var(--accent, #2563eb); color: var(--accent, #2563eb); }',
-    '.ccs-planes button.active { background: var(--accent, #2563eb); border-color: var(--accent, #2563eb); color: #fff; }',
-    '.ccs-planes button.picking { background: #f97316; border-color: #f97316; color: #fff; }',
-    '.ccs-row { display: flex; align-items: center; gap: 4px; padding: 2px 0; }',
-    '.ccs-lbl { font-size: 10.5px; color: var(--muted, #64748b); flex: none; }',
-    '.ccs-row input[type="range"] { flex: 1; min-width: 0; height: 14px; margin: 0; accent-color: #f97316; cursor: pointer; }',
-    '.ccs-num { width: 100%; min-width: 0; box-sizing: border-box; font-size: 11px; padding: 1px 4px; border: 1px solid var(--border, #cbd5e1); border-radius: 4px; background: var(--panel, #fff); color: var(--text); text-align: right; }',
-    '.ccs-pos-row { display: grid; grid-template-columns: 44px 1fr; gap: 4px; align-items: center; }',
-    '.ccs-flip-row { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin-top: 1px; }',
-    '.ccs-btn.flipped { background: #ffedd5; border-color: #f97316; color: #c2410c; }',
-    '.ccs-tilt-head { display: flex; align-items: center; justify-content: space-between; cursor: pointer; padding: 2px 2px 1px; border-radius: 4px; margin-top: 2px; }',
-    '.ccs-tilt-head:hover { background: var(--accent-soft, #eff6ff); }',
-    '.ccs-tilt-body { display: none; }',
-    '.ccs-tilt.open .ccs-tilt-body { display: block; }',
-    '.ccs-tilt-row { display: grid; grid-template-columns: 34px 1fr 40px; gap: 3px; align-items: center; padding: 1px 0; }',
-    '.ccs-tilt-row input[type="range"] { min-width: 0; height: 12px; margin: 0; accent-color: var(--accent, #2563eb); }',
-    '.ccs-tilt-row input[type="number"] { width: 100%; min-width: 0; box-sizing: border-box; font-size: 10.5px; padding: 1px 2px; border: 1px solid var(--border, #cbd5e1); border-radius: 4px; background: var(--panel, #fff); color: var(--text); }',
-    '.ccs-reset { width: 100%; margin-top: 2px; }',
-    '.ccs-eye-btn { border: none; background: transparent; cursor: pointer; padding: 0 2px; display: inline-flex; align-items: center; }',
-    '.ccs-mini-row { display: flex; align-items: center; justify-content: space-between; padding: 2px 2px; cursor: pointer; border-radius: 4px; }',
-    '.ccs-mini-row:hover { background: var(--accent-soft, #eff6ff); }',
-    '.ccs-mini-row.off .cvp-name, .ccs-head.off .cvp-name { color: var(--muted, #64748b); }',
-    '.ccs-mini-row.off .cvp-eye, .ccs-head.off .ccs-eye-btn .cvp-eye { color: var(--muted, #94a3b8); opacity: 0.6; }',
+    '.ccs-pill {',
+    '  position: relative; display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 6px; white-space: nowrap;',
+    '  background: rgba(15, 23, 42, 0.88); color: #f8fafc; border: 1px solid rgba(249, 115, 22, 0.65);',
+    '  border-radius: 999px; padding: 4px 6px 4px 12px; font-size: 12px; font-weight: 600;',
+    '  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.25); pointer-events: auto; user-select: none; flex: 0 0 auto;',
+    '}',
+    '.ccs-pill.hidden { display: none; }',
+    '.ccs-pill-title { color: #fdba74; flex: 0 0 auto; }',
+    '.ccs-pill .ccs-planes { display: inline-flex; flex-wrap: nowrap; gap: 2px; flex: 0 0 auto; }',
+    '.ccs-pill button { flex: 0 0 auto; border: 1px solid rgba(148, 163, 184, 0.35); background: rgba(30, 41, 59, 0.75); color: #e2e8f0; border-radius: 999px; font-size: 11.5px; font-weight: 600; padding: 2px 8px; cursor: pointer; white-space: nowrap; line-height: 1.4; }',
+    '.ccs-pill button:hover { background: rgba(51, 65, 85, 0.95); border-color: #fdba74; color: #fff; }',
+    '.ccs-pill .ccs-planes button.active { background: #f97316; border-color: #f97316; color: #fff; }',
+    '.ccs-pill .ccs-planes button.picking { background: #fb923c; border-color: #fed7aa; color: #1f1300; }',
+    '.ccs-pill-depth { display: inline-flex; align-items: center; gap: 5px; flex-wrap: nowrap; white-space: nowrap; padding: 0 6px; border-left: 1px solid rgba(148, 163, 184, 0.35); border-right: 1px solid rgba(148, 163, 184, 0.35); flex: 0 0 auto; }',
+    '.ccs-pill .ccs-lbl { font-size: 11.5px; color: #cbd5e1; flex: 0 0 auto; }',
+    '.ccs-pill input[type="range"]#ccs-depth { width: 96px; min-width: 50px; height: 14px; margin: 0; accent-color: #f97316; cursor: pointer; flex: 0 1 auto; }',
+    '.ccs-pill .ccs-num { width: 62px; flex: 0 0 auto; box-sizing: border-box; font-size: 11px; font-weight: 600; padding: 2px 4px; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 6px; background: rgba(30, 41, 59, 0.75); color: #f8fafc; text-align: right; font-variant-numeric: tabular-nums; user-select: text; }',
+    '.ccs-pill .ccs-num:focus { outline: none; border-color: #fdba74; }',
+    '.ccs-pill button.flipped { background: #ffedd5; border-color: #f97316; color: #c2410c; }',
+    '.ccs-pill button.off { opacity: 0.5; text-decoration: line-through; }',
+    '.ccs-pill button.ccs-off { background: #f97316; border-color: #f97316; color: #fff; font-weight: 700; }',
+    '.ccs-pill button.ccs-off:hover { background: #fb923c; }',
     'body.ccs-picking #viewport-wrap canvas, body.ccs-picking canvas { cursor: crosshair !important; }',
     '.cv-sec-clipped { display: none !important; }',
-    'html:is([data-theme="dark"], [data-theme="slate-blue"]) .ccs-planes button, html:is([data-theme="dark"], [data-theme="slate-blue"]) .ccs-btn { background: rgba(30,41,59,0.7); border-color: rgba(148,163,184,0.25); }',
-    'html:is([data-theme="dark"], [data-theme="slate-blue"]) .ccs-planes button.active { background: var(--accent, #2563eb); }',
+    '/* Tighten spacing when several mode pills share the single top row. */',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)):has(> :not(.ccs-pill):not(.hidden)) { gap: 6px; }',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)):has(> :not(.ccs-pill):not(.hidden)) > .ccs-pill { gap: 4px; padding: 4px 5px 4px 9px; }',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)):has(> :not(.ccs-pill):not(.hidden)) > .ccs-pill input[type="range"]#ccs-depth { width: 64px; }',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)):has(> :not(.ccs-pill):not(.hidden)) > .ccs-pill button { padding-left: 6px; padding-right: 6px; }',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)) > .interact-banner:not(.hidden) { gap: 5px; padding: 5px 7px 5px 9px; }',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)) > .interact-banner .ib-btn { padding-left: 6px; padding-right: 6px; }',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)) > .interact-banner .ib-count { display: none; }',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)):has(> .cv-iso-pill:not(.hidden)) > .cv-iso-pill input[type="range"]#cv-iso-pill-fade { width: 60px; }',
+    '.cv-mode-bar:has(> .ccs-pill:not(.hidden)):has(> .cv-iso-pill:not(.hidden)) > .cv-iso-pill .cv-iso-pill-text { max-width: 130px; }',
   ].join('\n');
   document.head.appendChild(style);
 
   // ---------------- DOM ----------------
+  // CC-104: Section View is a single eyeball row in the View panel (like Labels / Measurements);
+  // its controls live in a single-line pill in the shared top mode bar (#cv-mode-bar).
   const wrap = document.createElement('div');
-  wrap.className = 'ccs-wrap';
+  wrap.className = 'cvp-row ccs-row-eye';
   wrap.id = 'ccs-section';
+  wrap.setAttribute('role', 'switch');
+  wrap.setAttribute('tabindex', '0');
+  wrap.setAttribute('aria-checked', 'false');
   wrap.setAttribute('aria-label', 'Section View');
-  wrap.innerHTML = [
-    '<div class="ccs-head" id="ccs-head" title="Section View: slice through the model to inspect joints (non-destructive). Click the title to expand / collapse.">',
-    '  <span class="ccs-title-wrap"><span class="ccs-caret" id="ccs-caret">&#9656;</span><span class="cvp-subtitle">Section View</span><span class="ccs-on-dot" title="Section View is on"></span></span>',
-    '  <button type="button" class="ccs-eye-btn" id="ccs-toggle" role="switch" aria-checked="false" title="Section View: turn the live cross-section cut on / off"></button>',
-    '</div>',
-    '<div class="ccs-body" id="ccs-body">',
-    ' <div class="ccs-ctrls">',
-    '  <div class="ccs-planes" role="group" aria-label="Section plane">',
-    '    <button type="button" data-ccs-axis="x" title="Slice along X (sideways through the model)">X</button>',
-    '    <button type="button" data-ccs-axis="y" title="Slice along Y (front to back)">Y</button>',
-    '    <button type="button" data-ccs-axis="z" title="Slice along Z (horizontal slice)">Z</button>',
-    '    <button type="button" data-ccs-axis="face" id="ccs-pick" title="Pick Face: click any 3D face to align the section plane to it">Pick Face</button>',
-    '  </div>',
-    '  <div class="ccs-row" title="Depth: drag to sweep the cut plane through the model"><span class="ccs-lbl">Depth</span><input type="range" id="ccs-depth" min="0" max="1000" step="1" value="500" aria-label="Section depth"></div>',
-    '  <div class="ccs-row ccs-pos-row" title="Position of the cut plane along its axis, measured from the near side of the model"><span class="ccs-lbl" id="ccs-pos-lbl">At X</span><input type="text" class="ccs-num" id="ccs-pos" autocomplete="off" spellcheck="false" aria-label="Section position"></div>',
-    '  <div class="ccs-flip-row"><button type="button" class="ccs-btn" id="ccs-flip" title="Flip: cut away the other side">&#8646; Flip</button><button type="button" class="ccs-btn" id="ccs-mid" title="Move the cut to the middle of the model">Middle</button></div>',
-    '  <div class="ccs-tilt" id="ccs-tilt">',
-    '    <div class="ccs-tilt-head" id="ccs-tilt-head" title="Tilt the slice at an angle (most slices stay on X / Y / Z)"><span class="ccs-title-wrap"><span class="ccs-caret" id="ccs-tilt-caret">&#9656;</span><span class="ccs-lbl">Tilt / Angle</span></span><span class="ccs-lbl" id="ccs-tilt-sum"></span></div>',
-    '    <div class="ccs-tilt-body">',
-    '      <div class="ccs-tilt-row" title="Tilt A (Pitch): rotate the plane around its first tangent axis, about the current slice point"><span class="ccs-lbl">Tilt A</span><input type="range" id="ccs-tiltA" min="-90" max="90" step="1" value="0"><input type="number" id="ccs-tiltA-num" min="-90" max="90" step="1" value="0" aria-label="Tilt A degrees"></div>',
-    '      <div class="ccs-tilt-row" title="Tilt B (Roll): rotate the plane around its second tangent axis, about the current slice point"><span class="ccs-lbl">Tilt B</span><input type="range" id="ccs-tiltB" min="-90" max="90" step="1" value="0"><input type="number" id="ccs-tiltB-num" min="-90" max="90" step="1" value="0" aria-label="Tilt B degrees"></div>',
-    '      <button type="button" class="ccs-btn ccs-reset" id="ccs-tilt-reset" title="Reset Tilt: return to a straight X / Y / Z / face slice">Reset Tilt</button>',
-    '    </div>',
-    '  </div>',
-    '  <div class="ccs-mini-row" id="ccs-showplane" role="switch" title="Show Plane: show or hide the translucent helper rectangle where the cut plane sits"><span class="cvp-name">Show Plane</span><span class="cvp-eye-wrap"></span></div>',
-    ' </div>',
-    '</div>',
-  ].join('\n');
-  const scenesHead = panel.querySelector('.cvp-saved-head');
-  const sep = scenesHead && scenesHead.previousElementSibling && scenesHead.previousElementSibling.classList.contains('cvp-sep') ? scenesHead.previousElementSibling : scenesHead;
-  if (sep) sep.insertAdjacentElement('beforebegin', wrap);
+  wrap.title = 'Section View: show or hide the live cross-section cut (click to toggle). Turning it off keeps your last cut; turning it back on restores it. Controls appear in the top bar.';
+  wrap.innerHTML = '<span class="cvp-name">Section View</span><span class="cvp-eye-wrap"></span>';
+  const edgesRow = panel.querySelector('[data-cv-toggle="edges"]');
+  const lastRow = edgesRow || [...panel.querySelectorAll('.cvp-row[data-cv-toggle]')].pop();
+  if (lastRow) lastRow.insertAdjacentElement('afterend', wrap);
   else (panel.querySelector('.cvp-body') || panel).appendChild(wrap);
+
+  const pillEl = document.createElement('div');
+  pillEl.className = 'ccs-pill hidden';
+  pillEl.id = 'ccs-pill';
+  pillEl.setAttribute('aria-label', 'Section View controls');
+  pillEl.innerHTML = [
+    '<span class="ccs-pill-title">Section:</span>',
+    '<span class="ccs-planes" role="group" aria-label="Section plane">',
+    '  <button type="button" data-ccs-axis="x" title="Slice along X (sideways through the model)">X</button>',
+    '  <button type="button" data-ccs-axis="y" title="Slice along Y (front to back)">Y</button>',
+    '  <button type="button" data-ccs-axis="z" title="Slice along Z (horizontal slice)">Z</button>',
+    '  <button type="button" data-ccs-axis="face" id="ccs-pick" title="Pick Face: click any 3D face to align the section plane to it">Pick Face</button>',
+    '</span>',
+    '<span class="ccs-pill-depth" title="Depth: drag to sweep the cut plane through the model"><span class="ccs-lbl">Depth</span><input type="range" id="ccs-depth" min="0" max="1000" step="1" value="500" aria-label="Section depth"><input type="text" class="ccs-num" id="ccs-pos" autocomplete="off" spellcheck="false" aria-label="Section position" title="Position of the cut plane along its axis, measured from the near side of the model (type a value to move it)"></span>',
+    '<button type="button" class="ccs-btn" id="ccs-flip" title="Flip: cut away the other side">Flip</button>',
+    '<button type="button" class="ccs-btn" id="ccs-mid" title="Mid: move the cut to the middle of the model">Mid</button>',
+    '<button type="button" class="ccs-btn" id="ccs-showplane" role="switch" aria-checked="true" title="Plane: show or hide the translucent helper rectangle and the gold drag arrow where the cut plane sits">Plane</button>',
+    '<button type="button" class="ccs-btn ccs-off" id="ccs-off" title="Off: hide the section cut (your axis, depth and flip are kept for next time)">Off</button>',
+  ].join('\n');
+  const modeBar = document.getElementById('cv-mode-bar');
+  if (modeBar) modeBar.appendChild(pillEl);
+  else (document.getElementById('viewport-wrap') || document.body).appendChild(pillEl);
+  for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'pointermove', 'mousemove', 'wheel', 'dblclick', 'click', 'contextmenu']) pillEl.addEventListener(ev, (e) => e.stopPropagation());
+  pillEl.addEventListener('keydown', (e) => e.stopPropagation());
+  pillEl.addEventListener('keyup', (e) => e.stopPropagation());
+
   for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'wheel', 'dblclick', 'contextmenu']) wrap.addEventListener(ev, (e) => e.stopPropagation());
-  wrap.addEventListener('keydown', (e) => { if (e.target.matches('input')) e.stopPropagation(); });
-  wrap.addEventListener('keyup', (e) => { if (e.target.matches('input')) e.stopPropagation(); });
+  wrap.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); setEnabled(!S.enabled); } });
 
   const $ = (id) => document.getElementById(id);
+
+  // CC-104: keep every active mode pill on ONE line. When the row would overflow its
+  // max width (clear of the ViewCube controls), step the bar through compact levels.
+  const bar = modeBar;
+  let fitPending = false;
+  function overflowing() { return bar && bar.scrollWidth > bar.clientWidth + 1; }
+  function fitModeBar() {
+    if (!bar) return;
+    let cur = 0; for (let l = 1; l <= 5; l++) if (bar.classList.contains('cv-mb-c' + l)) cur = l;
+    const setLevel = (l) => { for (let k = 0; k <= 5; k++) { const want = l > 0 && k >= 1 && k <= l; if (bar.classList.contains('cv-mb-c' + k) !== want) bar.classList.toggle('cv-mb-c' + k, want); } };
+    if (cur !== 0) setLevel(0);
+    let l = 0;
+    while (l < 5 && overflowing()) { l++; setLevel(l); }
+  }
+  function scheduleFit() { if (fitPending) return; fitPending = true; requestAnimationFrame(() => { fitPending = false; fitModeBar(); }); }
+  if (bar) {
+    new MutationObserver(scheduleFit).observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+    if (window.ResizeObserver) { const ro = new ResizeObserver(scheduleFit); ro.observe(bar); const vw = document.getElementById('viewport-wrap'); if (vw) ro.observe(vw); }
+    window.addEventListener('resize', scheduleFit);
+  }
 
   // ---------------- Geometry helpers ----------------
   function modelBox() {
@@ -544,18 +563,17 @@ function init(C) {
 
   // ---------------- UI sync ----------------
   function syncUi() {
-    wrap.classList.toggle('open', S.open);
-    wrap.classList.toggle('active', S.enabled);
-    $('ccs-caret').innerHTML = S.open ? '&#9662;' : '&#9656;';
-    const tg = $('ccs-toggle');
-    tg.innerHTML = S.enabled ? EYE_ON : EYE_OFF;
-    tg.setAttribute('aria-checked', S.enabled ? 'true' : 'false');
-    $('ccs-head').classList.toggle('off', !S.enabled);
-    wrap.querySelectorAll('[data-ccs-axis]').forEach(b => {
+    wrap.classList.toggle('off', !S.enabled);
+    wrap.setAttribute('aria-checked', S.enabled ? 'true' : 'false');
+    const ew = wrap.querySelector('.cvp-eye-wrap');
+    const want = S.enabled ? 'on' : 'off';
+    if (ew.dataset.state !== want) { ew.innerHTML = S.enabled ? EYE_ON : EYE_OFF; ew.dataset.state = want; }
+    pillEl.classList.toggle('hidden', !S.enabled);
+    pillEl.querySelectorAll('[data-ccs-axis]').forEach(b => {
       b.classList.toggle('active', b.dataset.ccsAxis === S.axis && !S.picking);
       b.classList.toggle('picking', b.dataset.ccsAxis === 'face' && S.picking);
     });
-    $('ccs-pick').textContent = S.picking ? 'Click face…' : 'Pick Face';
+    $('ccs-pick').textContent = S.picking ? 'Click face\u2026' : 'Pick Face';
     const sl = $('ccs-depth');
     if (document.activeElement !== sl) sl.value = String(Math.round(S.t * 1000));
     const n = computeCutNormal();
@@ -565,23 +583,11 @@ function init(C) {
     const inp = $('ccs-pos');
     if (document.activeElement !== inp) inp.value = fmtPos(Math.abs(posMm) < 1e-6 ? 0 : posMm);
     const axName = S.axis === 'face' ? 'Face' : S.axis.toUpperCase();
-    $('ccs-pos-lbl').textContent = (S.tiltA || S.tiltB) ? 'Depth' : 'At ' + axName;
-    $('ccs-pos-lbl').title = 'Distance from the ' + (S.flip ? 'far' : 'near') + ' side of the model along the cut direction';
+    inp.title = 'Distance from the ' + (S.flip ? 'far' : 'near') + ' side of the model along ' + ((S.tiltA || S.tiltB) ? 'the cut direction' : axName) + ' (type a value to move the cut)';
     $('ccs-flip').classList.toggle('flipped', S.flip);
-    const tilt = $('ccs-tilt');
-    tilt.classList.toggle('open', S.tiltOpen);
-    $('ccs-tilt-caret').innerHTML = S.tiltOpen ? '&#9662;' : '&#9656;';
-    $('ccs-tilt-sum').textContent = (S.tiltA || S.tiltB) ? (S.tiltA + '° / ' + S.tiltB + '°') : '';
-    for (const k of ['A', 'B']) {
-      const val = k === 'A' ? S.tiltA : S.tiltB;
-      const a = $('ccs-tilt' + k), b = $('ccs-tilt' + k + '-num');
-      if (document.activeElement !== a) a.value = String(val);
-      if (document.activeElement !== b) b.value = String(val);
-    }
     const sp = $('ccs-showplane');
     sp.classList.toggle('off', !S.showPlane);
     sp.setAttribute('aria-checked', S.showPlane ? 'true' : 'false');
-    sp.querySelector('.cvp-eye-wrap').innerHTML = S.showPlane ? EYE_ON : EYE_OFF;
   }
 
   function refresh(reanchor) {
@@ -686,12 +692,8 @@ function init(C) {
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.picking) setPicking(false); }, true);
 
   // ---------------- Wiring ----------------
-  $('ccs-head').addEventListener('click', (e) => {
-    if (e.target.closest('#ccs-toggle')) return;
-    S.open = !S.open; persistLocal(); syncUi();
-  });
-  $('ccs-toggle').addEventListener('click', (e) => { e.stopPropagation(); setEnabled(!S.enabled); });
-  wrap.querySelectorAll('[data-ccs-axis]').forEach(b => b.addEventListener('click', () => setAxis(b.dataset.ccsAxis)));
+  wrap.addEventListener('click', () => setEnabled(!S.enabled));
+  pillEl.querySelectorAll('[data-ccs-axis]').forEach(b => b.addEventListener('click', () => setAxis(b.dataset.ccsAxis)));
   $('ccs-depth').addEventListener('input', (e) => setDepthT(Number(e.target.value) / 1000));
   const posInp = $('ccs-pos');
   function commitPos() { const v = parsePos(posInp.value); if (Number.isFinite(v)) setPositionMm(v); syncUi(); }
@@ -699,14 +701,8 @@ function init(C) {
   posInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commitPos(); posInp.blur(); } });
   $('ccs-flip').addEventListener('click', () => setFlip(!S.flip));
   $('ccs-mid').addEventListener('click', () => setDepthT(0.5));
-  $('ccs-tilt-head').addEventListener('click', () => { S.tiltOpen = !S.tiltOpen; syncUi(); });
-  for (const k of ['A', 'B']) {
-    const apply = (val) => { if (k === 'A') setTilt(val, null); else setTilt(null, val); };
-    $('ccs-tilt' + k).addEventListener('input', (e) => apply(Number(e.target.value)));
-    $('ccs-tilt' + k + '-num').addEventListener('change', (e) => apply(Number(e.target.value)));
-  }
-  $('ccs-tilt-reset').addEventListener('click', () => { S.tiltA = 0; S.tiltB = 0; tFromAnchor(); refresh(false); });
   $('ccs-showplane').addEventListener('click', () => { S.showPlane = !S.showPlane; renderHelper(); syncUi(); });
+  $('ccs-off').addEventListener('click', () => setEnabled(false));
 
   // ---------------- Render hook: keep clipping applied to rebuilt materials ----------------
   const origRender = renderer.render;

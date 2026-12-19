@@ -2872,14 +2872,13 @@ body.cv-hide-measures .placed-dim-input { display: none !important; }
 
 /* Single-row top mode bar (Isolate, Interact, later Section / Exploded pills side by side) */
 .cv-mode-bar {
-  position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+  position: absolute; top: 12px; left: 12px; right: 190px; transform: none;
   display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; justify-content: center;
   gap: 8px; z-index: 36; pointer-events: none; white-space: nowrap;
-  /* Stay clear of the top-right Home / ViewCube controls (nav widget starts ~176px from the right). */
-  width: max-content; max-width: calc(100% - 372px);
+  /* CC-104: spans the viewport top but stays clear of the top-right Home / ViewCube controls (nav widget starts ~176px from the right). */
 }
-.cv-mode-bar > * { pointer-events: auto; flex: 0 1 auto; min-width: 0; }
-.cv-mode-bar > .cv-iso-pill { flex: 1 1 auto; }
+.cv-mode-bar > * { pointer-events: auto; flex: 0 0 auto; min-width: 0; }
+.cv-mode-bar > .cv-iso-pill { flex: 0 0 auto; }
 .cv-mode-bar > .interact-banner { position: static; top: auto; left: auto; transform: none; white-space: nowrap; flex-wrap: nowrap; }
 /* With another mode pill beside it, Interact Mode goes compact (same buttons) so both fit on one line clear of the ViewCube controls. */
 .cv-mode-bar:has(> .cv-iso-pill:not(.hidden)) > .interact-banner:not(.hidden) { gap: 5px; padding: 5px 7px 5px 9px; }
@@ -2976,3 +2975,25 @@ body.sb-resizing-active * { cursor: col-resize !important; }
 .hist-edit-pop.hp-pop .hp-xyz-i input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .hist-edit-pop.hp-pop .hp-xyz-i input::-webkit-outer-spin-button, .hist-edit-pop.hp-pop .hp-xyz-i input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .hist-edit-pop.hp-pop .hp-fields { max-height: calc(100vh - 220px); overflow-y: auto; overflow-x: hidden; }
+/* CC-104: compact levels for the single-row top mode bar (set by section.js fitModeBar when pills would overflow). */
+.cv-mode-bar[class*="cv-mb-c"] { gap: 6px; }
+.cv-mode-bar.cv-mb-c1 .ccs-pill .ccs-lbl { display: none; }
+.cv-mode-bar.cv-mb-c1 .ccs-pill input[type="range"]#ccs-depth { width: 70px; }
+.cv-mode-bar.cv-mb-c1 > .cv-iso-pill .cv-iso-pill-text { max-width: 150px; }
+.cv-mode-bar.cv-mb-c2 .ccs-pill-title { display: none; }
+.cv-mode-bar.cv-mb-c2 .ccs-pill { padding-left: 7px; gap: 4px; }
+.cv-mode-bar.cv-mb-c2 .ccs-pill input[type="range"]#ccs-depth { width: 56px; }
+.cv-mode-bar.cv-mb-c2 .ccs-pill .ccs-num { width: 56px; }
+.cv-mode-bar.cv-mb-c2 .ccs-pill button { padding-left: 5px; padding-right: 5px; }
+.cv-mode-bar.cv-mb-c2 > .cv-iso-pill .cv-iso-pill-text { max-width: 110px; }
+.cv-mode-bar.cv-mb-c2 > .cv-iso-pill input[type="range"]#cv-iso-pill-fade { width: 60px; }
+.cv-mode-bar.cv-mb-c2 > .cv-iso-pill .cv-iso-pill-lbl { display: none; }
+.cv-mode-bar.cv-mb-c3 > .cv-iso-pill .cv-iso-pill-text { display: none; }
+.cv-mode-bar.cv-mb-c3 .ccs-pill input[type="range"]#ccs-depth { width: 44px; }
+.cv-mode-bar.cv-mb-c3 > .cv-iso-pill input[type="range"]#cv-iso-pill-fade { width: 48px; }
+.cv-mode-bar.cv-mb-c3 > .interact-banner .ib-text { display: none; }
+/* CC-104: further compact levels */
+.cv-mode-bar.cv-mb-c4 .ccs-pill .ccs-num { display: none; }
+.cv-mode-bar.cv-mb-c4 > .cv-iso-pill .cv-iso-pill-val { display: none; }
+.cv-mode-bar.cv-mb-c5 > .cv-iso-pill .cv-iso-pill-fade { display: none; }
+.cv-mode-bar.cv-mb-c5 > .interact-banner .ib-count { display: none; }
