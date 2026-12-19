@@ -14785,7 +14785,41 @@ const ChipCADFiles = (() => {
   const fileMenu = $('file-dropdown');
   const exportDdEl = $('export-dropdown');
   let settings = null;          // last /api/settings payload
-  let currentFile = null;       // filename inside the Projects Folder, or null
+  let currentFile = null;       // filename inside the Projects Folder, full path if saved elsewhere (CC-131), or null
+  let currentPath = null;       // CC-131: full absolute path of the saved file, or null
+  let nativeDialogBusy = false;
+
+  // CC-131 helpers
+  const baseName = (pth) => String(pth || '').split(/[\\/]/).pop();
+  const dirName = (pth) => { const s = String(pth || ''); const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')); return i > 0 ? s.slice(0, i) : s; };
+  const isAbsPath = (pth) => /^([a-zA-Z]:[\\/]|[\\/]{1,2})/.test(String(pth || ''));
+  function syncCurrentPath(d) {
+    if (d && typeof d === 'object' && 'current_path' in d) currentPath = d.current_path || null;
+    else if (d && d.path) currentPath = d.path;
+    else if (currentFile && isAbsPath(currentFile)) currentPath = currentFile;
+    else if (currentFile && settings && settings.projects_dir) currentPath = settings.projects_dir.replace(/[\\/]$/, '') + (settings.projects_dir.includes('\\') ? '\\' : '/') + currentFile;
+    else currentPath = null;
+    updateFileLocationUi();
+  }
+  function updateFileLocationUi() {
+    const where = currentPath ? currentPath : 'Not saved yet';
+    if (fileMenuBtn) fileMenuBtn.title = `File: New, Open, Save, Import, Export, Undo, Redo, Settings\nSaved: ${where}`;
+    const sv = fileMenu && fileMenu.querySelector('[data-file-action="save"]');
+    if (sv) sv.title = currentPath ? `Save to ${currentPath} (Ctrl+S)` : 'Save (Ctrl+S)';
+    const sa = fileMenu && fileMenu.querySelector('[data-file-action="saveas"]');
+    if (sa) sa.title = 'Save a copy anywhere on this PC (Ctrl+Shift+S)';
+    let row = $('fm-saved-path');
+    if (!row && fileMenu) {
+      row = document.createElement('div');
+      row.id = 'fm-saved-path';
+      row.className = 'fm-saved-path';
+      fileMenu.appendChild(row);
+    }
+    if (row) {
+      row.textContent = currentPath ? `Saved: ${currentPath}` : 'Not saved yet';
+      row.title = currentPath || 'Use Save As… (Ctrl+Shift+S) to save anywhere on this PC';
+    }
+  }
 
   async function jfetch(url, opts = {}) {
     const o = { method: opts.method || 'GET', headers: { 'Content-Type': 'application/json' }, cache: 'no-store' };
@@ -14805,6 +14839,7 @@ const ChipCADFiles = (() => {
     if (r.ok) {
       settings = r.data;
       currentFile = r.data.current_file || null;
+      syncCurrentPath(r.data);
       fillSettingsInputs();
     }
     return settings;
@@ -14930,7 +14965,7 @@ const ChipCADFiles = (() => {
     const dir = (r.ok && r.data.projects_dir) || (settings && settings.projects_dir) || '';
     const list = (r.ok && r.data.projects) || [];
     const rows = list.length ? list.map((p) => `
-      <button type="button" class="cc-proj-row${p.filename === currentFile ? ' current' : ''}" data-filename="${escHtml(p.filename)}" title="Open ${escHtml(p.filename)}">
+      <button type="button" class="cc-proj-row${(p.filename === currentFile || (currentPath && !isAbsPath(currentFile || '') && p.filename === baseName(currentPath))) ? ' current' : ''}" data-filename="${escHtml(p.filename)}" title="Open ${escHtml(p.filename)}">
         <span class="cc-proj-icon">📦</span>
         <span class="cc-proj-main"><span class="cc-proj-name">${escHtml(p.name)}</span><span class="cc-proj-file">${escHtml(p.filename)}</span></span>
         <span class="cc-proj-meta"><span>${escHtml(fmtWhen(p.modified_ms))}</span><span>${p.parts} part${p.parts === 1 ? '' : 's'} · ${fmtSize(p.size)}</span></span>
@@ -14941,13 +14976,15 @@ const ChipCADFiles = (() => {
       <div class="cc-modal-dir" title="${escHtml(dir)}">Projects Folder: <b>${escHtml(dir)}</b> <button type="button" class="cc-link-btn" data-act="settings">Change…</button></div>
       <div class="cc-proj-list">${rows}</div>
       <div class="cc-modal-foot">
-        <button type="button" class="tb-btn chip-btn" data-act="browse">Choose from computer…</button>
+        <button type="button" class="tb-btn chip-btn sp-primary" data-act="browsepc" title="Open a ChipCAD project from any folder on this PC">Browse PC…</button>
+        <button type="button" class="tb-btn chip-btn" data-act="browse" title="Load a project file downloaded or copied from another computer">Choose from computer…</button>
         <span class="cc-foot-spacer"></span>
         <button type="button" class="tb-btn chip-btn" data-act="cancel">Cancel</button>
       </div>`);
     back.querySelector('.cc-modal-x').onclick = closeModals;
     back.querySelector('[data-act="cancel"]').onclick = closeModals;
     back.querySelector('[data-act="browse"]').onclick = () => { closeModals(); $('file-load-proj').click(); };
+    back.querySelector('[data-act="browsepc"]').onclick = () => browsePcOpen();
     back.querySelector('[data-act="settings"]').onclick = () => { closeModals(); openSettings(); };
     back.querySelectorAll('.cc-proj-row').forEach((row) => {
       row.onclick = () => openFromFolder(row.dataset.filename);
@@ -14961,14 +14998,15 @@ const ChipCADFiles = (() => {
     if (!r.ok) { showToast(r.data.error || 'Could not open project', true); return; }
     closeModals();
     if (r.data.state) applyState(r.data.state);
-    currentFile = filename;
-    showToast(`Opened ${filename}`);
+    currentFile = r.data.filename || filename;
+    syncCurrentPath(r.data);
+    showToast(`Opened ${r.data.path || filename}`);
     try { fitView(); } catch (_) {}
   }
 
   // ---------------- Save ----------------
   function suggestedName() {
-    if (currentFile) return currentFile.replace(/.chipcad.json$/i, '').replace(/.json$/i, '');
+    if (currentFile) return baseName(currentFile).replace(/.chipcad.json$/i, '').replace(/.json$/i, '').replace(/.chipcad$/i, '');
     const n = (appState && appState.project_name) || '';
     return (!n || /^untitled/i.test(n)) ? 'Untitled' : n;
   }
@@ -15010,20 +15048,125 @@ const ChipCADFiles = (() => {
 
   async function saveProject(saveAs) {
     await loadSettings();
-    let name = null;
+    // CC-131: Save As (and the first Save of an unsaved project) opens the standard OS Save As dialog so it can go anywhere on the PC.
     if (saveAs || !currentFile) {
-      name = await askName(saveAs ? 'Save Project As' : 'Save Project', saveAs && currentFile ? suggestedName() + ' copy' : suggestedName(), 'Save');
-      if (!name) return;
+      await saveAsAnywhere(!!saveAs);
+      return;
     }
-    let r = await doSave(name, false);
+    let r = await doSave(null, false);
     if (r.status === 409 && r.data.exists) {
       const ok = await confirmOverwrite(r.data.filename);
       if (!ok) return;
-      r = await doSave(name || r.data.filename, true);
+      r = await doSave(null, true);
     }
     if (!r.ok) { showToast(r.data.error || 'Could not save project', true); return; }
     currentFile = r.data.filename;
+    syncCurrentPath(r.data);
     showToast(`Saved ${r.data.path}`);
+  }
+
+  async function saveToPath(pth, overwrite) {
+    try { await hierSave(); } catch (_) {}
+    return jfetch('/api/projects/save', { method: 'POST', body: { path: pth, overwrite: !!overwrite } });
+  }
+
+  async function finishPathSave(pth, overwrite) {
+    let r = await saveToPath(pth, overwrite);
+    if (r.status === 409 && r.data.exists) {
+      const ok = await confirmOverwrite(r.data.path || pth);
+      if (!ok) return false;
+      r = await saveToPath(pth, true);
+    }
+    if (!r.ok) { showToast(r.data.error || 'Could not save project', true); return false; }
+    currentFile = r.data.filename;
+    syncCurrentPath(r.data);
+    const full = r.data.path || pth;
+    showToast(`Saved ${baseName(full)} to ${dirName(full)}`);
+    return true;
+  }
+
+  async function saveAsAnywhere(isSaveAs) {
+    if (nativeDialogBusy) return;
+    const d = await jfetch('/api/dialog/save-defaults');
+    const initialDir = (d.ok && d.data.initial_dir) || (settings && settings.projects_dir) || '';
+    const defName = (isSaveAs && currentFile ? suggestedName() : suggestedName()) + '.chipcad.json';
+    if (!(d.ok && d.data.supported === false)) {
+      nativeDialogBusy = true;
+      showToast('Choose where to save in the Save As window…');
+      let r;
+      try {
+        r = await jfetch('/api/dialog/save-file', { method: 'POST', body: { default_name: defName, initial_dir: initialDir } });
+      } finally { nativeDialogBusy = false; }
+      if (r && r.ok && r.data.supported !== false) {
+        if (r.data.cancelled || !r.data.path) return; // cancelled: do nothing quietly
+        // The OS dialog already asked before replacing an existing file.
+        await finishPathSave(r.data.path, true);
+        return;
+      }
+    }
+    // Fallback (headless / remote browser / no native dialog): folder + filename modal.
+    const pick = await askFolderAndName(isSaveAs ? 'Save Project As' : 'Save Project', initialDir, defName);
+    if (!pick) return;
+    const sep = pick.folder.includes('\\\\') ? '\\\\' : '/';
+    const full = pick.folder.replace(/[\\\\/]$/, '') + sep + pick.name;
+    await finishPathSave(full, false);
+  }
+
+  function askFolderAndName(title, folder, filename) {
+    return new Promise((resolve) => {
+      const back = makeModal('cc-save-modal cc-saveas-modal', `
+        <div class="cc-modal-head"><span class="cc-modal-title">${escHtml(title)}</span><button type="button" class="cc-modal-x" title="Close (Esc)">✕</button></div>
+        <label class="cc-field-label" for="cc-save-folder">Folder</label>
+        <input id="cc-save-folder" class="sp-path-input" type="text" spellcheck="false" autocomplete="off" value="${escHtml(folder)}" />
+        <label class="cc-field-label" for="cc-save-name">File name</label>
+        <input id="cc-save-name" class="sp-path-input" type="text" spellcheck="false" autocomplete="off" value="${escHtml(filename)}" />
+        <div class="cc-modal-dir">Type any folder on this PC. Adds .chipcad.json if no extension is given.</div>
+        <div class="cc-modal-foot"><span class="cc-foot-spacer"></span>
+          <button type="button" class="tb-btn chip-btn" data-act="cancel">Cancel</button>
+          <button type="button" class="tb-btn chip-btn sp-primary" data-act="ok">Save</button>
+        </div>`);
+      const f = back.querySelector('#cc-save-folder');
+      const n = back.querySelector('#cc-save-name');
+      const done = (v) => { closeModals(); resolve(v); };
+      const ok = () => { const folder = f.value.trim(); const name = n.value.trim(); done(folder && name ? { folder, name } : null); };
+      back.querySelector('.cc-modal-x').onclick = () => done(null);
+      back.querySelector('[data-act="cancel"]').onclick = () => done(null);
+      back.querySelector('[data-act="ok"]').onclick = ok;
+      [f, n].forEach((inp) => inp.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') ok();
+        if (e.key === 'Escape') done(null);
+      }));
+      setTimeout(() => { n.focus(); n.select(); }, 20);
+    });
+  }
+
+  async function browsePcOpen() {
+    closeModals();
+    if (nativeDialogBusy) return;
+    nativeDialogBusy = true;
+    let r;
+    try {
+      r = await jfetch('/api/dialog/open-file', { method: 'POST', body: { initial_dir: currentPath ? dirName(currentPath) : '' } });
+    } finally { nativeDialogBusy = false; }
+    if (r && r.ok && r.data.supported !== false) {
+      if (r.data.cancelled || !r.data.path) return;
+      await openFromPath(r.data.path);
+      return;
+    }
+    // No native dialog here: fall back to the browser's file chooser.
+    $('file-load-proj').click();
+  }
+
+  async function openFromPath(pth) {
+    const r = await jfetch('/api/projects/open', { method: 'POST', body: { path: pth } });
+    if (!r.ok) { showToast(r.data.error || 'Could not open project', true); return; }
+    closeModals();
+    if (r.data.state) applyState(r.data.state);
+    currentFile = r.data.filename || pth;
+    syncCurrentPath(r.data);
+    showToast(`Opened ${r.data.path || pth}`);
+    try { fitView(); } catch (_) {}
   }
 
   function confirmOverwrite(filename) {
@@ -15059,7 +15202,7 @@ const ChipCADFiles = (() => {
       if (!ok) return;
     }
     const r = await jfetch('/api/projects/new', { method: 'POST', body: {} });
-    if (r.ok) { applyState(r.data.state || r.data); currentFile = null; showToast('New project'); }
+    if (r.ok) { applyState(r.data.state || r.data); currentFile = null; currentPath = null; updateFileLocationUi(); showToast('New project'); }
   }
 
   // "Choose from computer…" keeps the existing local-file load path; remember its name for Save.
@@ -15070,6 +15213,7 @@ const ChipCADFiles = (() => {
       if (f) {
         const fn = /.json$/i.test(f.name) ? f.name : null;
         currentFile = fn;
+        currentPath = null; // browser uploads have no disk path; plain Save goes to the Projects Folder
         jfetch('/api/projects/current', { method: 'POST', body: { filename: fn } });
       }
     }, true);
@@ -15129,7 +15273,7 @@ const ChipCADFiles = (() => {
   }, true);
 
   loadSettings();
-  return { openProjectPicker, saveProject, openSettings, newProject, getCurrentFile: () => currentFile };
+  return { openProjectPicker, saveProject, openSettings, newProject, browsePcOpen, getCurrentFile: () => currentFile, getCurrentPath: () => currentPath };
 })();
 window.ChipCADFiles = ChipCADFiles;
 

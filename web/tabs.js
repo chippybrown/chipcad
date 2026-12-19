@@ -33,7 +33,9 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   function stemOf(filename) {
-    return String(filename || '').replace(/\.chipcad\.json$/i, '').replace(/\.json$/i, '');
+    // CC-131: filename may be a full path when the project was saved outside the Projects Folder.
+    const base = String(filename || '').split(/[\\/]/).pop();
+    return base.replace(/\.chipcad\.json$/i, '').replace(/\.json$/i, '').replace(/\.chipcad$/i, '');
   }
   function toast(msg, err) {
     try { window.ChipCAD && window.ChipCAD.showToast(msg, !!err); } catch (_) {}
@@ -583,7 +585,7 @@
     if (!p.startsWith('/api/')) return false;
     if (method === 'GET' || method === 'HEAD') return false;
     if (/_preview$|\/history_preview$/.test(p)) return false;
-    if (/^\/api\/(settings|projects\/current|params\/eval|measure\/)/.test(p)) return false;
+    if (/^\/api\/(settings|projects\/current|dialog\/|params\/eval|measure\/)/.test(p)) return false;
     if (p === '/api/undo' || p === '/api/redo') return false;
     if (p === '/api/projects/open' || p === '/api/projects/new' || p === '/api/projects/save') return false;
     return true;
@@ -617,7 +619,7 @@
     // File → Open… from the Projects Folder
     if (m === 'POST' && p === '/api/projects/open') {
       let filename = null;
-      try { filename = JSON.parse(init && init.body ? init.body : '{}').filename; } catch (_) {}
+      try { const b = JSON.parse(init && init.body ? init.body : '{}'); filename = b.path || b.filename; } catch (_) {}
       const existing = filename ? tabs.find((t) => t.file === filename) : null;
       if (existing) {
         // Already open: just switch (keep unsaved edits in that tab). Close the picker.

@@ -151,7 +151,180 @@ fn settings_json() -> serde_json::Value {
         "project_name": serde_json::Value::Null,
         "os": std::env::consts::OS,
         "browse_supported": browse_supported(),
+        "file_dialog_supported": browse_supported(),
+        "current_path": current_path().map(|p| p.to_string_lossy().to_string()),
     })
+}
+
+/// CC-131: full absolute path of the file the current project is saved to (inside or outside the Projects Folder).
+fn current_path() -> Option<PathBuf> {
+    CURRENT_FILE.lock().unwrap().clone().map(|c| resolve_current(&c))
+}
+
+fn resolve_current(c: &str) -> PathBuf {
+    let p = PathBuf::from(c);
+    if p.is_absolute() { p } else { projects_dir().join(c) }
+}
+
+/// Store an absolute path as the current file: bare filename when it lives directly in the Projects Folder (legacy form), else the full path.
+fn current_ref_for(target: &Path) -> String {
+    let dir = projects_dir();
+    if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
+        if same_dir(parent, &dir) {
+            return name.to_string_lossy().to_string();
+        }
+    }
+    target.to_string_lossy().to_string()
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    if cfg!(windows) {
+        ca.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(cb.to_string_lossy().trim_end_matches(['\\', '/']))
+    } else {
+        ca == cb
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+fn is_abs_str(s: &str) -> bool {
+    Path::new(s).is_absolute()
+}
+
+/// Accept a current-file reference sent by the UI: bare filename inside the Projects Folder, or a full absolute path anywhere.
+fn valid_current_ref(s: &str) -> bool {
+    if is_abs_str(s) {
+        return !s.contains('\0');
+    }
+    valid_project_filename(s)
+}
+
+/// Normalise a user-chosen full save path: must be absolute; add .chipcad.json when no project extension is given.
+fn normalize_save_path(raw: &str) -> Result<PathBuf, String> {
+    let t = raw.trim().trim_matches('"');
+    if t.is_empty() {
+        return Err("Please choose a file path".into());
+    }
+    let mut p = expand_path(t);
+    if !p.is_absolute() {
+        return Err("Please use a full file path (for example C:\\Users\\<you>\\Desktop\\MyPart.chipcad.json).".into());
+    }
+    let lower = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if lower.is_empty() {
+        return Err("Please include a file name".into());
+    }
+    if !(lower.ends_with(".chipcad.json") || lower.ends_with(".json") || lower.ends_with(".chipcad")) {
+        let mut n = p.file_name().unwrap().to_os_string();
+        n.push(PROJECT_EXT);
+        p.set_file_name(n);
+    }
+    Ok(p)
+}
+
+fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = target.parent().ok_or_else(|| "Invalid file path".to_string())?;
+    ensure_dir(parent)?;
+    if target.is_dir() {
+        return Err(format!("{} is a folder, not a file", target.display()));
+    }
+    let fname = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+    let tmp = parent.join(format!(".{fname}.saving"));
+    let res = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, target));
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Could not save {}: {e}", target.display()));
+    }
+    Ok(())
+}
+
+fn conflict(msg: String, filename: &str, path: &Path) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(
+        serde_json::to_vec(&serde_json::json!({ "error": msg, "exists": true, "filename": filename, "path": path.to_string_lossy() })).unwrap(),
+    )
+    .with_status_code(tiny_http::StatusCode(409))
+    .with_header(crate::header("Content-Type", "application/json; charset=utf-8"))
+}
+
+/// CC-131: save the current project to an explicit full path anywhere on the PC.
+fn save_to_path(state: &Mutex<AppState>, raw: &str, overwrite: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+    let target = match normalize_save_path(raw) {
+        Ok(p) => p,
+        Err(e) => return crate::json_err(400, e),
+    };
+    let mut st = state.lock().unwrap();
+    let current = CURRENT_FILE.lock().unwrap().clone().map(|c| resolve_current(&c));
+    let is_current = current.as_deref().map(|c| same_file(c, &target)).unwrap_or(false);
+    let fname = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if target.exists() && !is_current && !overwrite {
+        return conflict(format!("{} already exists", target.display()), &fname, &target);
+    }
+    // Name the project after the chosen file (like other CAD apps).
+    let lower = fname.to_lowercase();
+    let stem = if lower.ends_with(PROJECT_EXT) {
+        fname[..fname.len() - PROJECT_EXT.len()].to_string()
+    } else if lower.ends_with(".json") {
+        fname[..fname.len() - 5].to_string()
+    } else if lower.ends_with(".chipcad") {
+        fname[..fname.len() - 8].to_string()
+    } else {
+        fname.clone()
+    };
+    if !stem.trim().is_empty() {
+        st.project.name = stem;
+    }
+    let bytes = serde_json::to_vec_pretty(&st.project).unwrap_or_else(|_| b"{}".to_vec());
+    if let Err(e) = atomic_write(&target, &bytes) {
+        return crate::json_err(500, e);
+    }
+    let cref = current_ref_for(&target);
+    *CURRENT_FILE.lock().unwrap() = Some(cref.clone());
+    crate::json_ok(&serde_json::json!({
+        "ok": true,
+        "filename": cref,
+        "name": fname,
+        "path": target.to_string_lossy(),
+        "projects_dir": projects_dir().to_string_lossy(),
+        "external": is_abs_str(&cref),
+        "size": bytes.len(),
+        "project_name": st.project.name,
+    }))
+}
+
+/// CC-131: open a project from an explicit full path anywhere on the PC.
+fn open_from_path(state: &Mutex<AppState>, raw: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let t = raw.trim().trim_matches('"');
+    let target = expand_path(t);
+    if !target.is_absolute() {
+        return crate::json_err(400, "Please use a full file path");
+    }
+    let bytes = match fs::read(&target) {
+        Ok(b) => b,
+        Err(e) => return crate::json_err(404, format!("Could not read {}: {e}", target.display())),
+    };
+    let proj: Project = match serde_json::from_slice(&bytes) {
+        Ok(p) => p,
+        Err(e) => return crate::json_err(400, format!("{} is not a valid ChipCAD project: {e}", target.display())),
+    };
+    let mut st = state.lock().unwrap();
+    st.push_undo();
+    st.project = proj;
+    st.rebuild_all();
+    let cref = current_ref_for(&target);
+    *CURRENT_FILE.lock().unwrap() = Some(cref.clone());
+    crate::json_ok(&serde_json::json!({
+        "ok": true,
+        "filename": cref,
+        "path": target.to_string_lossy(),
+        "state": st.state_dto(),
+    }))
 }
 
 fn browse_supported() -> bool {
@@ -299,11 +472,18 @@ struct SaveReq {
     /// Overwrite an existing file with this name even if it isn't the current project.
     #[serde(default)]
     overwrite: bool,
+    /// CC-131: full absolute path anywhere on the PC (from the native Save As dialog or the Save As fallback modal).
+    #[serde(default)]
+    path: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct OpenReq {
+    #[serde(default)]
     filename: String,
+    /// CC-131: full absolute path anywhere on the PC (from Browse PC…).
+    #[serde(default)]
+    path: Option<String>,
 }
 
 fn current_file_json(state: &AppState) -> serde_json::Value {
@@ -311,6 +491,86 @@ fn current_file_json(state: &AppState) -> serde_json::Value {
         "current_file": CURRENT_FILE.lock().unwrap().clone(),
         "project_name": state.project.name,
     })
+}
+
+fn ps_quote(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+/// CC-131: native OS Save As / Open file dialog. Ok(None) = cancelled.
+fn native_file_dialog(save: bool, default_name: &str, initial: &Path) -> Result<Option<String>, String> {
+    if !browse_supported() {
+        return Err("Native file dialog isn't available here.".into());
+    }
+    if cfg!(windows) {
+        let init = ps_quote(&initial.to_string_lossy());
+        let dname = ps_quote(default_name);
+        let dlg = if save {
+            format!(
+                "$d = New-Object System.Windows.Forms.SaveFileDialog; $d.Title = 'Save ChipCAD Project As'; \
+                 $d.FileName = '{dname}'; $d.DefaultExt = 'chipcad.json'; $d.AddExtension = $true; $d.OverwritePrompt = $true; "
+            )
+        } else {
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = 'Open ChipCAD Project'; $d.CheckFileExists = $true; $d.Multiselect = $false; ".to_string()
+        };
+        // Invisible TopMost owner form so the dialog always appears in front of the browser.
+        let script = format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; {dlg}\
+             $d.Filter = 'ChipCAD Project (*.chipcad.json)|*.chipcad.json|ChipCAD / JSON (*.json)|*.json|All files (*.*)|*.*'; \
+             $d.InitialDirectory = '{init}'; $d.RestoreDirectory = $true; \
+             $top = New-Object System.Windows.Forms.Form; $top.TopMost = $true; $top.ShowInTaskbar = $false; \
+             $top.StartPosition = 'CenterScreen'; $top.FormBorderStyle = 'None'; $top.Opacity = 0; $top.Width = 1; $top.Height = 1; \
+             $top.Show(); $top.Activate(); $top.BringToFront(); \
+             $r = $d.ShowDialog($top); $top.Close(); $top.Dispose(); \
+             if ($r -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}"
+        );
+        let o = quiet_command("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .output()
+            .map_err(|e| format!("Could not open file dialog: {e}"))?;
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        return Ok(if s.is_empty() { None } else { Some(s) });
+    }
+    if cfg!(target_os = "macos") {
+        let script = if save {
+            format!(
+                "POSIX path of (choose file name with prompt \"Save ChipCAD Project As\" default name \"{}\" default location POSIX file \"{}\")",
+                default_name.replace('"', ""),
+                initial.to_string_lossy().replace('"', "")
+            )
+        } else {
+            format!(
+                "POSIX path of (choose file with prompt \"Open ChipCAD Project\" default location POSIX file \"{}\")",
+                initial.to_string_lossy().replace('"', "")
+            )
+        };
+        let o = Command::new("osascript").args(["-e", &script]).output().map_err(|e| format!("Could not open file dialog: {e}"))?;
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        return Ok(if s.is_empty() { None } else { Some(s) });
+    }
+    let has = |prog: &str| Command::new("sh").args(["-c", &format!("command -v {prog}")]).output().map(|o| o.status.success()).unwrap_or(false);
+    let init_file = initial.join(if save { default_name } else { "" });
+    let o = if has("zenity") {
+        let mut c = Command::new("zenity");
+        c.args(["--file-selection", &format!("--filename={}", init_file.to_string_lossy())]);
+        if save {
+            c.args(["--save", "--confirm-overwrite", "--title=Save ChipCAD Project As"]);
+        } else {
+            c.arg("--title=Open ChipCAD Project");
+        }
+        c.output()
+    } else {
+        let mut c = Command::new("kdialog");
+        if save {
+            c.args(["--getsavefilename", &init_file.to_string_lossy(), "*.chipcad.json|ChipCAD Project"]);
+        } else {
+            c.args(["--getopenfilename", &initial.to_string_lossy(), "*.chipcad.json|ChipCAD Project"]);
+        }
+        c.output()
+    }
+    .map_err(|e| format!("Could not open file dialog: {e}"))?;
+    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    Ok(if s.is_empty() { None } else { Some(s) })
 }
 
 /// Returns Some(response) if the request was handled here.
@@ -369,11 +629,58 @@ pub fn handle(
                 Err(e) => Some(crate::json_ok(&serde_json::json!({ "ok": false, "supported": false, "message": e }))),
             }
         }
+        (Method::Post, "/api/projects/save-as") => {
+            let body: SaveReq = match crate::read_json(req) {
+                Ok(v) => v,
+                Err(e) => return Some(crate::json_err(400, e)),
+            };
+            match body.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(pth) => Some(save_to_path(state, pth, body.overwrite)),
+                None => Some(crate::json_err(400, "Save As needs a full file path")),
+            }
+        }
+        (Method::Post, "/api/dialog/save-file") | (Method::Post, "/api/dialog/open-file") => {
+            let save = path == "/api/dialog/save-file";
+            let v: serde_json::Value = crate::read_json(req).unwrap_or(serde_json::Value::Null);
+            let default_name = v.get("default_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let initial_dir = v.get("initial_dir").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(expand_path);
+            let initial = match initial_dir {
+                Some(d) if d.is_dir() => d,
+                _ => current_path().and_then(|p| p.parent().map(|x| x.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(projects_dir),
+            };
+            let dname = if default_name.trim().is_empty() {
+                format!("Untitled{PROJECT_EXT}")
+            } else {
+                let st = safe_stem(&default_name);
+                if default_name.to_lowercase().ends_with(PROJECT_EXT) { format!("{st}{PROJECT_EXT}") } else { format!("{st}{PROJECT_EXT}") }
+            };
+            if !browse_supported() {
+                return Some(crate::json_ok(&serde_json::json!({ "ok": false, "supported": false, "message": "Native file dialog isn't available here.", "initial_dir": initial.to_string_lossy(), "default_name": dname })));
+            }
+            match native_file_dialog(save, &dname, &initial) {
+                Ok(Some(pth)) => Some(crate::json_ok(&serde_json::json!({ "ok": true, "supported": true, "cancelled": false, "path": pth }))),
+                Ok(None) => Some(crate::json_ok(&serde_json::json!({ "ok": true, "supported": true, "cancelled": true, "path": null }))),
+                Err(e) => Some(crate::json_ok(&serde_json::json!({ "ok": false, "supported": false, "message": e }))),
+            }
+        }
+        (Method::Get, "/api/dialog/save-defaults") => {
+            let initial = current_path().and_then(|p| p.parent().map(|x| x.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(projects_dir);
+            let st = state.lock().unwrap();
+            Some(crate::json_ok(&serde_json::json!({
+                "supported": browse_supported(),
+                "initial_dir": initial.to_string_lossy(),
+                "projects_dir": projects_dir().to_string_lossy(),
+                "current_path": current_path().map(|p| p.to_string_lossy().to_string()),
+                "project_name": st.project.name,
+                "ext": PROJECT_EXT,
+            })))
+        }
         (Method::Get, "/api/projects") => Some(crate::json_ok(&list_projects())),
         (Method::Get, "/api/projects/current") => {
             let st = state.lock().unwrap();
             let mut v = current_file_json(&st);
             v["projects_dir"] = serde_json::json!(projects_dir().to_string_lossy());
+            v["current_path"] = serde_json::json!(current_path().map(|p| p.to_string_lossy().to_string()));
             Some(crate::json_ok(&v))
         }
         (Method::Post, "/api/projects/save") => {
@@ -385,6 +692,32 @@ pub fn handle(
                     Err(e) => return Some(crate::json_err(400, e)),
                 }
             };
+            // CC-131: explicit full path (Save As to any folder).
+            if let Some(pth) = body.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(save_to_path(state, pth, body.overwrite));
+            }
+            // CC-131: plain Save (Ctrl+S) of a project saved outside the Projects Folder writes back to that exact file.
+            let cur_ref = CURRENT_FILE.lock().unwrap().clone();
+            if let Some(c) = cur_ref.as_deref() {
+                if is_abs_str(c) && body.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none() {
+                    let target = PathBuf::from(c);
+                    let mut st = state.lock().unwrap();
+                    let bytes = serde_json::to_vec_pretty(&st.project).unwrap_or_else(|_| b"{}".to_vec());
+                    if let Err(e) = atomic_write(&target, &bytes) {
+                        return Some(crate::json_err(500, e));
+                    }
+                    let fname = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    return Some(crate::json_ok(&serde_json::json!({
+                        "ok": true,
+                        "filename": c,
+                        "name": fname,
+                        "path": target.to_string_lossy(),
+                        "projects_dir": projects_dir().to_string_lossy(),
+                        "external": true,
+                        "size": bytes.len(),
+                    })));
+                }
+            }
             let dir = projects_dir();
             if let Err(e) = ensure_dir(&dir) {
                 return Some(crate::json_err(400, e));
@@ -440,6 +773,12 @@ pub fn handle(
                 Ok(v) => v,
                 Err(e) => return Some(crate::json_err(400, e)),
             };
+            if let Some(pth) = body.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(open_from_path(state, pth));
+            }
+            if is_abs_str(&body.filename) {
+                return Some(open_from_path(state, &body.filename));
+            }
             if !valid_project_filename(&body.filename) {
                 return Some(crate::json_err(400, "Invalid project filename"));
             }
@@ -468,7 +807,7 @@ pub fn handle(
         (Method::Post, "/api/projects/current") => {
             // Frontend tells the backend which file a "Choose from computer…" open came from (or null for New).
             let v: serde_json::Value = crate::read_json(req).unwrap_or(serde_json::Value::Null);
-            let f = v.get("filename").and_then(|x| x.as_str()).map(|s| s.to_string()).filter(|s| valid_project_filename(s));
+            let f = v.get("path").and_then(|x| x.as_str()).or_else(|| v.get("filename").and_then(|x| x.as_str())).map(|s| s.to_string()).filter(|s| valid_current_ref(s));
             *CURRENT_FILE.lock().unwrap() = f;
             let st = state.lock().unwrap();
             Some(crate::json_ok(&current_file_json(&st)))
@@ -482,5 +821,92 @@ pub fn handle(
             Some(crate::json_ok(&st.state_dto()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // CURRENT_FILE is process-global; serialize these tests.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn resp_json(r: Response<std::io::Cursor<Vec<u8>>>) -> (u16, serde_json::Value) {
+        let status = r.status_code().0;
+        let mut data = r.into_reader().into_inner();
+        let v = serde_json::from_slice(&data).unwrap_or(serde_json::Value::Null);
+        data.clear();
+        (status, v)
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("chipcad-cc131-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn cc131_save_and_open_outside_projects_folder() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = temp_root("ext");
+        let state = Mutex::new(AppState::new());
+        state.lock().unwrap().project.name = "Untitled".into();
+
+        // Save As to a nested folder that does not exist yet, name without extension.
+        let want = root.join("Desktop").join("Jobs").join("TestPart.chipcad.json");
+        let raw = root.join("Desktop").join("Jobs").join("TestPart");
+        let (code, v) = resp_json(save_to_path(&state, &raw.to_string_lossy(), false));
+        assert_eq!(code, 200, "{v}");
+        assert!(want.is_file(), "file written to external folder");
+        assert_eq!(v["filename"].as_str().unwrap(), want.to_string_lossy());
+        assert_eq!(state.lock().unwrap().project.name, "TestPart");
+        let cur = CURRENT_FILE.lock().unwrap().clone().unwrap();
+        assert!(Path::new(&cur).is_absolute());
+        assert_eq!(current_path().unwrap(), want);
+
+        // Plain Save (no name) writes back to that exact external file.
+        let before = fs::read(&want).unwrap();
+        state.lock().unwrap().project.name = "TestPart renamed".into();
+        let target = resolve_current(&cur);
+        let bytes = serde_json::to_vec_pretty(&state.lock().unwrap().project).unwrap();
+        atomic_write(&target, &bytes).unwrap();
+        let after = fs::read(&want).unwrap();
+        assert_ne!(before, after);
+        let back: Project = serde_json::from_slice(&after).unwrap();
+        assert_eq!(back.name, "TestPart renamed");
+
+        // Saving a different project over it without overwrite -> 409; with overwrite -> ok.
+        *CURRENT_FILE.lock().unwrap() = None;
+        let (code, v) = resp_json(save_to_path(&state, &want.to_string_lossy(), false));
+        assert_eq!(code, 409, "{v}");
+        let (code, _) = resp_json(save_to_path(&state, &want.to_string_lossy(), true));
+        assert_eq!(code, 200);
+
+        // Open it back from the external path.
+        *CURRENT_FILE.lock().unwrap() = None;
+        state.lock().unwrap().project.name = "Something else".into();
+        let (code, v) = resp_json(open_from_path(&state, &want.to_string_lossy()));
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(state.lock().unwrap().project.name, "TestPart renamed");
+        assert_eq!(CURRENT_FILE.lock().unwrap().clone().unwrap(), want.to_string_lossy());
+
+        // Relative paths are rejected.
+        assert!(normalize_save_path("relative/Part").is_err());
+        let _ = fs::remove_dir_all(&root);
+        *CURRENT_FILE.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn cc131_files_inside_projects_folder_keep_bare_filename() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = projects_dir();
+        let inside = dir.join("CC131 Inside.chipcad.json");
+        assert_eq!(current_ref_for(&inside), "CC131 Inside.chipcad.json");
+        let outside = std::env::temp_dir().join("elsewhere").join("X.chipcad.json");
+        assert_eq!(current_ref_for(&outside), outside.to_string_lossy());
+        assert!(valid_current_ref("A.chipcad.json"));
+        assert!(valid_current_ref(&outside.to_string_lossy()));
+        assert!(!valid_current_ref("../A.chipcad.json"));
     }
 }

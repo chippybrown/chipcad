@@ -3572,3 +3572,8 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc129-swap { color: var
 }
 .cc130-opt.on span { color: #fff; }
 .cc130-pop-foot { margin-top: 7px; font-size: 10.5px; color: var(--muted); text-align: center; }
+
+/* CC-131: Save As anywhere + saved-location line in the File menu */
+.cc-saveas-modal { width: 420px; max-width: calc(100vw - 24px); }
+.cc-saveas-modal .sp-path-input { width: 100%; box-sizing: border-box; }
+.fm-saved-path { margin-top: 4px; padding: 6px 12px 4px; border-top: 1px solid var(--border); font-size: 10.5px; color: var(--muted); max-width: 280px; overflow-wrap: anywhere; line-height: 1.35; }
