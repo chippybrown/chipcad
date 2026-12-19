@@ -2865,3 +2865,7 @@ body.cv-hide-measures .placed-dim-input { display: none !important; }
 .cvp-seg button.active { background: var(--accent, #2563eb); color: #fff; }
 .cvp-bg-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(15, 23, 42, 0.25); flex: none; }
 .cvp-disp-row input[type="range"] { flex: 1; min-width: 0; height: 14px; margin: 0; accent-color: var(--accent, #2563eb); cursor: pointer; }
+
+.cvp-bg-tiles { display: flex; gap: 4px; margin: 3px 0 1px 0; }
+.cvp-bg-tiles button { flex: 1; height: 12px; border-radius: 3px; border: 1px solid rgba(15, 23, 42, 0.25); cursor: pointer; padding: 0; }
+.cvp-bg-tiles button.active { outline: 2px solid var(--accent, #2563eb); outline-offset: 1px; }

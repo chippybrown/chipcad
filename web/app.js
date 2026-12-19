@@ -13931,7 +13931,7 @@ window.ChipCADFiles = ChipCADFiles;
 })();
 
 // CC-83: Load Scaled 2D Drawing Sheets (PDF/SVG), Searchable Settings, and LAN Live View
-import('./sheets.js?v=0.1.37').catch(err => console.error('Failed to load sheets.js:', err));
+import('./sheets.js?v=0.1.38').catch(err => console.error('Failed to load sheets.js:', err));
 
 // ==== CC-84: hooks for Multi-Project Document Tabs (web/tabs.js) ====
 window.ChipCADDocHost = {
@@ -14004,7 +14004,7 @@ window.ChipCADDocHost = {
   },
   applyState: (st) => applyState(st),
 };
-import('./sheets.js?v=0.1.37').catch(err => console.error('Failed to load sheets.js:', err));
+import('./sheets.js?v=0.1.38').catch(err => console.error('Failed to load sheets.js:', err));
 
 // ---- CC-91: Tabbed Settings modal (left category tabs, search across tabs, factory reset) ----
 (function initTabbedSettings() {

@@ -56,6 +56,7 @@ function init(C) {
     '  <div class="cvp-display-body" id="cvp-display-body">',
     '    <div class="cvp-disp-row"><span class="cvp-disp-lbl">Mode</span><span class="cvp-seg"><button type="button" data-cv-dmode="colors" title="Colors: flat part colors">Colors</button><button type="button" data-cv-dmode="materials" title="Materials: wood / material textures">Materials</button></span></div>',
     '    <div class="cvp-disp-row" title="Viewport Background: Dark to Light (same as Settings)"><span class="cvp-disp-lbl">Backgr.</span><span class="cvp-bg-swatch" id="cvp-bg-swatch"></span><input type="range" id="cvp-bg" min="0" max="100" step="1" aria-label="Viewport background darkness"></div>',
+    '    <div class="cvp-bg-tiles" id="cvp-bg-tiles"><button type="button" data-cv-bg="12" title="Background: Dark" style="background:#1d2129"></button><button type="button" data-cv-bg="45" title="Background: Dim" style="background:#6f7886"></button><button type="button" data-cv-bg="65" title="Background: Studio" style="background:#9aa3af"></button><button type="button" data-cv-bg="95" title="Background: Light" style="background:#e6eaef"></button></div>',
     '  </div>',
     '</div>',
 '<div class="cvp-presets" aria-label="Camera presets">',
@@ -107,6 +108,7 @@ function init(C) {
     const sl = $('cvp-bg');
     if (sl && document.activeElement !== sl && sl.value !== String(bgValue())) sl.value = String(bgValue());
     const sw = $('cvp-bg-swatch');
+    panel.querySelectorAll('[data-cv-bg]').forEach(b => b.classList.toggle('active', Number(b.dataset.cvBg) === bgValue()));
     if (sw) {
       const wrap = document.querySelector('.viewport-wrap');
       const bg = wrap ? getComputedStyle(wrap).backgroundColor : '';
@@ -174,6 +176,12 @@ function init(C) {
     if (src) { src.value = e.target.value; src.dispatchEvent(new Event('input', { bubbles: true })); }
     syncDisplayUi();
   });
+  panel.querySelectorAll('[data-cv-bg]').forEach(b => b.addEventListener('click', () => {
+    const t = document.querySelector('#sp-bg-tiles [data-bg="' + b.dataset.cvBg + '"]');
+    if (t) t.click();
+    else { const src = document.getElementById('bg-brightness'); if (src) { src.value = b.dataset.cvBg; src.dispatchEvent(new Event('input', { bubbles: true })); } }
+    syncDisplayUi();
+  }));
   $('cvp-collapse').addEventListener('click', () => { view.collapsed = !view.collapsed; persistLocal(); syncUi(); });
 
   // ---------------- Camera presets ----------------
