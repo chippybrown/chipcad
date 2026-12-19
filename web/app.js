@@ -4558,11 +4558,10 @@ function ppFmtDelta(deltaMm) {
 }
 
 function ppWheelStepInfo(e) {
-  const inches = prefs.units === 'in';
   // CC-113: Shift = fine, Alt = coarse (Ctrl+wheel zooms the camera instead)
-  if (e && e.shiftKey) return { mm: inches ? 25.4 / 64 : 0.1, label: inches ? '1/64"' : '0.1 mm' };
-  if (e && e.altKey) return { mm: inches ? 25.4 / 2 : 10, label: inches ? '1/2"' : '10 mm' };
-  return { mm: inches ? 25.4 / 16 : 1, label: inches ? '1/16"' : '1 mm' };
+  // CC-130: step auto-scales to the visible view size (or the manual Step pill setting).
+  const st = computeAutoWheelStep({ e });
+  return { mm: st.mm, label: st.label };
 }
 
 function ppApplyDeltaToPreview(drag, e, labelPrefix) {
@@ -4623,7 +4622,7 @@ function ppStickyHint(drag) {
   const st = ppWheelStepInfo(null).label;
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : '') +
-    ' — Scroll wheel or type distance (Shift ±' + fine + ') • Enter to apply · Esc cancels';
+    ' — Scroll wheel ±' + st + ' or type distance (Shift ±' + fine + ' · Alt ±' + ppWheelStepInfo({ altKey: true }).label + ') • Enter to apply · Esc cancels';
 }
 
 function ppUpdateFromArrowDrag(e) {
@@ -4862,7 +4861,7 @@ window.addEventListener('wheel', (e) => {
   ppApplyDeltaToPreview(ppDrag, e, null);
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   const coarse = ppWheelStepInfo({ altKey: true }).label;
-  statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(ppDrag.deltaMm) + ' ' + prefs.units + ' — Scroll wheel or type distance • Enter to apply (Shift ±' + fine + ' · Alt ±' + coarse + ' · Esc cancels)';
+  statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(ppDrag.deltaMm) + ' ' + prefs.units + ' — Wheel: ' + step.label + ' · Shift: ' + fine + ' · Alt: ' + coarse + ' — type distance • Enter to apply · Esc cancels';
 }, { passive: false, capture: true });
 
 window.addEventListener('keydown', (e) => {
@@ -6218,13 +6217,11 @@ function startInlineDimEdit(rec) {
     e.preventDefault();
     e.stopPropagation();
     const inches = prefs.units === 'in';
-    let stepDisp = inches ? 0.1 : 1;
-    if (e.shiftKey) stepDisp = inches ? 1 : 10;
-    else if (e.altKey) stepDisp = inches ? 0.01 : 0.1;
+    // CC-130: view-aware step (Shift finer · Alt coarser)
+    const stepMm = computeAutoWheelStep({ e }).mm;
     const dir = e.deltaY < 0 ? 1 : -1;
     let curMm = parseLenMm(inp.value);
     if (!Number.isFinite(curMm)) curMm = dimEditCurrentMm(rec);
-    const stepMm = fromDisplay(stepDisp);
     const minMm = inches ? 0.02 * MM_PER_IN : 0.5;
     let next = Math.round((curMm + dir * stepMm) / stepMm) * stepMm;
     next = Math.max(minMm, next);
@@ -6716,10 +6713,8 @@ function circleSizingActive() { return !!drawState && drawState.kind === 'circle
 function circleDefaultRadiusMm() { return prefs.units === 'in' ? 6.35 : 5.0; }
 function circleMinRadiusMm() { return prefs.units === 'in' ? 25.4 / 64 : 0.5; }
 function circleWheelStepMm(e) {
-  const inches = prefs.units === 'in';
-  if (e && e.shiftKey) return inches ? 0.005 * 25.4 : 0.1;
-  if (e && e.altKey) return inches ? 6.35 : 5.0;
-  return inches ? 25.4 / 32 : 0.5;
+  // CC-130: view-aware step (Shift finer · Alt coarser)
+  return computeAutoWheelStep({ e }).mm;
 }
 function circleFmtNum(mm) {
   if (prefs.units === 'in') {
@@ -13991,10 +13986,8 @@ scene.add(cc66PreviewGroup);
 let cc66Live = null; // { kind: 'offset'|'hole'|'draft', ... }
 
 function cc66LenStep(e) {
-  const inches = prefs.units === 'in';
-  if (e && e.shiftKey) return inches ? 25.4 / 32 : 0.1;
-  if (e && (e.ctrlKey || e.altKey || e.metaKey)) return inches ? 25.4 / 4 : 5;
-  return inches ? 25.4 / 16 : 1;
+  // CC-130: view-aware step, capped relative to the selected part (Shift finer · Alt/Ctrl coarser)
+  return cc130DetailStep(e).mm;
 }
 function cc66DefaultOffsetMm() { return prefs.units === 'in' ? 6.35 : 5; }   // 0.25" / 5 mm
 function cc66DefaultHoleDiaMm() { return prefs.units === 'in' ? 6.35 : 6; }  // 0.25" / 6 mm
@@ -14681,7 +14674,7 @@ function computeWheelScrubSpec(el, parsed, e) {
   if (isInch) {
     const nonNeg = /\b(thick|wall|rad|radius|dia|diameter|width|depth|height|size|len|length|fillet|chamfer|fc-val|v-sh-t)\b/.test(ctx);
     return {
-      step: isShift ? 0.03125 : isCoarse ? 0.25 : 0.0625,
+      step: computeAutoWheelStep({ e, ctrlCoarse: true }).mm / MM_PER_IN, // CC-130
       kind: 'in',
       minFloor: nonNeg ? 0.03125 : null,
     };
@@ -14693,7 +14686,7 @@ function computeWheelScrubSpec(el, parsed, e) {
   // 6. Length in mm (default)
   const nonNeg = /\b(thick|wall|rad|radius|dia|diameter|width|depth|height|size|len|length|fillet|chamfer|fc-val|v-sh-t)\b/.test(ctx);
   return {
-    step: isShift ? 0.1 : isCoarse ? 10 : 1,
+    step: computeAutoWheelStep({ e, ctrlCoarse: true }).mm, // CC-130
     kind: 'mm',
     minFloor: nonNeg ? 0.1 : null,
   };
@@ -15778,3 +15771,218 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   cc112RequestDelete(key);
 }, true);
+
+// ==== CC-130: View-aware auto-scaling mouse-wheel increments ====
+// One normal wheel click moves ~1.2% of the visible viewport height, snapped to a clean
+// unit ladder, so wheel steps feel right on a 2" bracket or a 30' building alike.
+// Shift+wheel = 2 ladder rungs finer, Alt/Ctrl+wheel = 2 rungs coarser.
+// The status-bar "Step" pill shows the live step and can pin a manual step (localStorage).
+const CC130_LADDER = {
+  in: [
+    [1 / 32, '1/32"'], [1 / 16, '1/16"'], [1 / 8, '1/8"'], [1 / 4, '1/4"'], [1 / 2, '1/2"'],
+    [1, '1"'], [2, '2"'], [3, '3"'], [6, '6"'], [12, "1'"], [24, "2'"], [48, "4'"], [60, "5'"], [120, "10'"],
+  ],
+  mm: [
+    [0.1, '0.1mm'], [0.25, '0.25mm'], [0.5, '0.5mm'], [1, '1mm'], [2, '2mm'], [5, '5mm'], [10, '10mm'],
+    [25, '25mm'], [50, '50mm'], [100, '100mm'], [250, '250mm'], [500, '500mm'], [1000, '1m'], [2500, '2.5m'], [5000, '5m'],
+  ],
+};
+const CC130_TARGET_FRACTION = 0.0125;
+const CC130_STEP_KEY = 'chipcad.wheelStep';
+let cc130ManualMm = null; // pinned manual step (mm) or null = Auto
+try {
+  const raw = JSON.parse(localStorage.getItem(CC130_STEP_KEY) || 'null');
+  if (raw && raw.mode === 'manual' && Number.isFinite(raw.mm) && raw.mm > 0) cc130ManualMm = raw.mm;
+} catch (_) {}
+
+function cc130Ladder(units) {
+  const u = units || prefs.units;
+  const src = u === 'in' ? CC130_LADDER.in : CC130_LADDER.mm;
+  const k = u === 'in' ? MM_PER_IN : 1;
+  return src.map(([v, label]) => ({ mm: v * k, label }));
+}
+
+function cc130VisibleHeightMm() {
+  try {
+    const cam = camera;
+    if (cam.isOrthographicCamera) return Math.abs(cam.top - cam.bottom) / (cam.zoom || 1);
+    const dist = cam.position.distanceTo(controls.target);
+    return 2 * dist * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
+  } catch (_) { return 0; }
+}
+
+function cc130NearestIdx(ladder, mm) {
+  let best = 0, bd = Infinity;
+  for (let i = 0; i < ladder.length; i++) {
+    const d = Math.abs(Math.log(ladder[i].mm / mm));
+    if (d < bd - 1e-9) { bd = d; best = i; }
+  }
+  return best;
+}
+function cc130FloorIdx(ladder, mm) {
+  let idx = 0;
+  for (let i = 0; i < ladder.length; i++) if (ladder[i].mm <= mm * (1 + 1e-6)) idx = i;
+  return idx;
+}
+
+// Base (unmodified) ladder index for the current view / manual pin.
+function cc130BaseIndex(ladder) {
+  if (cc130ManualMm) return cc130NearestIdx(ladder, cc130ManualMm);
+  const h = cc130VisibleHeightMm();
+  const target = (h > 0 ? h : 500) * CC130_TARGET_FRACTION;
+  return cc130NearestIdx(ladder, target);
+}
+
+/**
+ * computeAutoWheelStep(opts) -> { mm, label, index, autoLabel, mode, visibleHeightMm }
+ * opts.e: wheel event (Shift = finer, Alt/Ctrl = coarser)
+ * opts.maxMm: safety cap (e.g. 15% of max safe shell thickness) - snapped down the ladder
+ * opts.units: override units
+ */
+function computeAutoWheelStep(opts = {}) {
+  const units = opts.units || prefs.units;
+  const ladder = cc130Ladder(units);
+  let i = cc130BaseIndex(ladder);
+  const e = opts.e;
+  if (e && e.shiftKey) i -= 2;
+  else if (e && (e.altKey || (e.ctrlKey && opts.ctrlCoarse))) i += 2;
+  if (Number.isFinite(opts.maxMm) && opts.maxMm > 0 && ladder[i] && ladder[i].mm > opts.maxMm) {
+    i = cc130FloorIdx(ladder, opts.maxMm);
+  }
+  i = Math.max(0, Math.min(ladder.length - 1, i));
+  return {
+    mm: ladder[i].mm, label: ladder[i].label, index: i,
+    mode: cc130ManualMm ? 'manual' : 'auto',
+    visibleHeightMm: cc130VisibleHeightMm(),
+  };
+}
+
+// Shell wall thickness: never let one wheel click exceed ~15% of the safe wall.
+function cc130ShellStep(e, part) {
+  let maxMm = Infinity;
+  try {
+    if (part && typeof maxSafeShellThicknessMm === 'function') maxMm = maxSafeShellThicknessMm(part) * 0.15;
+  } catch (_) {}
+  const st = computeAutoWheelStep({ e, maxMm, ctrlCoarse: true });
+  // keep the legacy fine floor for thin shells
+  return st;
+}
+
+// Fillet / Chamfer / Offset / Hole: keep one click reasonable vs the selected part size.
+function cc130DetailStep(e) {
+  let maxMm = Infinity;
+  try {
+    const pid = selectedPartId || (typeof fcState !== 'undefined' && fcState?.partId) || null;
+    const p = pid && appState?.parts?.find(x => x.id === pid);
+    if (p?.bbox_min && p?.bbox_max) {
+      const dims = [0, 1, 2].map(k => Math.abs(p.bbox_max[k] - p.bbox_min[k])).filter(d => d > 1e-6);
+      if (dims.length) maxMm = Math.min(...dims) * 0.5;
+    }
+  } catch (_) {}
+  return computeAutoWheelStep({ e, maxMm, ctrlCoarse: true });
+}
+
+function cc130StepLabel() {
+  const st = computeAutoWheelStep({});
+  return (st.mode === 'manual' ? 'Manual (' : 'Auto (') + st.label + ')';
+}
+
+// ---- Status-bar pill + popover ----
+let cc130Pill = null, cc130Pop = null, cc130PillLast = '';
+function cc130RefreshPill(force) {
+  if (!cc130Pill) return;
+  const txt = 'Step: ' + cc130StepLabel();
+  if (!force && txt === cc130PillLast) return;
+  cc130PillLast = txt;
+  cc130Pill.textContent = txt;
+  const n = computeAutoWheelStep({}), f = computeAutoWheelStep({ e: { shiftKey: true } }), c = computeAutoWheelStep({ e: { altKey: true } });
+  cc130Pill.title = 'Mouse-wheel step ' + (n.mode === 'manual' ? '(manual)' : 'auto-scaled to your zoom') +
+    ': ' + n.label + ' · Shift ' + f.label + ' · Alt ' + c.label + ' — click to change';
+  if (cc130Pop && !cc130Pop.classList.contains('hidden')) cc130RenderPop();
+}
+
+function cc130SetStep(manualMm) {
+  cc130ManualMm = manualMm && manualMm > 0 ? manualMm : null;
+  try {
+    localStorage.setItem(CC130_STEP_KEY, JSON.stringify(cc130ManualMm ? { mode: 'manual', mm: cc130ManualMm } : { mode: 'auto' }));
+  } catch (_) {}
+  cc130RefreshPill(true);
+  if (cc130Pop) cc130RenderPop();
+}
+
+function cc130RenderPop() {
+  if (!cc130Pop) return;
+  const ladder = cc130Ladder();
+  const autoIdx = (() => { const save = cc130ManualMm; cc130ManualMm = null; const i = cc130BaseIndex(ladder); cc130ManualMm = save; return i; })();
+  const manIdx = cc130ManualMm ? cc130NearestIdx(ladder, cc130ManualMm) : -1;
+  let html = '<div class="cc130-pop-title">Mouse-wheel step</div>';
+  html += '<button type="button" class="cc130-opt' + (!cc130ManualMm ? ' on' : '') + '" data-auto="1">Auto (by zoom)<span>' + ladder[autoIdx].label + '</span></button>';
+  html += '<div class="cc130-pop-sub">Manual step</div><div class="cc130-grid">';
+  ladder.forEach((s, i) => {
+    html += '<button type="button" class="cc130-chip' + (i === manIdx ? ' on' : '') + '" data-mm="' + s.mm + '">' + s.label + '</button>';
+  });
+  html += '</div><div class="cc130-pop-foot">Shift+wheel finer · Alt+wheel coarser</div>';
+  cc130Pop.innerHTML = html;
+}
+
+function cc130TogglePop(open) {
+  if (!cc130Pop) return;
+  const show = open ?? cc130Pop.classList.contains('hidden');
+  if (show) {
+    cc130RenderPop();
+    cc130Pop.classList.remove('hidden');
+    const r = cc130Pill.getBoundingClientRect();
+    const pr = cc130Pop.getBoundingClientRect();
+    cc130Pop.style.left = Math.max(6, Math.min(window.innerWidth - pr.width - 6, r.right - pr.width)) + 'px';
+    cc130Pop.style.top = Math.max(6, r.top - pr.height - 6) + 'px';
+  } else cc130Pop.classList.add('hidden');
+}
+
+function cc130InitStepPill() {
+  const bar = document.querySelector('.statusbar');
+  if (!bar || document.getElementById('cc130-step-pill')) return;
+  cc130Pill = document.createElement('button');
+  cc130Pill.type = 'button';
+  cc130Pill.id = 'cc130-step-pill';
+  cc130Pill.className = 'cc130-step-pill';
+  const face = document.getElementById('status-face');
+  if (face) bar.insertBefore(cc130Pill, face); else bar.appendChild(cc130Pill);
+  cc130Pop = document.createElement('div');
+  cc130Pop.id = 'cc130-step-pop';
+  cc130Pop.className = 'cc130-step-pop hidden';
+  document.body.appendChild(cc130Pop);
+  for (const ev of ['pointerdown', 'mousedown', 'wheel', 'dblclick']) {
+    cc130Pop.addEventListener(ev, (e) => e.stopPropagation());
+    cc130Pill.addEventListener(ev, (e) => e.stopPropagation());
+  }
+  cc130Pill.addEventListener('click', (e) => { e.stopPropagation(); cc130TogglePop(); });
+  cc130Pop.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.auto) cc130SetStep(null);
+    else if (b.dataset.mm) cc130SetStep(parseFloat(b.dataset.mm));
+    cc130TogglePop(false);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!cc130Pop || cc130Pop.classList.contains('hidden')) return;
+    if (cc130Pop.contains(e.target) || cc130Pill.contains(e.target)) return;
+    cc130TogglePop(false);
+  }, true);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && cc130Pop && !cc130Pop.classList.contains('hidden')) cc130TogglePop(false); });
+  try { controls.addEventListener('change', () => cc130RefreshPill()); } catch (_) {}
+  window.addEventListener('wheel', () => { requestAnimationFrame(() => cc130RefreshPill()); }, { passive: true, capture: true });
+  window.addEventListener('resize', () => { cc130RefreshPill(); cc130TogglePop(false); });
+  setInterval(() => cc130RefreshPill(), 250); // catches animated Fit / view-cube moves & unit changes
+  cc130RefreshPill(true);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', cc130InitStepPill);
+else setTimeout(cc130InitStepPill, 0);
+
+// CC-130: expose the shared smart wheel-step engine
+Object.assign(window.ChipCAD, {
+  computeAutoWheelStep,
+  getWheelStepMode: () => (cc130ManualMm ? 'manual' : 'auto'),
+  setWheelStepManual: (mm) => cc130SetStep(mm),
+  getWheelStepLadder: () => cc130Ladder(),
+  getVisibleHeightMm: () => cc130VisibleHeightMm(),
+});

@@ -3539,3 +3539,36 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc126-links a { color: 
 .cc129-keys { font-size: 10px; color: var(--muted, #64748b); text-align: center; }
 .cc129-ctx-head { color: #0d9488; }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc129-swap { color: var(--text, #e2e8f0); }
+
+/* ==== CC-130: Status-bar wheel Step pill + popover ==== */
+.cc130-step-pill {
+  font: inherit; font-size: 11px; line-height: 1; white-space: nowrap;
+  padding: 2px 8px; border-radius: 9px; cursor: pointer;
+  color: var(--text, #334155); background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 35%, var(--border));
+}
+.cc130-step-pill:hover { background: color-mix(in srgb, var(--accent, #2563eb) 20%, transparent); }
+.cc130-step-pop {
+  position: fixed; z-index: 1200; width: 232px; padding: 8px;
+  background: var(--panel); color: var(--text, #1e293b);
+  border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow, 0 6px 20px rgba(0,0,0,.25));
+  font-size: 12px;
+}
+.cc130-pop-title { font-weight: 600; margin: 0 2px 6px; }
+.cc130-pop-sub { margin: 7px 2px 4px; font-size: 11px; color: var(--muted); }
+.cc130-opt {
+  display: flex; justify-content: space-between; width: 100%; padding: 5px 8px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; font: inherit;
+}
+.cc130-opt span { color: var(--muted); }
+.cc130-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.cc130-chip {
+  padding: 4px 2px; cursor: pointer; font: inherit; font-size: 11.5px;
+  border: 1px solid var(--border); border-radius: 5px; background: transparent; color: inherit;
+}
+.cc130-chip:hover, .cc130-opt:hover { border-color: var(--accent, #2563eb); }
+.cc130-opt.on, .cc130-chip.on {
+  background: var(--accent, #2563eb); border-color: var(--accent, #2563eb); color: #fff;
+}
+.cc130-opt.on span { color: #fff; }
+.cc130-pop-foot { margin-top: 7px; font-size: 10.5px; color: var(--muted); text-align: center; }

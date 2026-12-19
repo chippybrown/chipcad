@@ -1426,11 +1426,18 @@ function openShellHud() {
       if (!dy) return;
       const dir = dy < 0 ? 1 : -1;
       const isIn = bridge.getUnits?.() === 'in';
-      const stepMm = isIn
-        ? (e.shiftKey ? 0.03125 * 25.4 : (e.ctrlKey || e.altKey) ? 0.25 * 25.4 : 0.0625 * 25.4)
-        : (e.shiftKey ? 0.1 : (e.ctrlKey || e.altKey) ? 10 : 1);
-      const minMm = isIn ? 0.03125 * 25.4 : 0.5;
       const curPart = bridge.getState()?.parts?.find(p => p.id === shellState.partId);
+      // CC-130: view-aware step, capped to ~15% of the safe wall so one click can't blow through the part
+      let stepMm;
+      const autoFn = window.ChipCAD?.computeAutoWheelStep;
+      if (typeof autoFn === 'function') {
+        stepMm = autoFn({ e, ctrlCoarse: true, maxMm: maxSafeShellThicknessMm(curPart) * 0.15 }).mm;
+      } else {
+        stepMm = isIn
+          ? (e.shiftKey ? 0.03125 * 25.4 : (e.ctrlKey || e.altKey) ? 0.25 * 25.4 : 0.0625 * 25.4)
+          : (e.shiftKey ? 0.1 : (e.ctrlKey || e.altKey) ? 10 : 1);
+      }
+      const minMm = isIn ? 0.03125 * 25.4 : 0.5;
       const maxMm = Math.max(minMm, maxSafeShellThicknessMm(curPart) * 0.95);
       let next = shellState.thicknessMm + dir * stepMm;
       next = Math.max(minMm, Math.min(maxMm, next));
