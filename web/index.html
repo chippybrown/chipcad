@@ -577,5 +577,23 @@
   <script src="/visual-styles.js?v=0.1.38"></script>
   <script defer src="/explode.js?v=0.1.38"></script>
   <script defer src="/tabs.js?v=0.1.38"></script>
+
+  <!-- CC-112: Parts tree delete confirmation -->
+  <div id="cc112-del-backdrop" class="cc112-del-backdrop hidden" role="presentation">
+    <div class="cc112-del-card" role="alertdialog" aria-modal="true" aria-labelledby="cc112-del-title" aria-describedby="cc112-del-msg">
+      <div class="cc112-del-head">
+        <span class="cc112-del-icon" aria-hidden="true">&#9888;</span>
+        <div id="cc112-del-title" class="cc112-del-title">Delete?</div>
+        <button type="button" id="cc112-del-x" class="cc112-del-x" title="Cancel (Esc)" aria-label="Cancel">&times;</button>
+      </div>
+      <div id="cc112-del-msg" class="cc112-del-msg"></div>
+      <ul id="cc112-del-list" class="cc112-del-list hidden"></ul>
+      <div class="cc112-del-foot">
+        <span class="cc112-del-hint"><kbd>Enter</kbd> delete &middot; <kbd>Esc</kbd> cancel &middot; <kbd>Ctrl+Z</kbd> undo</span>
+        <button type="button" id="cc112-del-cancel" class="cc112-del-btn">Cancel</button>
+        <button type="button" id="cc112-del-confirm" class="cc112-del-btn cc112-del-danger">Delete</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

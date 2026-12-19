@@ -7894,6 +7894,7 @@ function replicaCount(part) {
   return appState.parts.filter(p => p.replica_group === part.replica_group).length;
 }
 hierInitHeaderButton();
+cc112InitHeaderButtons();
 
 function isLinkedReplica(part) { return replicaCount(part) >= 2; }
 async function makePartUnique(partId) {
@@ -8109,7 +8110,7 @@ function openContextMenu(clientX, clientY, kind, partId) {
     addItem('Rename', () => cc71RenamePart(partId), { id: 'rename' });
     addItem('Hide', () => cc71HidePart(partId), { id: 'hide' });
     cc92AddIsolateItems(addItem, divider, partId);
-    addItem('Delete', () => deletePartById(partId), { id: 'delete', danger: true });
+    addItem('Delete', () => cc112RequestDelete(pk(partId)), { id: 'delete', danger: true });
   } else if (kind === 'edge') {
     const n = selectedEdges.length;
     header((n > 1 ? n + ' Edges' : 'Edge') + ' · ' + pname);
@@ -8121,7 +8122,7 @@ function openContextMenu(clientX, clientY, kind, partId) {
     addItem('Zoom to Selection', () => zoomToSelection(), { id: 'zoom_sel' });
     addItem('Rename Part', () => cc71RenamePart(partId), { id: 'rename' });
     cc92AddIsolateItems(addItem, divider, partId);
-    addItem('Delete Part', () => deletePartById(partId), { id: 'delete', danger: true });
+    addItem('Delete Part', () => cc112RequestDelete(pk(partId)), { id: 'delete', danger: true });
   } else if (kind === 'corner') {
     header('Corner · ' + pname);
     addItem('Move from Corner', () => cc66HandleContextAction('corner', 'cc66_move_corner'), { id: 'move_corner' });
@@ -8803,7 +8804,7 @@ function hierDecoratePartRow(row, part) {
     const del = row.querySelector('.part-icon-btn.del');
     if (del) {
       const prev = del.onclick;
-      del.onclick = (e) => { hierReparentChildrenUp(key); prev && prev(e); };
+      del.onclick = (e) => { e.stopPropagation(); cc112RequestDelete(key); }; // CC-112: confirm, delete subtree
     }
   }
   hierMakeDraggable(row, key);
@@ -8841,8 +8842,8 @@ function hierAsmRow(key) {
   const shown = hierNodeShown(key);
   vis.title = (shown ? 'Hide ' : 'Show ') + (depth ? 'subpart' : 'part'); vis.textContent = shown ? '👁' : '🚫';
   vis.onclick = (e) => { e.stopPropagation(); hierToggleEye(key); };
-  const del = document.createElement('button'); del.className = 'part-icon-btn del'; del.title = 'Delete ' + (depth ? 'subpart' : 'part') + ' (contents move up)'; del.textContent = '×';
-  del.onclick = (e) => { e.stopPropagation(); hierDeleteAssembly(key); };
+  const del = document.createElement('button'); del.className = 'part-icon-btn del'; del.title = 'Delete ' + (depth ? 'subpart' : 'part') + '…'; del.textContent = '×';
+  del.onclick = (e) => { e.stopPropagation(); cc112RequestDelete(key); };
   row.append(ren, vis, del);
   row.onclick = () => hierSelectGroup(key);
   hierMakeDraggable(row, key);
@@ -8932,8 +8933,7 @@ function openTreeContextMenu(x, y, key) {
     }
   });
   addItem(isAsmKey(key) ? (nested ? 'Delete Subpart' : 'Delete Part') : 'Delete', () => {
-    if (part) { hierReparentChildrenUp(key); deletePartById(part.id); }
-    else hierDeleteAssembly(key);
+    cc112RequestDelete(key); // CC-112
   }, 'danger');
   document.body.appendChild(menu);
   const w = menu.offsetWidth, h = menu.offsetHeight;
@@ -9012,11 +9012,7 @@ function renderPartsList() {
     delBtn.textContent = '×';
     delBtn.onclick = (e) => {
       e.stopPropagation();
-      if (selectedPartId === part.id) selectedPartId = null;
-      if (selectedFace?.partId === part.id) { selectedFace = null; hideHuds(); }
-      placedDims = placedDims.filter(d => d.partId !== part.id);
-      renderPlacedDims3D();
-      apiCall(`/api/parts/${part.id}`, { method: 'DELETE' });
+      cc112RequestDelete(pk(part.id)); // CC-112: confirm before deleting
     };
 
     row.onclick = () => {
@@ -14492,3 +14488,205 @@ import('./sheets.js?v=0.1.38').catch(err => console.error('Failed to load sheets
   setSideTab('units');
   window.cc91SyncUnitsUi();
 })();
+
+// ===================== CC-112: Parts tree delete confirmation + Expand/Collapse All =====================
+let cc112DelResolve = null;
+let cc112DelPrevFocus = null;
+
+function cc112SubpartCounts(key) {
+  const desc = hierDescendants(key);
+  return {
+    nodes: desc.length,
+    parts: desc.filter(k => !isAsmKey(k)).length,
+    groups: desc.filter(k => isAsmKey(k)).length,
+  };
+}
+
+function cc112CloseDeleteModal(result) {
+  const bd = document.getElementById('cc112-del-backdrop');
+  if (bd) bd.classList.add('hidden');
+  const r = cc112DelResolve; cc112DelResolve = null;
+  if (cc112DelPrevFocus && typeof cc112DelPrevFocus.focus === 'function') { try { cc112DelPrevFocus.focus({ preventScroll: true }); } catch (_) {} }
+  cc112DelPrevFocus = null;
+  if (r) r(!!result);
+}
+
+function cc112ConfirmDelete(key) {
+  return new Promise((resolve) => {
+    if (cc112DelResolve) cc112CloseDeleteModal(false);
+    const bd = document.getElementById('cc112-del-backdrop');
+    if (!bd || !hierExists(key)) { resolve(false); return; }
+    const name = hierName(key) || 'Part';
+    const c = cc112SubpartCounts(key);
+    const nested = !!hier.parents[key];
+    const kind = isAsmKey(key) ? (nested ? 'Subpart' : 'Part') : (nested ? 'Subpart' : 'Part');
+    const title = document.getElementById('cc112-del-title');
+    const msg = document.getElementById('cc112-del-msg');
+    const list = document.getElementById('cc112-del-list');
+    if (c.nodes > 0) {
+      title.textContent = 'Delete "' + name + '" and its ' + c.nodes + ' subpart' + (c.nodes === 1 ? '' : 's') + '?';
+      const bits = [];
+      if (c.parts) bits.push(c.parts + ' part' + (c.parts === 1 ? '' : 's'));
+      if (c.groups) bits.push(c.groups + ' subpart group' + (c.groups === 1 ? '' : 's'));
+      msg.textContent = 'This ' + kind.toLowerCase() + ' and everything inside it (' + bits.join(', ') + ') will be removed.';
+      const names = hierDescendants(key).map(k => hierName(k)).filter(Boolean);
+      list.innerHTML = '';
+      for (const n of names.slice(0, 6)) { const li = document.createElement('li'); li.textContent = n; list.appendChild(li); }
+      if (names.length > 6) { const li = document.createElement('li'); li.className = 'cc112-more'; li.textContent = '… and ' + (names.length - 6) + ' more'; list.appendChild(li); }
+      list.classList.remove('hidden');
+    } else {
+      title.textContent = 'Delete "' + name + '"?';
+      msg.textContent = 'This ' + kind.toLowerCase() + ' will be removed from the drawing.';
+      list.innerHTML = ''; list.classList.add('hidden');
+    }
+    cc112DelResolve = resolve;
+    cc112DelPrevFocus = document.activeElement;
+    bd.classList.remove('hidden');
+    const cancel = document.getElementById('cc112-del-cancel');
+    setTimeout(() => { try { cancel.focus({ preventScroll: true }); } catch (_) {} }, 0);
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!cc112DelResolve) return;
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cc112CloseDeleteModal(false); }
+  else if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); cc112CloseDeleteModal(true); }
+  else if (e.key === 'Tab') { e.stopImmediatePropagation(); }
+  else if (!(e.ctrlKey || e.metaKey)) { e.stopImmediatePropagation(); if (e.key === ' ') e.preventDefault(); }
+}, true);
+
+function cc112InitDeleteModal() {
+  const bd = document.getElementById('cc112-del-backdrop');
+  if (!bd || bd.dataset.wired) return;
+  bd.dataset.wired = '1';
+  bd.addEventListener('mousedown', (e) => { if (e.target === bd) cc112CloseDeleteModal(false); });
+  document.getElementById('cc112-del-cancel').onclick = () => cc112CloseDeleteModal(false);
+  document.getElementById('cc112-del-x').onclick = () => cc112CloseDeleteModal(false);
+  document.getElementById('cc112-del-confirm').onclick = () => cc112CloseDeleteModal(true);
+}
+
+// Delete a tree node. With descendants, the whole subtree (groups + parts) goes; one undo step.
+async function cc112DeleteTreeNode(key) {
+  if (!hierExists(key)) return;
+  const name = hierName(key);
+  const desc = hierDescendants(key);
+  const partIds = new Set();
+  if (!isAsmKey(key)) partIds.add(key.slice(2));
+  for (const d of desc) if (!isAsmKey(d)) partIds.add(d.slice(2));
+  const asmIds = new Set();
+  if (isAsmKey(key)) asmIds.add(key.slice(2));
+  for (const d of desc) if (isAsmKey(d)) asmIds.add(d.slice(2));
+  const dropKeys = new Set([key, ...desc]);
+
+  if (selectedPartId && partIds.has(selectedPartId)) { selectedPartId = null; }
+  if (selectedFace && partIds.has(selectedFace.partId)) { selectedFace = null; selectedFaces = []; hideHuds(); }
+  if (hierSelectedAsmKey && dropKeys.has(hierSelectedAsmKey)) hierSelectedAsmKey = null;
+  for (const id of partIds) hierGroupSel.delete(id);
+  placedDims = placedDims.filter(d => !partIds.has(d.partId));
+  renderPlacedDims3D();
+
+  if (!desc.length && !isAsmKey(key)) {
+    await deletePartById(key.slice(2));
+    showToast('Deleted "' + name + '" (Ctrl+Z to undo)');
+    return;
+  }
+  if (!partIds.size) {
+    // Empty group: just remove the group node(s)
+    for (const id of asmIds) { const k = ak(id); delete hier.parents[k]; delete hier.collapsed[k]; delete hier.hidden[k]; }
+    hier.assemblies = hier.assemblies.filter(a => !asmIds.has(a.id));
+    hierSave(); renderPartsList(); rebuildScene();
+    showToast('Deleted "' + name + '"');
+    return;
+  }
+  try {
+    const proj = await (await fetch('/api/project/save', { cache: 'no-store' })).json();
+    if (!proj || !Array.isArray(proj.parts)) throw new Error('bad project');
+    proj.parts = proj.parts.filter(p => !partIds.has(p.id));
+    const meta = (proj.scene_meta && typeof proj.scene_meta === 'object') ? { ...proj.scene_meta } : {};
+    const ph = hierSerialize();
+    ph.assemblies = ph.assemblies.filter(a => !asmIds.has(a.id));
+    for (const fld of ['parents', 'collapsed', 'hidden']) {
+      const o = ph[fld] || {};
+      for (const k of Object.keys(o)) if (dropKeys.has(k)) delete o[k];
+      for (const [k, v] of Object.entries(o)) if (fld === 'parents' && dropKeys.has(v)) delete o[k];
+      ph[fld] = o;
+    }
+    for (const a of ph.assemblies) a.parentId = ph.parents[ak(a.id)] || null;
+    meta.partHierarchy = ph;
+    if (Array.isArray(meta.placedDims)) meta.placedDims = meta.placedDims.filter(d => !partIds.has(d.partId));
+    proj.scene_meta = meta;
+    const res = await fetch('/api/project/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj) });
+    if (!res.ok) throw new Error('load failed ' + res.status);
+    hierLoadedFrom = null;
+    try { localStorage.setItem(HIER_LS_KEY, JSON.stringify(ph)); } catch (_) {}
+    const st = await res.json();
+    applyState(st);
+    rebuildScene();
+    showToast('Deleted "' + name + '" and its subparts (Ctrl+Z to undo)');
+  } catch (err) {
+    console.warn('subtree delete via project load failed, falling back', err);
+    for (const id of partIds) await fetch('/api/parts/' + id, { method: 'DELETE' });
+    for (const id of asmIds) { const k = ak(id); delete hier.parents[k]; delete hier.collapsed[k]; delete hier.hidden[k]; }
+    hier.assemblies = hier.assemblies.filter(a => !asmIds.has(a.id));
+    hierSave();
+    const st = await (await fetch('/api/state', { cache: 'no-store' })).json();
+    applyState(st);
+  }
+}
+
+async function cc112RequestDelete(key) {
+  if (!key || !hierExists(key)) return false;
+  const ok = await cc112ConfirmDelete(key);
+  if (!ok) return false;
+  await cc112DeleteTreeNode(key);
+  return true;
+}
+
+function cc112ExpandCollapseAll(collapse) {
+  hierPrune();
+  const keys = [...hier.assemblies.map(a => ak(a.id)), ...(appState?.parts || []).map(p => pk(p.id))];
+  let changed = 0;
+  for (const k of keys) {
+    if (!hierChildren(k).length) continue;
+    if (collapse) { if (!hier.collapsed[k]) { hier.collapsed[k] = true; changed++; } }
+    else if (hier.collapsed[k]) { delete hier.collapsed[k]; changed++; }
+  }
+  hierSave();
+  renderPartsList();
+  return changed;
+}
+
+function cc112InitHeaderButtons() {
+  const hdr = document.querySelector('.sidebar .panel-header');
+  if (!hdr || document.getElementById('btn-parts-expand-all')) return;
+  const wrap = document.createElement('span');
+  wrap.className = 'cc112-tree-toggle';
+  const mk = (id, txt, tip, collapse) => {
+    const b = document.createElement('button');
+    b.id = id; b.type = 'button'; b.className = 'cc112-tree-btn';
+    b.textContent = txt; b.title = tip; b.setAttribute('aria-label', tip);
+    b.onclick = (e) => { e.stopPropagation(); cc112ExpandCollapseAll(collapse); };
+    return b;
+  };
+  wrap.append(mk('btn-parts-expand-all', '+', 'Expand all parts', false), mk('btn-parts-collapse-all', '\u2212', 'Collapse all parts', true));
+  const label = hdr.querySelector('span');
+  if (label) label.after(wrap); else hdr.prepend(wrap);
+  cc112InitDeleteModal();
+}
+
+// Delete / Backspace with a Part or Subpart selected in the Parts tree -> confirm, then delete.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (cc112DelResolve) return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  if (document.querySelector('.parts-list input, .parts-list [contenteditable="true"]')) return;
+  let key = null;
+  if (hierSelectedAsmKey && hierExists(hierSelectedAsmKey)) key = hierSelectedAsmKey;
+  else if (selectedPartId && appState?.parts?.some(p => p.id === selectedPartId)) key = pk(selectedPartId);
+  if (!key) return;
+  if (typeof vcbBuffer !== 'undefined' && vcbBuffer && vcbBuffer.length) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  cc112RequestDelete(key);
+}, true);
