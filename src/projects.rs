@@ -882,13 +882,15 @@ mod tests {
         assert_eq!(code, 409, "{v}");
         let (code, _) = resp_json(save_to_path(&state, &want.to_string_lossy(), true));
         assert_eq!(code, 200);
+        // Save As names the project after the chosen file.
+        assert_eq!(state.lock().unwrap().project.name, "TestPart");
 
         // Open it back from the external path.
         *CURRENT_FILE.lock().unwrap() = None;
         state.lock().unwrap().project.name = "Something else".into();
         let (code, v) = resp_json(open_from_path(&state, &want.to_string_lossy()));
         assert_eq!(code, 200, "{v}");
-        assert_eq!(state.lock().unwrap().project.name, "TestPart renamed");
+        assert_eq!(state.lock().unwrap().project.name, "TestPart");
         assert_eq!(CURRENT_FILE.lock().unwrap().clone().unwrap(), want.to_string_lossy());
 
         // Relative paths are rejected.
