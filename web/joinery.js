@@ -19,7 +19,7 @@
 
   const units = () => { try { return C().getUnits() || 'mm'; } catch (_) { return 'mm'; } };
   const unitLbl = () => (units() === 'in' ? 'in' : 'mm');
-  const fmtNum = (mm) => String(Number((units() === 'in' ? mm / MM : mm).toFixed(units() === 'in' ? 4 : 2)));
+  const fmtNum = (mm) => String(Number((units() === 'in' ? mm / MM : mm).toFixed(units() === 'in' ? 4 : 3)));
   function parseLen(str) {
     try { const v = C().parseLenMm(String(str)); if (Number.isFinite(v)) return v; } catch (_) {}
     const n = parseFloat(str);

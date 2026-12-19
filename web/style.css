@@ -3395,13 +3395,13 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge .dim-m
 .cj-sep { width: 1px; height: 16px; background: #cbd5e1; margin: 0 2px; }
 .cj-apply { background: #2563eb !important; color: #fff !important; font-weight: 600; }
 .cj-apply:disabled { opacity: 0.45; cursor: default; }
-.cj-panel { position: fixed; z-index: 60; width: 250px; padding: 10px 12px; border-radius: 10px;
+.cj-panel { position: fixed; z-index: 60; width: 270px; padding: 10px 12px; border-radius: 10px;
   background: #ffffff; border: 1px solid #cbd5e1; box-shadow: 0 10px 28px rgba(15,23,42,0.18);
   font: 12px/1.3 system-ui, sans-serif; color: #0f172a; }
 .cj-head { font-weight: 600; font-size: 13px; margin-bottom: 6px; display: flex; justify-content: space-between; }
 .cj-head span { font-weight: 400; color: #64748b; font-size: 11px; }
 .cj-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
-.cj-row > span:first-child { flex: 1 1 auto; min-width: 0; }
+.cj-row > span:first-child { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
 .cj-in { width: 104px; box-sizing: border-box; padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: inherit; font: inherit; }
 .cj-inwrap { position: relative; display: inline-flex; align-items: center; }
 .cj-inwrap i { position: absolute; right: 6px; font-style: normal; color: #94a3b8; font-size: 10px; pointer-events: none; }
