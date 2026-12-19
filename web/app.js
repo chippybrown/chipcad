@@ -5358,11 +5358,47 @@ function bboxDenorm(n, part) {
   for (let i = 0; i < 3; i++) v.setComponent(i, part.bbox_min[i] + n[i] * (part.bbox_max[i] - part.bbox_min[i]));
   return v;
 }
+function inferPartIdForDim(p1, p2) {
+  if (!appState || !Array.isArray(appState.parts) || !p1 || !p2) return null;
+  const tol = 0.5;
+  const contains = (part, pt) => {
+    if (!part?.bbox_min || !part?.bbox_max) return false;
+    return pt.x >= part.bbox_min[0] - tol && pt.x <= part.bbox_max[0] + tol &&
+           pt.y >= part.bbox_min[1] - tol && pt.y <= part.bbox_max[1] + tol &&
+           pt.z >= part.bbox_min[2] - tol && pt.z <= part.bbox_max[2] + tol;
+  };
+  if (selectedPartId) {
+    const sp = appState.parts.find(p => p.id === selectedPartId);
+    if (sp && contains(sp, p1) && contains(sp, p2)) return sp.id;
+  }
+  for (const p of appState.parts) {
+    if (contains(p, p1) && contains(p, p2)) return p.id;
+  }
+  return null;
+}
+function dimModeOf(d) {
+  if (!d) return 'reference';
+  if (d.mode === 'reference') return 'reference';
+  if (d.mode === 'driving') return d.partId ? 'driving' : 'reference';
+  return d.partId ? 'driving' : 'reference';
+}
 function anchorDimToPart(d) {
+  if (!d.partId && d.p1 && d.p2) d.partId = inferPartIdForDim(d.p1, d.p2);
   const part = d.partId && appState?.parts.find(p => p.id === d.partId);
-  if (!part) { d.a1n = null; d.a2n = null; return; }
+  if (!part) {
+    d.a1n = null; d.a2n = null;
+    if (!d.mode) d.mode = 'reference';
+    return;
+  }
   d.a1n = bboxNorm(d.p1, part);
   d.a2n = bboxNorm(d.p2, part);
+  if (d.radial && d.leaderEnd) d.leaderN = bboxNorm(d.leaderEnd, part);
+  if (!d.mode) d.mode = 'driving';
+}
+let _dimMetaSaveTimer = null;
+function scheduleSavePlacedDimsMeta() {
+  clearTimeout(_dimMetaSaveTimer);
+  _dimMetaSaveTimer = setTimeout(() => { saveSceneMetaToServer(); }, 180);
 }
 // ---- Keep placed dimensions glued to rotated parts (apply the part's rigid transforms instead of AABB re-anchoring) ----
 let dimTrackParts = null; // Map partId -> { steps, bbox_min, bbox_max, base }
@@ -5455,13 +5491,17 @@ function refreshPlacedDimAnchors() {
   const byId = new Map(appState.parts.map(p => [p.id, p]));
   placedDims = placedDims.filter(d => !d.partId || byId.has(d.partId));
   for (const d of placedDims) {
+    if (!d.partId && d.p1 && d.p2) d.partId = inferPartIdForDim(d.p1, d.p2);
     const part = byId.get(d.partId);
-    if (!part) continue;
+    if (!part) { if (!d.mode) d.mode = 'reference'; continue; }
+    if (!d.mode) d.mode = 'driving';
     if (!d.a1n || !d.a2n) { anchorDimToPart(d); if (partHasRotation(part)) d.oriented = true; continue; }
     if (d.oriented || partHasRotation(part)) continue; // rotated part: dims follow rigid transforms, not the world AABB
-    d.p1.copy(bboxDenorm(d.a1n, part));
-    d.p2.copy(bboxDenorm(d.a2n, part));
-    if (d.radial && d.leaderN) d.leaderEnd = bboxDenorm(d.leaderN, part);
+    const prevMesh = window.ChipCADHistory?.previewMeshFor?.(part.id);
+    const boxPart = (prevMesh && prevMesh.bbox_min && prevMesh.bbox_max) ? prevMesh : part;
+    d.p1.copy(bboxDenorm(d.a1n, boxPart));
+    d.p2.copy(bboxDenorm(d.a2n, boxPart));
+    if (d.radial && d.leaderN) d.leaderEnd = bboxDenorm(d.leaderN, boxPart);
   }
 }
 
@@ -5491,15 +5531,15 @@ function dimLine(a, b, mat, order = 930) {
 }
 
 // Witness lines + dimension line + arrowheads. Returns label anchor (dimension line midpoint).
-function addCadDimension(group, p1, p2, offsetVec, hot) {
+function addCadDimension(group, p1, p2, offsetVec, hot, isRef = false) {
   const offLen = offsetVec.length();
   const span = p1.distanceTo(p2);
   if (offLen < 1e-6 || span < 1e-6) return p1.clone().add(p2).multiplyScalar(0.5);
   const dir = offsetVec.clone().multiplyScalar(1 / offLen);
   const gap = offLen * 0.025;
   const over = offLen * 0.18;
-  const color = hot ? DIM_COLOR_HOT : DIM_COLOR;
-  const mat = new THREE.LineBasicMaterial({ color, depthTest: !hot, depthWrite: false, transparent: true, opacity: hot ? 1 : 0.95 });
+  const color = hot ? DIM_COLOR_HOT : (isRef ? 0x94a3b8 : DIM_COLOR);
+  const mat = new THREE.LineBasicMaterial({ color, depthTest: !hot, depthWrite: false, transparent: true, opacity: hot ? 1 : (isRef ? 0.65 : 0.95) });
   group.add(dimLine(p1.clone().addScaledVector(dir, gap), p1.clone().addScaledVector(dir, offLen + over), mat));
   group.add(dimLine(p2.clone().addScaledVector(dir, gap), p2.clone().addScaledVector(dir, offLen + over), mat));
   const da = p1.clone().add(offsetVec);
@@ -5675,6 +5715,7 @@ function makeDimLabel(kind) {
       ev.stopPropagation();
       placedDims = placedDims.filter(x => x !== rec.ref);
       updateDimensionOverlays();
+      saveSceneMetaToServer();
     };
     el.appendChild(delBtn);
     rec.delBtn = delBtn;
@@ -5716,6 +5757,7 @@ function makeDimLabel(kind) {
     const moved = rec.drag.moved;
     rec.drag = null;
     try { el.releasePointerCapture(ev.pointerId); } catch (_) {}
+    if (moved && rec.kind === 'placed') saveSceneMetaToServer();
     if (!moved && ev.type === 'pointerup') startInlineDimEdit(rec);
   };
   el.addEventListener('pointerup', endDrag);
@@ -5780,22 +5822,35 @@ function updateDimensionOverlays() {
     let rec = placedDimEls.get(d);
     if (!rec) { rec = makeDimLabel('placed'); rec.ref = d; placedDimEls.set(d, rec); }
     rec.key = 'placed:' + d.id;
+    const isRef = dimModeOf(d) === 'reference';
     const hot = hoveredDimKey === rec.key || !!(rec.drag && rec.drag.moved);
     const cvStart = dimsGroup.children.length;
-    const mid = d.radial ? addRadialDimension(dimsGroup, d, hot) : addCadDimension(dimsGroup, d.p1, d.p2, offsetVecOf(d), hot);
+    const mid = d.radial ? addRadialDimension(dimsGroup, d, hot) : addCadDimension(dimsGroup, d.p1, d.p2, offsetVecOf(d), hot, isRef);
     // View panel: tag this dimension's 3D graphics so hidden-part dimensions can be hidden
     for (let ci = cvStart; ci < dimsGroup.children.length; ci++) dimsGroup.children[ci].userData.cvPlacedDim = d;
     rec.el._cvPlacedDim = d;
+    rec.el.dataset.dimId = d.id;
+    rec.el.dataset.dimMode = isRef ? 'reference' : 'driving';
     const len = d.p1.distanceTo(d.p2);
-    if (!rec.editing) rec.valSpan.textContent = d.radial ? radialLabelText(d) : (d.label ? (d.label + ': ' + fmtLenUnit(len)) : (d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len)));
-    if (d.radial && !rec.radialToggleBound) {
-      rec.radialToggleBound = true;
+    if (!rec.editing) {
+      const raw = d.radial ? radialLabelText(d) : (d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len));
+      const disp = isRef ? '(' + raw + ')' : raw;
+      rec.valSpan.textContent = d.label ? (d.label + ': ' + disp) : disp;
+    }
+    if (!rec.ctxMenuBound) {
+      rec.ctxMenuBound = true;
       rec.el.addEventListener('contextmenu', (ev) => {
         ev.preventDefault(); ev.stopPropagation();
-        if (rec.ref) { rec.ref.radialMode = rec.ref.radialMode === 'rad' ? 'dia' : 'rad'; updateDimensionOverlays(); }
+        if (rec.ref) openDimContextMenu(ev.clientX, ev.clientY, rec);
       });
-      rec.el.title = 'Click to edit • Right-click to switch Ø / R • Drag to move leader';
     }
+    rec.el.title = isRef
+      ? 'Reference dimension (read-only, tracks part live) • Click or right-click to switch to Driving • Drag to move'
+      : (d.radial
+        ? 'Driving dimension — click to edit (scroll to adjust) • Right-click for Reference / Ø-R • Drag to move leader'
+        : 'Driving dimension — click to edit (scroll to adjust) • Right-click for Reference / options • Drag to move');
+    rec.el.classList.toggle('dim-reference', isRef);
+    rec.el.classList.toggle('dim-driving', !isRef);
     rec.el.classList.toggle('dim-hot', hot);
     positionLabel(rec, mid);
   }
@@ -5856,9 +5911,67 @@ function dimEditCurrentMm(rec) {
   return g ? g.p1.distanceTo(g.p2) : NaN;
 }
 
+function setPlacedDimMode(d, mode) {
+  if (!d) return;
+  if (mode === 'driving') {
+    if (!d.partId) anchorDimToPart(d);
+    if (!d.partId) {
+      showToast('This dimension is not anchored to a part and stays Reference.', true);
+      return;
+    }
+    d.mode = 'driving';
+    showToast('Dimension set to Driving (resizes part)');
+  } else {
+    d.mode = 'reference';
+    showToast('Dimension set to Reference (read-only)');
+  }
+  updateDimensionOverlays();
+  saveSceneMetaToServer();
+}
+
+function openDimContextMenu(x, y, rec) {
+  const d = rec?.ref;
+  if (!d || !placedDims.includes(d)) return;
+  closePartContextMenu();
+  const isRef = dimModeOf(d) === 'reference';
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu dim-ctx-menu';
+  const addItem = (label, fn, cls) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); };
+    menu.appendChild(b);
+  };
+  if (isRef) {
+    addItem('Switch to Driving (resizes part)', () => setPlacedDimMode(d, 'driving'));
+  } else {
+    addItem('Edit value…', () => startInlineDimEdit(rec));
+    addItem('Switch to Reference (read-only)', () => setPlacedDimMode(d, 'reference'));
+  }
+  if (d.radial) {
+    addItem(d.radialMode === 'rad' ? 'Show as Diameter (Ø)' : 'Show as Radius (R)', () => {
+      d.radialMode = d.radialMode === 'rad' ? 'dia' : 'rad';
+      updateDimensionOverlays();
+      saveSceneMetaToServer();
+    });
+  }
+  addItem('Delete dimension', () => {
+    placedDims = placedDims.filter(item => item !== d);
+    updateDimensionOverlays();
+    saveSceneMetaToServer();
+  }, 'danger');
+  document.body.appendChild(menu);
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.max(6, Math.min(x, window.innerWidth - w - 6)) + 'px';
+  menu.style.top = Math.max(6, Math.min(y, window.innerHeight - h - 6)) + 'px';
+  ctxMenuEl = menu;
+}
+
 async function applyDimEditValue(rec, targetMm) {
   if (rec.kind === 'placed') {
     if (placedDims.includes(rec.ref)) {
+      if (dimModeOf(rec.ref) === 'reference') return;
       if (rec.ref.radial) await applyRadialDimensionEdit(rec.ref, targetMm);
       else await applyDrivingDimension(rec.ref, targetMm);
     }
@@ -5901,6 +6014,12 @@ async function applyLiveDimEdit(partId, axis, targetMm) {
 
 function startInlineDimEdit(rec) {
   if (rec.editing) return;
+  if (rec.kind === 'placed' && dimModeOf(rec.ref) === 'reference') {
+    const r = rec.el.getBoundingClientRect();
+    openDimContextMenu(r.left, r.bottom + 4, rec);
+    showToast('Reference dimension (read-only) — switch to Driving to resize');
+    return;
+  }
   if (dimEditRec && dimEditRec !== rec && dimEditRec.finish) dimEditRec.finish(true);
   rec.editing = true;
   dimEditRec = rec;
@@ -5913,6 +6032,22 @@ function startInlineDimEdit(rec) {
   inp.value = fmtLen(startMm);
   rec.valSpan.innerHTML = '';
   rec.valSpan.appendChild(inp);
+  let modeBtn = null;
+  if (rec.kind === 'placed' && rec.ref) {
+    modeBtn = document.createElement('button');
+    modeBtn.type = 'button';
+    modeBtn.className = 'dim-mode-toggle-btn';
+    modeBtn.textContent = 'Drv';
+    modeBtn.title = 'Driving dimension — click to switch to Reference (read-only)';
+    modeBtn.addEventListener('pointerdown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+    modeBtn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const dRef = rec.ref;
+      if (rec.finish) rec.finish(false);
+      setPlacedDimMode(dRef, 'reference');
+    });
+    rec.valSpan.appendChild(modeBtn);
+  }
   if (rec.delBtn) rec.delBtn.style.display = 'none';
   rec.el.classList.add('editing');
   inp.focus();
@@ -5973,7 +6108,11 @@ function startInlineDimEdit(rec) {
       await applyDimEditValue(rec, startMm); // Escape reverts wheel changes too
     }
     rec.valSpan.textContent = '';
+    refreshPlacedDimAnchors();
     updateDimensionOverlays();
+    if (rec.kind === 'placed' && Math.abs(lastAppliedMm - startMm) > 1e-6) {
+      saveSceneMetaToServer();
+    }
   };
   rec.finish = finish;
 
@@ -6019,24 +6158,44 @@ window.addEventListener('wheel', (e) => {
 }, { passive: false, capture: true });
 
 async function applyRadialDimensionEdit(d, targetMm) {
+  if (d.mode === 'reference') { showToast('Reference dimension is read-only.', true); return; }
   const part = appState?.parts.find(p => p.id === d.partId);
   if (!part) return;
   const dia = d.radialMode === 'rad' ? targetMm * 2 : targetMm;
   if (dia < 0.5) { showToast('That size is too small.', true); return; }
-  if (part.base.kind === 'cylinder' && part.steps.length === 0) {
+  if (part.base.kind === 'cylinder') {
     const nb = { ...part.base };
-    nb.diameter = dia;
+    const curDia = d.p1.distanceTo(d.p2) * 2;
+    nb.diameter = (part.steps && part.steps.length > 0) ? (nb.diameter + (dia - curDia)) : dia;
+    if (nb.diameter < 0.5) { showToast('That size is too small.', true); return; }
     const ok = await apiCall('/api/parts/' + part.id, {
       method: 'PATCH',
       body: { base: { kind: 'cylinder', diameter: nb.diameter, height: nb.height, origin: nb.origin } },
     });
-    if (ok) showToast('Diameter set to ' + fmtLenUnit(dia));
+    if (ok) {
+      refreshPlacedDimAnchors();
+      updateDimensionOverlays();
+      scheduleSavePlacedDimsMeta();
+      showToast('Diameter set to ' + fmtLenUnit(dia));
+    }
     return;
   }
   showToast('Only cylinder diameters can be driven from a radial dimension right now.', true);
 }
 
+function syncDimAfterDrive(d, edgeDir, targetMm) {
+  const np = appState?.parts.find(p => p.id === d.partId);
+  if (np && (d.oriented || partHasRotation(np))) {
+    d.p2.copy(d.p1).addScaledVector(edgeDir, targetMm);
+  } else {
+    refreshPlacedDimAnchors();
+  }
+  updateDimensionOverlays();
+  scheduleSavePlacedDimsMeta();
+}
+
 async function applyDrivingDimension(d, targetMm) {
+  if (d.mode === 'reference') { showToast('Reference dimension is read-only.', true); return; }
   const part = appState?.parts.find(p => p.id === d.partId);
   if (!part) return;
   const curLen = d.p1.distanceTo(d.p2);
@@ -6053,12 +6212,13 @@ async function applyDrivingDimension(d, targetMm) {
       const bboxLen = part.bbox_max[i] - part.bbox_min[i];
       if (Math.abs(bboxLen - curLen) < 0.01) nb[key] = nb[key] + delta;
       else nb[key] = targetMm;
+      if (nb[key] < 0.1) { showToast('That size is too small.', true); return; }
       const ok = await apiCall('/api/parts/' + part.id, {
         method: 'PATCH',
         body: { base: { kind: 'box', width: nb.width, depth: nb.depth, height: nb.height, origin: nb.origin } },
       });
       if (ok) {
-        d.p2.copy(d.p1).addScaledVector(edgeDir, targetMm);
+        syncDimAfterDrive(d, edgeDir, targetMm);
         showToast('Resized to ' + fmtLenUnit(targetMm));
       }
       return;
@@ -6072,12 +6232,13 @@ async function applyDrivingDimension(d, targetMm) {
     const useDelta = Math.abs(bboxLen - curLen) < 0.01;
     if (Math.abs(edgeDir.z) > 0.99) nb.height = useDelta ? nb.height + delta : targetMm;
     else nb.diameter = useDelta ? nb.diameter + delta : targetMm;
+    if (nb.height < 0.1 || nb.diameter < 0.1) { showToast('That size is too small.', true); return; }
     const ok = await apiCall('/api/parts/' + part.id, {
       method: 'PATCH',
       body: { base: { kind: 'cylinder', diameter: nb.diameter, height: nb.height, origin: nb.origin } },
     });
     if (ok) {
-      d.p2.copy(d.p1).addScaledVector(edgeDir, targetMm);
+      syncDimAfterDrive(d, edgeDir, targetMm);
       showToast('Resized cylinder to ' + fmtLenUnit(targetMm));
     }
     return;
@@ -6101,7 +6262,7 @@ async function applyDrivingDimension(d, targetMm) {
       body: { face_point: bestFace.centroid, normal: bestFace.normal, distance: delta },
     });
     if (ok) {
-      d.p2.copy(d.p1).addScaledVector(edgeDir, targetMm);
+      syncDimAfterDrive(d, edgeDir, targetMm);
       showToast('Adjusted edge to ' + fmtLenUnit(targetMm));
     }
   } else {
@@ -10014,7 +10175,7 @@ function applyState(state, focusPartId = null) {
   if (window.ChipCADHistory) window.ChipCADHistory.clearRollback(false);
   const prevDimParts = snapshotPartsForDims();
   appState = state;
-  if (Array.isArray(appState?.scene_meta?.placedDims) && (placedDims.length === 0 || prevDimParts.size === 0 || appState.scene_meta.placedDims.length !== placedDims.length)) {
+  if (Array.isArray(appState?.scene_meta?.placedDims) && !(dimEditRec && dimEditRec.editing) && (placedDims.length === 0 || prevDimParts.size === 0)) {
     hydratePlacedDims(appState.scene_meta.placedDims);
   } else {
     reconcileDimsForParts(prevDimParts);
@@ -10040,6 +10201,7 @@ function applyState(state, focusPartId = null) {
   renderPartsList();
   renderInspector();
   rebuildScene();
+  updateDimensionOverlays();
 }
 
 // ---- Prefs & Toolbar Wiring ----
@@ -11008,12 +11170,18 @@ function renderDrawnSketches() {
 }
 
 function serializePlacedDims() {
+  refreshPlacedDimAnchors();
   return placedDims.map(d => ({
     id: d.id,
     partId: d.partId || null,
     label: d.label || null,
+    mode: dimModeOf(d),
     p1: [d.p1.x, d.p1.y, d.p1.z],
     p2: [d.p2.x, d.p2.y, d.p2.z],
+    a1n: Array.isArray(d.a1n) ? [...d.a1n] : null,
+    a2n: Array.isArray(d.a2n) ? [...d.a2n] : null,
+    leaderN: Array.isArray(d.leaderN) ? [...d.leaderN] : null,
+    oriented: !!d.oriented,
     offsetVec: d.offsetVec ? [d.offsetVec.x, d.offsetVec.y, d.offsetVec.z] : [0, 0, 0],
     radial: !!d.radial,
     radialMode: d.radialMode || null,
@@ -11029,17 +11197,23 @@ function hydratePlacedDims(arr) {
       id: x.id || ('dim_' + (nextLocalId++)),
       partId: x.partId || null,
       label: x.label || null,
+      mode: x.mode === 'reference' ? 'reference' : (x.mode === 'driving' ? 'driving' : (x.partId ? 'driving' : 'reference')),
       p1: new THREE.Vector3(x.p1[0], x.p1[1], x.p1[2]),
       p2: new THREE.Vector3(x.p2[0], x.p2[1], x.p2[2]),
+      a1n: Array.isArray(x.a1n) && x.a1n.length === 3 ? [...x.a1n] : null,
+      a2n: Array.isArray(x.a2n) && x.a2n.length === 3 ? [...x.a2n] : null,
+      leaderN: Array.isArray(x.leaderN) && x.leaderN.length === 3 ? [...x.leaderN] : null,
+      oriented: !!x.oriented,
       offsetVec: Array.isArray(x.offsetVec) ? new THREE.Vector3(x.offsetVec[0], x.offsetVec[1], x.offsetVec[2]) : new THREE.Vector3(),
       radial: !!x.radial,
       radialMode: x.radialMode || 'dia',
       normal: Array.isArray(x.normal) ? new THREE.Vector3(x.normal[0], x.normal[1], x.normal[2]) : null,
       leaderEnd: Array.isArray(x.leaderEnd) ? new THREE.Vector3(x.leaderEnd[0], x.leaderEnd[1], x.leaderEnd[2]) : null,
     };
-    if (d.partId) anchorDimToPart(d);
+    if (!d.a1n || !d.a2n) anchorDimToPart(d);
     return d;
   });
+  refreshPlacedDimAnchors();
 }
 
 function saveSceneMetaToServer() {
@@ -12681,6 +12855,7 @@ async function eraseAtEvent(e) {
     if (Math.hypot(mx - sx, my - sy) < 24) {
       placedDims.splice(i, 1);
       updateDimensionOverlays();
+      saveSceneMetaToServer();
       showToast('Erased dimension');
       return true;
     }
