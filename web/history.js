@@ -553,6 +553,11 @@
     isRollbackMode: () => rbMode,
     isShowFinal: () => showFinal,
     exitRollback,
+    // CC-108: open the existing Edit Step pop-up for history row n (1 = base) of the selected part.
+    openEditor: (n) => { const p = selPart(); if (p) openEditor(p, n); return !!p; },
+    closeEditor: () => closeEditor(),
+    stepLabel: (st) => stepLabel(st),
+    baseLabel: (part) => baseLabel(part),
     getRollback: () => rb ? { partId: rb.partId, index: rb.index, total: rb.total, hasPreview: !!rb.preview } : null,
     setIndex: (idx) => {
       const p = selPart();
