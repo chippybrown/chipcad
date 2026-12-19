@@ -3178,3 +3178,14 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc112-tree-btn:hover { 
 .cc112-del-btn:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 1px; }
 .cc112-del-danger { background: #dc2626; border-color: #b91c1c; color: #fff; }
 .cc112-del-danger:hover { background: #b91c1c; border-color: #991b1b; }
+
+/* CC-116: Shell multi-face selection */
+.v-sh-open-row { display: flex; align-items: center; gap: 6px; }
+.v-sh-open-count { font-size: 12px; font-weight: 600; flex: 1; }
+.v-sh-open-clear { padding: 2px 8px; font-size: 11px; }
+.v-sh-open-clear:disabled { opacity: 0.45; cursor: default; }
+.v-sh-open-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 4px; }
+.v-sh-open-chips:empty { display: none; }
+.v-sh-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: rgba(249, 115, 22, 0.18); border: 1px solid rgba(234, 88, 12, 0.6); cursor: pointer; }
+.v-sh-chip b { opacity: 0.7; font-weight: 700; }
+.v-sh-open-hint { font-size: 11px; opacity: 0.75; margin: 2px 0 4px; line-height: 1.3; }

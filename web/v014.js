@@ -778,6 +778,8 @@ function clearShellPreview() {
     if (shellState.hiddenPartId) restoreHiddenShellPart(shellState.hiddenPartId);
     if (shellState.wheelHandler) window.removeEventListener('wheel', shellState.wheelHandler, true);
     if (shellState.keyHandler) window.removeEventListener('keydown', shellState.keyHandler, true);
+    if (shellState.ptrDownHandler) window.removeEventListener('pointerdown', shellState.ptrDownHandler, true);
+    if (shellState.ptrUpHandler) window.removeEventListener('pointerup', shellState.ptrUpHandler, true);
     shellState = null;
   }
 }
@@ -796,30 +798,33 @@ function isAxisAlignedBoxPart(part) {
   return true;
 }
 
-function buildBoxShellPreview(THREE, part, openFace, openTop, t, tooThick) {
+function shellFaceSideKey(n) {
+  if (!n) return null;
+  if (n[2] > 0.9) return '+z';
+  if (n[2] < -0.9) return '-z';
+  if (n[1] > 0.9) return '+y';
+  if (n[1] < -0.9) return '-y';
+  if (n[0] > 0.9) return '+x';
+  if (n[0] < -0.9) return '-x';
+  return null;
+}
+
+function shellOpenFaces() {
+  return (shellState && Array.isArray(shellState.openFaces)) ? shellState.openFaces : [];
+}
+
+function buildBoxShellPreview(THREE, part, openFaces, t, tooThick) {
   const min = part.bbox_min;
   const max = part.bbox_max;
-  const n = (openTop && openFace?.normal) ? openFace.normal : [0, 0, 1];
-  let openSide = null;
-  if (openTop) {
-    if (n[2] > 0.9) openSide = '+z';
-    else if (n[2] < -0.9) openSide = '-z';
-    else if (n[1] > 0.9) openSide = '+y';
-    else if (n[1] < -0.9) openSide = '-y';
-    else if (n[0] > 0.9) openSide = '+x';
-    else if (n[0] < -0.9) openSide = '-x';
-    else openSide = '+z';
+  const open = new Set();
+  for (const f of openFaces) {
+    const k = shellFaceSideKey(f?.normal);
+    if (k) open.add(k);
   }
 
-  let ix0 = min[0] + t, ix1 = max[0] - t;
-  let iy0 = min[1] + t, iy1 = max[1] - t;
-  let iz0 = min[2] + t, iz1 = max[2] - t;
-  if (openSide === '+z') iz1 = max[2];
-  else if (openSide === '-z') iz0 = min[2];
-  else if (openSide === '+y') iy1 = max[1];
-  else if (openSide === '-y') iy0 = min[1];
-  else if (openSide === '+x') ix1 = max[0];
-  else if (openSide === '-x') ix0 = min[0];
+  let ix0 = open.has('-x') ? min[0] : min[0] + t, ix1 = open.has('+x') ? max[0] : max[0] - t;
+  let iy0 = open.has('-y') ? min[1] : min[1] + t, iy1 = open.has('+y') ? max[1] : max[1] - t;
+  let iz0 = open.has('-z') ? min[2] : min[2] + t, iz1 = open.has('+z') ? max[2] : max[2] - t;
 
   const pos = [];
   const norm = [];
@@ -829,12 +834,12 @@ function buildBoxShellPreview(THREE, part, openFace, openTop, t, tooThick) {
   };
 
   // Inner cavity walls with inward-pointing normals (visible from inside cavity)
-  if (openSide !== '-z') pushQuad([ix0, iy0, iz0], [ix1, iy0, iz0], [ix1, iy1, iz0], [ix0, iy1, iz0], 0, 0, 1);
-  if (openSide !== '+z') pushQuad([ix0, iy1, iz1], [ix1, iy1, iz1], [ix1, iy0, iz1], [ix0, iy0, iz1], 0, 0, -1);
-  if (openSide !== '-y') pushQuad([ix0, iy0, iz1], [ix1, iy0, iz1], [ix1, iy0, iz0], [ix0, iy0, iz0], 0, 1, 0);
-  if (openSide !== '+y') pushQuad([ix1, iy1, iz1], [ix0, iy1, iz1], [ix0, iy1, iz0], [ix1, iy1, iz0], 0, -1, 0);
-  if (openSide !== '-x') pushQuad([ix0, iy1, iz1], [ix0, iy0, iz1], [ix0, iy0, iz0], [ix0, iy1, iz0], 1, 0, 0);
-  if (openSide !== '+x') pushQuad([ix1, iy0, iz1], [ix1, iy1, iz1], [ix1, iy1, iz0], [ix1, iy0, iz0], -1, 0, 0);
+  if (!open.has('-z')) pushQuad([ix0, iy0, iz0], [ix1, iy0, iz0], [ix1, iy1, iz0], [ix0, iy1, iz0], 0, 0, 1);
+  if (!open.has('+z')) pushQuad([ix0, iy1, iz1], [ix1, iy1, iz1], [ix1, iy0, iz1], [ix0, iy0, iz1], 0, 0, -1);
+  if (!open.has('-y')) pushQuad([ix0, iy0, iz1], [ix1, iy0, iz1], [ix1, iy0, iz0], [ix0, iy0, iz0], 0, 1, 0);
+  if (!open.has('+y')) pushQuad([ix1, iy1, iz1], [ix0, iy1, iz1], [ix0, iy1, iz0], [ix1, iy1, iz0], 0, -1, 0);
+  if (!open.has('-x')) pushQuad([ix0, iy1, iz1], [ix0, iy0, iz1], [ix0, iy0, iz0], [ix0, iy1, iz0], 1, 0, 0);
+  if (!open.has('+x')) pushQuad([ix1, iy0, iz1], [ix1, iy1, iz1], [ix1, iy1, iz0], [ix1, iy0, iz0], -1, 0, 0);
 
   const innerGeom = new THREE.BufferGeometry();
   innerGeom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -847,60 +852,68 @@ function buildBoxShellPreview(THREE, part, openFace, openTop, t, tooThick) {
     metalness: 0.05,
     side: THREE.DoubleSide,
   });
-  shellPreviewGroup.add(new THREE.Mesh(innerGeom, innerMat));
+  if (pos.length) shellPreviewGroup.add(new THREE.Mesh(innerGeom, innerMat));
 
-  // Inner cavity crisp edge lines
-  const ePts = [
-    [ix0, iy0, iz0], [ix1, iy0, iz0], [ix1, iy0, iz0], [ix1, iy1, iz0],
-    [ix1, iy1, iz0], [ix0, iy1, iz0], [ix0, iy1, iz0], [ix0, iy0, iz0],
-    [ix0, iy0, iz1], [ix1, iy0, iz1], [ix1, iy0, iz1], [ix1, iy1, iz1],
-    [ix1, iy1, iz1], [ix0, iy1, iz1], [ix0, iy1, iz1], [ix0, iy0, iz1],
-    [ix0, iy0, iz0], [ix0, iy0, iz1], [ix1, iy0, iz0], [ix1, iy0, iz1],
-    [ix1, iy1, iz0], [ix1, iy1, iz1], [ix0, iy1, iz0], [ix0, iy1, iz1],
-  ];
-  const ieGeom = new THREE.BufferGeometry();
-  ieGeom.setAttribute('position', new THREE.Float32BufferAttribute(ePts.flat(), 3));
-  shellPreviewGroup.add(new THREE.LineSegments(ieGeom, new THREE.LineBasicMaterial({
-    color: tooThick ? 0xdc2626 : 0x0f172a,
-    transparent: true,
-    opacity: 0.72,
-  })));
+  // Inner cavity crisp edge lines (skip edges lying on an open side)
+  const ePts = [];
+  const seg = (a, b, sideA, sideB) => { if (open.has(sideA) || open.has(sideB)) return; ePts.push(...a, ...b); };
+  // bottom ring (z = iz0)
+  seg([ix0, iy0, iz0], [ix1, iy0, iz0], '-z', '-y'); seg([ix1, iy0, iz0], [ix1, iy1, iz0], '-z', '+x');
+  seg([ix1, iy1, iz0], [ix0, iy1, iz0], '-z', '+y'); seg([ix0, iy1, iz0], [ix0, iy0, iz0], '-z', '-x');
+  // top ring (z = iz1)
+  seg([ix0, iy0, iz1], [ix1, iy0, iz1], '+z', '-y'); seg([ix1, iy0, iz1], [ix1, iy1, iz1], '+z', '+x');
+  seg([ix1, iy1, iz1], [ix0, iy1, iz1], '+z', '+y'); seg([ix0, iy1, iz1], [ix0, iy0, iz1], '+z', '-x');
+  // verticals
+  seg([ix0, iy0, iz0], [ix0, iy0, iz1], '-x', '-y'); seg([ix1, iy0, iz0], [ix1, iy0, iz1], '+x', '-y');
+  seg([ix1, iy1, iz0], [ix1, iy1, iz1], '+x', '+y'); seg([ix0, iy1, iz0], [ix0, iy1, iz1], '-x', '+y');
+  if (ePts.length) {
+    const ieGeom = new THREE.BufferGeometry();
+    ieGeom.setAttribute('position', new THREE.Float32BufferAttribute(ePts, 3));
+    shellPreviewGroup.add(new THREE.LineSegments(ieGeom, new THREE.LineBasicMaterial({
+      color: tooThick ? 0xdc2626 : 0x0f172a,
+      transparent: true,
+      opacity: 0.72,
+    })));
+  }
 
-  // Open-face 4-strip Rim connecting outer perimeter to inner cavity opening
-  if (openSide) {
-    const rPos = [];
-    const rNorm = [];
-    const pushRimQuad = (a, b, c, d, nx, ny, nz) => {
-      rPos.push(...a, ...b, ...c, ...a, ...c, ...d);
-      for (let i = 0; i < 6; i++) rNorm.push(nx, ny, nz);
-    };
-    const [x0, y0, z0] = min;
-    const [x1, y1, z1] = max;
+  // Rim strips on every open face (outer perimeter -> inner cavity opening).
+  // A strip on the edge shared with another open face is skipped (that edge is open through).
+  const rPos = [];
+  const rNorm = [];
+  const pushRimQuad = (a, b, c, d, nx, ny, nz) => {
+    rPos.push(...a, ...b, ...c, ...a, ...c, ...d);
+    for (let i = 0; i < 6; i++) rNorm.push(nx, ny, nz);
+  };
+  const [x0, y0, z0] = min;
+  const [x1, y1, z1] = max;
+  for (const openSide of open) {
     if (openSide === '+z' || openSide === '-z') {
       const z = openSide === '+z' ? z1 : z0;
       const nz = openSide === '+z' ? 1 : -1;
       const q = (a, b, c, d) => openSide === '+z' ? pushRimQuad(a, b, c, d, 0, 0, nz) : pushRimQuad(a, d, c, b, 0, 0, nz);
-      q([x0, y0, z], [x1, y0, z], [ix1, iy0, z], [ix0, iy0, z]);
-      q([x1, y0, z], [x1, y1, z], [ix1, iy1, z], [ix1, iy0, z]);
-      q([x1, y1, z], [x0, y1, z], [ix0, iy1, z], [ix1, iy1, z]);
-      q([x0, y1, z], [x0, y0, z], [ix0, iy0, z], [ix0, iy1, z]);
+      if (!open.has('-y')) q([x0, y0, z], [x1, y0, z], [ix1, iy0, z], [ix0, iy0, z]);
+      if (!open.has('+x')) q([x1, y0, z], [x1, y1, z], [ix1, iy1, z], [ix1, iy0, z]);
+      if (!open.has('+y')) q([x1, y1, z], [x0, y1, z], [ix0, iy1, z], [ix1, iy1, z]);
+      if (!open.has('-x')) q([x0, y1, z], [x0, y0, z], [ix0, iy0, z], [ix0, iy1, z]);
     } else if (openSide === '+y' || openSide === '-y') {
       const y = openSide === '+y' ? y1 : y0;
       const ny = openSide === '+y' ? 1 : -1;
       const q = (a, b, c, d) => openSide === '+y' ? pushRimQuad(a, d, c, b, 0, ny, 0) : pushRimQuad(a, b, c, d, 0, ny, 0);
-      q([x0, y, z0], [x1, y, z0], [ix1, y, iz0], [ix0, y, iz0]);
-      q([x1, y, z0], [x1, y, z1], [ix1, y, iz1], [ix1, y, iz0]);
-      q([x1, y, z1], [x0, y, z1], [ix0, y, iz1], [ix1, y, iz1]);
-      q([x0, y, z1], [x0, y, z0], [ix0, y, iz0], [ix0, y, iz1]);
+      if (!open.has('-z')) q([x0, y, z0], [x1, y, z0], [ix1, y, iz0], [ix0, y, iz0]);
+      if (!open.has('+x')) q([x1, y, z0], [x1, y, z1], [ix1, y, iz1], [ix1, y, iz0]);
+      if (!open.has('+z')) q([x1, y, z1], [x0, y, z1], [ix0, y, iz1], [ix1, y, iz1]);
+      if (!open.has('-x')) q([x0, y, z1], [x0, y, z0], [ix0, y, iz0], [ix0, y, iz1]);
     } else {
       const x = openSide === '+x' ? x1 : x0;
       const nx = openSide === '+x' ? 1 : -1;
       const q = (a, b, c, d) => openSide === '+x' ? pushRimQuad(a, b, c, d, nx, 0, 0) : pushRimQuad(a, d, c, b, nx, 0, 0);
-      q([x, y0, z0], [x, y1, z0], [x, iy1, iz0], [x, iy0, iz0]);
-      q([x, y1, z0], [x, y1, z1], [x, iy1, iz1], [x, iy1, iz0]);
-      q([x, y1, z1], [x, y0, z1], [x, iy0, iz1], [x, iy1, iz1]);
-      q([x, y0, z1], [x, y0, z0], [x, iy0, iz0], [x, iy0, iz1]);
+      if (!open.has('-y')) q([x, y0, z0], [x, y1, z0], [x, iy1, iz0], [x, iy0, iz0]);
+      if (!open.has('+z')) q([x, y1, z0], [x, y1, z1], [x, iy1, iz1], [x, iy1, iz0]);
+      if (!open.has('+y')) q([x, y1, z1], [x, y0, z1], [x, iy0, iz1], [x, iy1, iz1]);
+      if (!open.has('-z')) q([x, y0, z1], [x, y0, z0], [x, iy0, iz0], [x, iy0, iz1]);
     }
+  }
+  if (rPos.length) {
     const rimGeom = new THREE.BufferGeometry();
     rimGeom.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
     rimGeom.setAttribute('normal', new THREE.Float32BufferAttribute(rNorm, 3));
@@ -914,16 +927,17 @@ function buildBoxShellPreview(THREE, part, openFace, openTop, t, tooThick) {
   }
 }
 
-function buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick) {
+function buildGeneralShellPreview(THREE, part, openFaces, t, tooThick) {
   const m = part.mesh;
   if (!m?.positions || !m?.indices) return;
   const pos = m.positions;
   const idx = m.indices;
   const triFaces = m.tri_faces || [];
-  const openIdx = openTop ? (openFace?.faceIndex ?? null) : null;
-  const openN = openFace?.normal || [0, 0, 1];
-  const openPt = openFace?.point || [0, 0, 0];
-  const openD = openPt[0] * openN[0] + openPt[1] * openN[1] + openPt[2] * openN[2];
+  const openIdxSet = new Set(openFaces.map(f => f?.faceIndex).filter(v => v !== null && v !== undefined));
+  const openPlanes = openFaces.filter(f => f && f.normal && f.point).map(f => {
+    const n = f.normal;
+    return { n, d: f.point[0] * n[0] + f.point[1] * n[1] + f.point[2] * n[2] };
+  });
 
   // Smooth vertex normals per unique spatial position so offset stays watertight
   const keyOf = (x, y, z) => `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
@@ -946,15 +960,21 @@ function buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick) {
     const k = keyOf(x, y, z);
     const acc = vNormAcc.get(k) || [0, 0, 1];
     let nx = acc[0], ny = acc[1], nz = acc[2];
-    const onOpenPlane = openTop && Math.abs(x * openN[0] + y * openN[1] + z * openN[2] - openD) < 0.35;
-    if (onOpenPlane) {
-      // Keep vertices on the open face plane flush; offset purely perpendicular to openN
-      const dot = nx * openN[0] + ny * openN[1] + nz * openN[2];
-      nx -= dot * openN[0];
-      ny -= dot * openN[1];
-      nz -= dot * openN[2];
+    for (const pl of openPlanes) {
+      const onOpenPlane = Math.abs(x * pl.n[0] + y * pl.n[1] + z * pl.n[2] - pl.d) < 0.35;
+      if (onOpenPlane) {
+        // Keep vertices on an open face plane flush; offset purely perpendicular to that plane's normal
+        const dot = nx * pl.n[0] + ny * pl.n[1] + nz * pl.n[2];
+        nx -= dot * pl.n[0];
+        ny -= dot * pl.n[1];
+        nz -= dot * pl.n[2];
+      }
     }
-    const len = Math.hypot(nx, ny, nz) || 1;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-6) {
+      innerPos[i * 3] = x; innerPos[i * 3 + 1] = y; innerPos[i * 3 + 2] = z;
+      continue;
+    }
     innerPos[i * 3] = x - (nx / len) * t;
     innerPos[i * 3 + 1] = y - (ny / len) * t;
     innerPos[i * 3 + 2] = z - (nz / len) * t;
@@ -965,7 +985,7 @@ function buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick) {
   const triCount = Math.floor(idx.length / 3);
   for (let ti = 0; ti < triCount; ti++) {
     const a = idx[ti * 3], b = idx[ti * 3 + 1], c = idx[ti * 3 + 2];
-    const isOpenTri = openTop && openIdx !== null && triFaces[ti] === openIdx;
+    const isOpenTri = openIdxSet.has(triFaces[ti]);
     if (isOpenTri) {
       const pairs = [[a, b], [b, c], [c, a]];
       for (const [u, v] of pairs) {
@@ -973,8 +993,8 @@ function buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick) {
         const kv = keyOf(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
         const ek = ku < kv ? ku + '|' + kv : kv + '|' + ku;
         const rec = openEdgeCount.get(ek);
-        if (rec) rec.count++;
-        else openEdgeCount.set(ek, { u, v, count: 1 });
+        if (rec) { rec.count++; rec.faces.add(triFaces[ti]); }
+        else openEdgeCount.set(ek, { u, v, count: 1, faces: new Set([triFaces[ti]]) });
       }
       continue;
     }
@@ -993,10 +1013,10 @@ function buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick) {
     metalness: 0.05,
     side: THREE.DoubleSide,
   });
-  shellPreviewGroup.add(new THREE.Mesh(innerGeom, innerMat));
+  if (innerIdx.length) shellPreviewGroup.add(new THREE.Mesh(innerGeom, innerMat));
 
-  // Build rim quads around open-face boundary edges
-  if (openTop && openEdgeCount.size) {
+  // Build rim quads around open-face boundary edges (edges shared by two open faces are open through)
+  if (openEdgeCount.size) {
     const rPos = [];
     const rimEdgePts = [];
     for (const rec of openEdgeCount.values()) {
@@ -1031,6 +1051,92 @@ function buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick) {
       })));
     }
   }
+}
+
+// Highlight every selected open face (orange) on top of the live preview
+function addShellOpenFaceHighlights(THREE, part, openFaces) {
+  const m = part.mesh;
+  if (!m?.positions || !m?.indices || !openFaces.length) return;
+  const triFaces = m.tri_faces || [];
+  for (const f of openFaces) {
+    if (f.faceIndex === null || f.faceIndex === undefined) continue;
+    const verts = [];
+    const n = f.normal || [0, 0, 1];
+    const off = 0.15;
+    for (let ti = 0; ti < triFaces.length; ti++) {
+      if (triFaces[ti] !== f.faceIndex) continue;
+      for (let k = 0; k < 3; k++) {
+        const vi = m.indices[ti * 3 + k] * 3;
+        verts.push(m.positions[vi] + n[0] * off, m.positions[vi + 1] + n[1] * off, m.positions[vi + 2] + n[2] * off);
+      }
+    }
+    if (!verts.length) continue;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.2,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.renderOrder = 5;
+    mesh.name = 'v014-shell-open-face';
+    shellPreviewGroup.add(mesh);
+    const eg = new THREE.EdgesGeometry(g, 20);
+    const line = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: 0xea580c, depthTest: false, transparent: true, opacity: 0.95 }));
+    line.renderOrder = 6;
+    shellPreviewGroup.add(line);
+  }
+}
+
+function shellFaceLabel(part, f) {
+  const n = f?.normal;
+  if (n) {
+    if (n[2] > 0.9) return 'Top';
+    if (n[2] < -0.9) return 'Bottom';
+    if (n[1] < -0.9) return 'Front';
+    if (n[1] > 0.9) return 'Back';
+    if (n[0] > 0.9) return 'Right';
+    if (n[0] < -0.9) return 'Left';
+  }
+  return `Face #${f?.faceIndex ?? '?'}`;
+}
+
+function updateShellOpenFacesUi() {
+  if (!shellState) return;
+  const faces = shellOpenFaces();
+  const cnt = document.getElementById('v-sh-open-count');
+  if (cnt) cnt.textContent = faces.length === 1 ? '1 face selected' : `${faces.length} faces selected`;
+  const chips = document.getElementById('v-sh-open-chips');
+  if (chips) {
+    const part = bridge?.getState?.()?.parts?.find(p => p.id === shellState.partId);
+    chips.innerHTML = faces.map((f, i) => `<span class="v-sh-chip" data-i="${i}" title="Click to deselect this face">${escapeHtml(shellFaceLabel(part, f))} <b>×</b></span>`).join('');
+    chips.querySelectorAll('.v-sh-chip').forEach(ch => {
+      ch.onclick = () => {
+        if (!shellState) return;
+        const i = Number(ch.dataset.i);
+        shellState.openFaces.splice(i, 1);
+        syncShellOpenCompat();
+        updateShellOpenFacesUi();
+        renderShellPreview();
+      };
+    });
+  }
+  const clr = document.getElementById('v-sh-open-clear');
+  if (clr) clr.disabled = faces.length === 0;
+}
+
+// Keep legacy single-face fields in sync for any older readers
+function syncShellOpenCompat() {
+  if (!shellState) return;
+  const faces = shellOpenFaces();
+  shellState.openTop = faces.length > 0;
+  shellState.openFace = faces.length ? faces[faces.length - 1] : (shellState.openFace || null);
 }
 
 function renderShellPreview() {
@@ -1069,17 +1175,17 @@ function renderShellPreview() {
   }
 
   const t = Math.max(0.2, Math.min(Number.isFinite(rawT) ? rawT : defaultShellThicknessMm(), maxSafe * 0.96));
-  const openTop = !!shellState.openTop;
-  const openFace = shellState.openFace || getActiveFaceOrTop(part.id);
-  const openIdx = openTop ? (openFace?.faceIndex ?? null) : null;
+  const openFaces = shellOpenFaces().filter(f => !f.partId || f.partId === part.id);
+  const openIdxSet = new Set(openFaces.map(f => f.faceIndex));
+  const anyOpen = openFaces.length > 0;
 
-  // 1. Outer shell mesh (original mesh minus open face triangles)
+  // 1. Outer shell mesh (original mesh minus all open face triangles)
   const m = part.mesh;
   const triFaces = m.tri_faces || [];
   const outerIndices = [];
   const triCount = Math.floor(m.indices.length / 3);
   for (let ti = 0; ti < triCount; ti++) {
-    if (openTop && openIdx !== null && triFaces[ti] === openIdx) continue;
+    if (anyOpen && openIdxSet.has(triFaces[ti])) continue;
     outerIndices.push(m.indices[ti * 3], m.indices[ti * 3 + 1], m.indices[ti * 3 + 2]);
   }
   const outerGeom = new THREE.BufferGeometry();
@@ -1095,7 +1201,7 @@ function renderShellPreview() {
     ? bridge.makePartMaterial(part)
     : new THREE.MeshStandardMaterial({ color: part.color || '#60a5fa', roughness: 0.45, metalness: 0.08 });
   if (tooThick && outerMat.emissive) outerMat.emissive.setHex(0x7f1d1d);
-  if (!openTop) {
+  if (!anyOpen) {
     outerMat.transparent = true;
     outerMat.opacity = 0.36;
     outerMat.depthWrite = false;
@@ -1112,12 +1218,96 @@ function renderShellPreview() {
     })));
   }
 
-  // 2. Inner hollow cavity + open-face rim
+  // 2. Inner hollow cavity + open-face rims
   if (isAxisAlignedBoxPart(part)) {
-    buildBoxShellPreview(THREE, part, openFace, openTop, t, tooThick);
+    buildBoxShellPreview(THREE, part, openFaces, t, tooThick);
   } else {
-    buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick);
+    buildGeneralShellPreview(THREE, part, openFaces, t, tooThick);
   }
+
+  // 3. Orange highlight on every selected open face
+  addShellOpenFaceHighlights(THREE, part, openFaces);
+  updateShellOpenFacesUi();
+}
+
+// Pick a part face under the pointer, including the shell target whose original mesh is hidden during preview
+function pickShellFaceAtEvent(e) {
+  const THREE = bridge?.THREE;
+  const C = window.ChipCAD;
+  if (!THREE || !C?.renderer || !C?.camera || !C.getPartMeshes) return null;
+  const rect = C.renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(ndc, C.camera);
+  const pm = C.getPartMeshes();
+  const meshes = [];
+  const owner = new Map();
+  for (const [pid, entry] of pm.entries()) {
+    if (!entry?.mesh) continue;
+      const isShellHidden = shellState && shellState.hiddenPartId === pid;
+    if (!entry.mesh.visible && !isShellHidden) continue;
+    meshes.push(entry.mesh);
+    owner.set(entry.mesh, pid);
+  }
+  // Raycaster skips invisible objects; briefly include the hidden shell target
+  const hid = shellState?.hiddenPartId ? pm.get(shellState.hiddenPartId)?.mesh : null;
+  const wasVisible = hid ? hid.visible : true;
+  if (hid) hid.visible = true;
+  let hits;
+  try { hits = rc.intersectObjects(meshes, false); } finally { if (hid) hid.visible = wasVisible; }
+  const secClip = window.ChipCADSection && window.ChipCADSection.isClipped;
+  const hit = secClip ? hits.find(h => !secClip(h.point)) : hits[0];
+  if (!hit || hit.faceIndex == null) return null;
+  const pid = owner.get(hit.object) || hit.object.userData?.partId;
+  const entry = pm.get(pid);
+  if (!entry || !entry.triFaces) return null;
+  const faceIndex = entry.triFaces[hit.faceIndex];
+  const part = bridge.getState()?.parts?.find(p => p.id === pid);
+  const face = part?.faces?.find(f => f.index === faceIndex) || null;
+  return {
+    partId: pid,
+    faceIndex,
+    point: face?.centroid ? [...face.centroid] : [hit.point.x, hit.point.y, hit.point.z],
+    hitPoint: [hit.point.x, hit.point.y, hit.point.z],
+    normal: face?.normal ? [...face.normal] : [0, 0, 1],
+  };
+}
+
+function shellFaceFromPick(pick) {
+  const part = bridge.getState()?.parts?.find(p => p.id === pick.partId);
+  const face = part?.faces?.find(f => f.index === pick.faceIndex);
+  return {
+    partId: pick.partId,
+    faceIndex: pick.faceIndex,
+    point: face?.centroid ? [...face.centroid] : [...(pick.point || [0, 0, 0])],
+    normal: face?.normal ? [...face.normal] : [...(pick.normal || [0, 0, 1])],
+  };
+}
+
+// Toggle / add a clicked face while the Shell HUD is open. Returns true if handled.
+function handleShellFaceClick(pick) {
+  if (!shellState || !pick || pick.faceIndex === null || pick.faceIndex === undefined) return false;
+  if (!Array.isArray(shellState.openFaces)) shellState.openFaces = [];
+  const f = shellFaceFromPick(pick);
+  if (pick.partId !== shellState.partId) {
+    // Clicked a face on a different part: switch target and start with that face
+    if (shellState.hiddenPartId) restoreHiddenShellPart(shellState.hiddenPartId);
+    shellState.hiddenPartId = null;
+    shellState.partId = pick.partId;
+    shellState.openFaces = [f];
+    const partEl = document.getElementById('v-sh-part');
+    if (partEl) partEl.value = pick.partId;
+  } else {
+    const idx = shellState.openFaces.findIndex(x => x.faceIndex === f.faceIndex);
+    if (idx >= 0) shellState.openFaces.splice(idx, 1);
+    else shellState.openFaces.push(f);
+  }
+  syncShellOpenCompat();
+  updateShellOpenFacesUi();
+  renderShellPreview();
+  const n = shellState.openFaces.length;
+  bridge.setHint(`Shell: ${n === 1 ? '1 open face' : n + ' open faces'} — Click faces to add/remove · Wheel adjusts wall · Click empty space to apply · Esc cancels`);
+  return true;
 }
 
 function openShellHud() {
@@ -1135,14 +1325,20 @@ function openShellHud() {
     return;
   }
 
-  const openFace = (selFace && selFace.partId === targetPart.id)
-    ? {
-        partId: selFace.partId,
-        faceIndex: selFace.faceIndex,
-        point: selFace.face?.centroid || bridge.getLastFacePick()?.point || getActiveFaceOrTop(targetPart.id)?.point,
-        normal: selFace.face?.normal || bridge.getLastFacePick()?.normal || [0, 0, 1],
-      }
-    : getActiveFaceOrTop(targetPart.id);
+  // Seed open faces: the pre-selected face if there is one, otherwise the last picked / top face (previous default)
+  let seed = null;
+  if (selFace && selFace.partId === targetPart.id && selFace.face) {
+    seed = shellFaceFromPick({
+      partId: selFace.partId,
+      faceIndex: selFace.faceIndex,
+      point: selFace.face?.centroid || bridge.getLastFacePick()?.point,
+      normal: selFace.face?.normal || [0, 0, 1],
+    });
+  } else {
+    const d = getActiveFaceOrTop(targetPart.id);
+    if (d) seed = shellFaceFromPick(d);
+  }
+  const initOpenFaces = seed ? [seed] : [];
 
   const maxSafe = maxSafeShellThicknessMm(targetPart);
   const initMm = Math.min(defaultShellThicknessMm(), maxSafe * 0.8);
@@ -1151,20 +1347,21 @@ function openShellHud() {
     ? `<input type="hidden" id="v-sh-part" value="${escapeHtml(targetPart.id)}"/>`
     : `<div class="hud-row"><label class="hud-label">Part</label><select id="v-sh-part" class="v-in">${partOptionsHtml(targetPart.id)}</select></div>`;
 
-  bridge.setHint(`Shell (${targetPart.name}): Wall ${fmtShellThickness(initMm)} — Wheel adjusts · Click away to apply · Esc cancels`);
+  bridge.setHint(`Shell (${targetPart.name}): Click faces to add/remove open faces · Wheel adjusts wall · Click empty space to apply · Esc cancels`);
   showHud(title, `
     ${partRowHtml}
     <div class="hud-row"><label class="hud-label">Wall Thick</label><input id="v-sh-t" class="v-in" value="${escapeHtml(fmtShellThickness(initMm))}"/></div>
     <div id="v-sh-warn" class="hud-warn hidden" style="color:#dc2626;font-size:11.5px;margin:2px 0 6px;line-height:1.3"></div>
-    <label class="check-label"><input id="v-sh-open" type="checkbox" checked/> Open Top / Clicked Face</label>
-    <div style="font-size:11px;opacity:0.72;margin:4px 0 8px">Wheel adjusts · Click away to apply · Esc cancels</div>
+    <div class="hud-row v-sh-open-row"><label class="hud-label">Open Faces</label><span id="v-sh-open-count" class="v-sh-open-count">0 faces selected</span><button id="v-sh-open-clear" class="hud-btn v-sh-open-clear" type="button" title="Clear all open faces (closed hollow shell)">Clear</button></div>
+    <div id="v-sh-open-chips" class="v-sh-open-chips"></div>
+    <div class="v-sh-open-hint">Click faces to remove (0 = closed hollow shell)</div>
+    <div style="font-size:11px;opacity:0.72;margin:4px 0 8px">Wheel adjusts · Click empty space to apply · Esc cancels</div>
     <div style="display:flex;gap:6px">
       <button id="v-sh-cancel" class="hud-btn" style="flex:1">Cancel</button>
       <button id="v-sh-go" class="hud-btn primary" style="flex:2">Apply Shell</button>
     </div>
   `, () => {
     const tInput = document.getElementById('v-sh-t');
-    const openChk = document.getElementById('v-sh-open');
     const partEl = document.getElementById('v-sh-part');
 
     let shellCommitting = false;
@@ -1178,17 +1375,19 @@ function openShellHud() {
       }
       shellCommitting = true;
       try {
-        const openTop = !!shellState.openTop;
-        const face = openTop ? (shellState.openFace || getActiveFaceOrTop(pid)) : null;
+        const faces = shellOpenFaces().filter(f => !f.partId || f.partId === pid);
+        const pts = faces.map(f => f.point);
         const res = await bridge.apiCall(`/api/parts/${pid}/shell`, {
           method: 'POST',
-          body: { open_face_points: face ? [face.point] : [], thickness: t },
+          body: { open_face_points: pts, thickness: t },
         });
         if (res) {
           clearShellPreview();
           hideHud();
           bridge.setTool('select');
-          bridge.showToast(`Shelled part to ${fmtShellThickness(t)} wall`);
+          bridge.showToast(pts.length
+            ? `Shelled part to ${fmtShellThickness(t)} wall (${pts.length} open ${pts.length === 1 ? 'face' : 'faces'})`
+            : `Shelled part to ${fmtShellThickness(t)} wall (closed hollow)`);
           return true;
         }
         return false;
@@ -1237,7 +1436,7 @@ function openShellHud() {
       shellState.thicknessMm = next;
       if (tInput) tInput.value = fmtShellThickness(next);
       renderShellPreview();
-      bridge.setHint(`Shell: Wall ${fmtShellThickness(next)} (Wheel adjusts · Click away to apply · Shift fine · Ctrl coarse · Esc cancels)`);
+      bridge.setHint(`Shell: Wall ${fmtShellThickness(next)} (Wheel adjusts · Click faces to add/remove · Click empty space to apply · Shift fine · Ctrl coarse · Esc cancels)`);
     };
 
     const onKeyDown = (e) => {
@@ -1253,34 +1452,64 @@ function openShellHud() {
       }
     };
 
+    // Face picking while the Shell HUD is open (capture phase, before the click-away auto-apply)
+    let downXY = null;
+    const canvas = window.ChipCAD?.renderer?.domElement || null;
+    const onPtrDown = (e) => {
+      if (e.button === 0 && e.target === canvas) downXY = { x: e.clientX, y: e.clientY };
+      else if (e.target !== canvas) downXY = null;
+    };
+    const onPtrUp = (e) => {
+      if (!shellState || e.button !== 0) return;
+      if (e.target !== canvas) return;
+      const d = downXY ? Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y) : 0;
+      downXY = null;
+      if (d >= 5) return; // orbit / drag
+      const pick = pickShellFaceAtEvent(e);
+      if (!pick) return; // empty space: let click-away apply the shell
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handleShellFaceClick(pick);
+    };
+
     shellState = {
       partId: targetPart.id,
-      openFace,
-      openTop: true,
+      openFaces: initOpenFaces,
+      openFace: initOpenFaces[0] || null,
+      openTop: initOpenFaces.length > 0,
       thicknessMm: initMm,
       fromFaceSelection: hasPreselected,
       hiddenPartId: null,
       wheelHandler: onWheel,
       keyHandler: onKeyDown,
+      ptrDownHandler: onPtrDown,
+      ptrUpHandler: onPtrUp,
       commit: commitShell,
       cancel: cancelShell,
     };
 
     window.addEventListener('wheel', onWheel, { passive: false, capture: true });
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPtrDown, true);
+    window.addEventListener('pointerup', onPtrUp, true);
 
     tInput?.addEventListener('input', syncFromInput);
     tInput?.addEventListener('change', syncFromInput);
-    openChk?.addEventListener('change', () => {
+    const clr = document.getElementById('v-sh-open-clear');
+    if (clr) clr.onclick = () => {
       if (!shellState) return;
-      shellState.openTop = !!openChk.checked;
+      shellState.openFaces = [];
+      syncShellOpenCompat();
+      updateShellOpenFacesUi();
       renderShellPreview();
-    });
+    };
     if (partEl && partEl.tagName === 'SELECT') {
       partEl.addEventListener('change', () => {
         if (!shellState) return;
         shellState.partId = partEl.value;
-        shellState.openFace = getActiveFaceOrTop(partEl.value);
+        const d = getActiveFaceOrTop(partEl.value);
+        shellState.openFaces = d ? [shellFaceFromPick(d)] : [];
+        syncShellOpenCompat();
         renderShellPreview();
       });
     }
@@ -1305,6 +1534,9 @@ window.ChipCADShell = {
     partId: shellState.partId,
     thicknessMm: shellState.thicknessMm,
     openTop: shellState.openTop,
+    openFaces: shellOpenFaces().map(f => ({ faceIndex: f.faceIndex, point: f.point, normal: f.normal })),
+    openFaceCount: shellOpenFaces().length,
+    highlightCount: shellPreviewGroup ? shellPreviewGroup.children.filter(c => c.name === 'v014-shell-open-face').length : 0,
     fromFaceSelection: shellState.fromFaceSelection,
     hasPreview: !!(shellPreviewGroup && shellPreviewGroup.children.length > 0),
     hiddenOriginal: !!(shellState.hiddenPartId && bridge?.getPartMeshEntry?.(shellState.hiddenPartId)?.mesh?.visible === false),
@@ -2200,10 +2432,8 @@ async function openDrawingsModal() {
 // VIEWPORT CLICK & VCB HANDLERS FOR v0.1.4 TOOLS
 // ============================================================================
 async function handleViewportClick(tool, facePick, worldPt) {
-  if (tool === 'shell' && facePick && shellState) {
-    shellState.partId = facePick.partId;
-    shellState.openFace = facePick;
-    renderShellPreview();
+  if (tool === 'shell' && shellState) {
+    // Face clicks are handled by the Shell capture-phase pointer handler (multi-face toggle)
     return true;
   }
   if (tool === 'hole_wizard' && facePick) {
