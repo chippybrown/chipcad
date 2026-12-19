@@ -349,6 +349,10 @@ body { display: flex; flex-direction: column; }
 .hidden { display: none !important; }
 
 #viewcube-canvas { width: 110px; height: 110px; display: block; cursor: pointer; }
+/* CC-119: drag the ViewCube to orbit */
+#viewcube-canvas { cursor: grab; touch-action: none; }
+#viewcube-canvas.vc-dragging, body.vc-orbiting, body.vc-orbiting * { cursor: grabbing !important; }
+body.vc-orbiting { user-select: none; }
 
 .ver-btn {
   display: inline-flex;

@@ -2094,6 +2094,94 @@ vcCanvas.addEventListener('click', (e) => {
   }
 });
 
+// CC-119: Click-and-drag the ViewCube to orbit the viewport (Fusion / SolidWorks style).
+// Left pointerdown captures the pointer; once movement reaches >= 5px the drag orbits the camera
+// around controls.target with the same orbit math as the viewport (world-Z yaw + camera-right pitch,
+// clamped away from the poles). A release that moved < 5px is still a normal snap click on the
+// face / edge / corner under the pointer; after a drag the click is swallowed so the camera stays
+// exactly where it was dragged. Release / cancel / lost capture always end the drag.
+const VC_DRAG_PX = 5;
+let vcDrag = null; // { pointerId, startX, startY, lastX, lastY, dragged }
+let vcSuppressClick = false;
+
+function vcOrbitByPixels(dx, dy) {
+  const pivot = controls.target;
+  const yaw = -dx * 0.0065;
+  const pitch = -dy * 0.0065;
+  const camOff = camera.position.clone().sub(pivot);
+  camOff.applyQuaternion(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw));
+
+  const forward = controls.target.clone().sub(camera.position).normalize();
+  let right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 0, 1));
+  if (right.lengthSq() < 1e-4) right.set(1, 0, 0);
+  right.normalize();
+  const dist = Math.max(camOff.length(), 1e-3);
+  const curEl = Math.asin(THREE.MathUtils.clamp(camOff.z / dist, -0.999, 0.999));
+  const nextEl = THREE.MathUtils.clamp(curEl - pitch, -Math.PI * 0.492, Math.PI * 0.492);
+  camOff.applyQuaternion(new THREE.Quaternion().setFromAxisAngle(right, -(nextEl - curEl)));
+
+  camera.position.copy(pivot).add(camOff);
+  camera.up.set(0, 0, 1);
+  camera.lookAt(controls.target);
+}
+
+function vcEndDrag(e) {
+  if (!vcDrag) return;
+  if (e && e.pointerId !== undefined && e.pointerId !== vcDrag.pointerId) return;
+  const pid = vcDrag.pointerId;
+  if (vcDrag.dragged) vcSuppressClick = true;
+  vcDrag = null;
+  vcCanvas.classList.remove('vc-dragging');
+  document.body.classList.remove('vc-orbiting');
+  try { if (vcCanvas.hasPointerCapture && vcCanvas.hasPointerCapture(pid)) vcCanvas.releasePointerCapture(pid); } catch (_) {}
+}
+
+vcCanvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.isPrimary === false) return;
+  vcEndDrag(null);
+  vcSuppressClick = false;
+  vcDrag = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY, dragged: false };
+  try { vcCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  e.preventDefault();
+});
+
+function vcDragMove(e) {
+  if (!vcDrag || e.pointerId !== vcDrag.pointerId) return;
+  if (e.pointerType === 'mouse' && e.buttons !== undefined && (e.buttons & 1) === 0) { vcEndDrag(e); return; } // button released unseen
+  if (!vcDrag.dragged) {
+    if (Math.hypot(e.clientX - vcDrag.startX, e.clientY - vcDrag.startY) < VC_DRAG_PX) return;
+    vcDrag.dragged = true;
+    camAnim = null; // stop any running snap animation
+    vcCanvas.classList.add('vc-dragging');
+    document.body.classList.add('vc-orbiting');
+    // start from the pointerdown point so the full travel is applied
+    vcDrag.lastX = vcDrag.startX;
+    vcDrag.lastY = vcDrag.startY;
+  }
+  const dx = e.clientX - vcDrag.lastX;
+  const dy = e.clientY - vcDrag.lastY;
+  vcDrag.lastX = e.clientX;
+  vcDrag.lastY = e.clientY;
+  if (dx === 0 && dy === 0) return;
+  camAnim = null;
+  vcOrbitByPixels(dx, dy);
+  updateNavWidget(); // ViewCube rotates live with the viewport
+}
+vcCanvas.addEventListener('pointermove', vcDragMove);
+window.addEventListener('pointermove', vcDragMove, true);
+window.addEventListener('pointerup', vcEndDrag, true);
+window.addEventListener('pointercancel', vcEndDrag, true);
+vcCanvas.addEventListener('lostpointercapture', vcEndDrag);
+window.addEventListener('blur', () => vcEndDrag(null));
+
+vcCanvas.addEventListener('click', (e) => {
+  if (vcSuppressClick) {
+    vcSuppressClick = false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+
 
 function updateNavWidget() {
   // Sync chamfered ViewCube camera to main camera direction
