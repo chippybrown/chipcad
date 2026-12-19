@@ -224,7 +224,7 @@ if (!window.SketchUpInference) {
 
       if (appState && Array.isArray(appState.parts)) {
         for (const part of appState.parts) {
-          if (!part.visible || !partMeshes.has(part.id)) continue;
+          if (!partShown(part) || !partMeshes.has(part.id)) continue;
           const partSegs = segments.filter(s => s.partId === part.id && !s.isSplitLoop);
           for (const f of (part.faces || [])) {
             if (!f.normal || !f.centroid) continue;
@@ -2468,7 +2468,7 @@ function rebuildSnapCache() {
   // Face centers: centroid of each planar B-rep face (projected onto the face plane).
   if (appState) {
     for (const part of appState.parts) {
-      if (!part.visible || !partMeshes.has(part.id)) continue;
+      if (!partShown(part) || !partMeshes.has(part.id)) continue;
       for (const f of part.faces || []) {
         if (!f.normal || !f.centroid) continue;
         snapFaceCenters.push({
@@ -5141,7 +5141,7 @@ function getLiveDimItems() {
   if (!prefs.showLiveDims && !editingRecs.length) return [];
   if (ppDrag || moveState || rotState || !appState) return [];
   const items = [];
-  const part = (!selectedPartId) ? null : appState.parts.find(p => p.id === selectedPartId && p.visible && !p.error);
+  const part = (!selectedPartId) ? null : appState.parts.find(p => p.id === selectedPartId && partShown(p) && !p.error);
   if (part && prefs.showLiveDims) {
     for (const axis of ['x', 'y', 'z']) {
       const key = 'live:' + part.id + ':' + axis;
@@ -6734,7 +6734,7 @@ function rebuildScene() {
 
   if (!appState) return;
   for (const part of appState.parts) {
-    if (!part.visible || !part.mesh) continue;
+    if (!partShown(part) || !part.mesh) continue;
     const rbMesh = window.ChipCADHistory ? window.ChipCADHistory.previewMeshFor(part.id) : null;
     const m = rbMesh || part.mesh;
     const geom = new THREE.BufferGeometry();
@@ -6824,6 +6824,8 @@ function replicaCount(part) {
   if (typeof part.replica_count === 'number' && part.replica_count > 0) return part.replica_count;
   return appState.parts.filter(p => p.replica_group === part.replica_group).length;
 }
+hierInitHeaderButton();
+
 function isLinkedReplica(part) { return replicaCount(part) >= 2; }
 async function makePartUnique(partId) {
   const ok = await apiCall(`/api/parts/${partId}/make_unique`, { method: 'POST', body: {} });
@@ -7136,12 +7138,467 @@ function cc71SelectForRightClick(e) {
   window.addEventListener('blur', () => closePartContextMenu());
 })();
 
+
+// ===================== CC-73: Parts tree — nested assemblies & subparts =====================
+// Hierarchy lives in scene_meta.partHierarchy (saved inside the .chipcad project) with a
+// localStorage mirror as a fallback. Keys: "p:<partId>" for parts, "a:<assemblyId>" for assemblies.
+const HIER_LS_KEY = 'chipcad.partHierarchy';
+let hier = { parents: {}, assemblies: [], collapsed: {}, hidden: {} };
+let hierLoadedFrom = null; // signature of last loaded meta to avoid re-parsing every applyState
+let hierDragKey = null;
+let hierGroupSel = new Set();
+
+const pk = (id) => 'p:' + id;
+const ak = (id) => 'a:' + id;
+const isAsmKey = (k) => typeof k === 'string' && k.startsWith('a:');
+
+function hierAsm(key) { return hier.assemblies.find(a => ak(a.id) === key) || null; }
+function hierPartOf(key) { return appState?.parts.find(p => pk(p.id) === key) || null; }
+function hierName(key) { const a = hierAsm(key); if (a) return a.name; const p = hierPartOf(key); return p ? p.name : ''; }
+function hierExists(key) { return isAsmKey(key) ? !!hierAsm(key) : !!hierPartOf(key); }
+
+function hierNormalize() {
+  if (!hier || typeof hier !== 'object') hier = {};
+  hier.parents = (hier.parents && typeof hier.parents === 'object') ? hier.parents : {};
+  hier.assemblies = Array.isArray(hier.assemblies) ? hier.assemblies.filter(a => a && a.id) : [];
+  hier.collapsed = (hier.collapsed && typeof hier.collapsed === 'object') ? hier.collapsed : {};
+  hier.hidden = (hier.hidden && typeof hier.hidden === 'object') ? hier.hidden : {};
+  for (const a of hier.assemblies) { if (a.parentId) hier.parents[ak(a.id)] = a.parentId; }
+}
+
+// Drop references to parts/assemblies that no longer exist, and break cycles.
+function hierPrune() {
+  hierNormalize();
+  for (const k of Object.keys(hier.parents)) {
+    const par = hier.parents[k];
+    if (!hierExists(k) || !par || !hierExists(par) || par === k) { delete hier.parents[k]; continue; }
+    let cur = par, guard = 0, bad = false;
+    while (cur && guard++ < 1000) { if (cur === k) { bad = true; break; } cur = hier.parents[cur]; }
+    if (bad || guard >= 1000) delete hier.parents[k];
+  }
+  for (const a of hier.assemblies) a.parentId = hier.parents[ak(a.id)] || null;
+  for (const k of Object.keys(hier.collapsed)) if (!hierExists(k)) delete hier.collapsed[k];
+  for (const k of Object.keys(hier.hidden)) if (!hierExists(k)) delete hier.hidden[k];
+}
+
+function hierParent(key) { return hier.parents[key] || null; }
+function hierChildren(key) {
+  const out = [];
+  for (const a of hier.assemblies) if ((hier.parents[ak(a.id)] || null) === key) out.push(ak(a.id));
+  for (const p of (appState?.parts || [])) if ((hier.parents[pk(p.id)] || null) === key) out.push(pk(p.id));
+  return out;
+}
+function hierDescendants(key) {
+  const out = [];
+  const stack = [...hierChildren(key)];
+  while (stack.length) { const k = stack.shift(); out.push(k); stack.unshift(...hierChildren(k)); }
+  return out;
+}
+function hierSubtreePartIds(key) {
+  const ids = [];
+  if (!isAsmKey(key)) { const p = hierPartOf(key); if (p) ids.push(p.id); }
+  for (const d of hierDescendants(key)) if (!isAsmKey(d)) { const p = hierPartOf(d); if (p) ids.push(p.id); }
+  return ids;
+}
+function hierIsAncestorOrSelf(anc, key) {
+  let cur = key, guard = 0;
+  while (cur && guard++ < 1000) { if (cur === anc) return true; cur = hier.parents[cur]; }
+  return false;
+}
+function hierDepth(key) { let d = 0, cur = hier.parents[key]; while (cur && d < 100) { d++; cur = hier.parents[cur]; } return d; }
+
+// ---- group visibility (eye on a parent / assembly hides its whole subtree) ----
+function hierHiddenByGroup(key) {
+  let cur = key, guard = 0;
+  while (cur && guard++ < 1000) { if (hier.hidden[cur]) return true; cur = hier.parents[cur]; }
+  return false;
+}
+function partShown(part) {
+  if (!part || !part.visible) return false;
+  if (!hier.hidden || !Object.keys(hier.hidden).length) return true;
+  return !hierHiddenByGroup(pk(part.id));
+}
+function hierNodeShown(key) {
+  if (hierHiddenByGroup(key)) return false;
+  if (isAsmKey(key)) return hierSubtreePartIds(key).some(id => { const p = appState.parts.find(q => q.id === id); return p && p.visible; }) || hierSubtreePartIds(key).length === 0;
+  const p = hierPartOf(key); return !!(p && p.visible);
+}
+
+// ---- persistence ----
+function hierSerialize() {
+  hierPrune();
+  return {
+    parents: { ...hier.parents },
+    assemblies: hier.assemblies.map(a => ({ id: a.id, name: a.name, parentId: hier.parents[ak(a.id)] || null })),
+    collapsed: { ...hier.collapsed },
+    hidden: { ...hier.hidden },
+  };
+}
+function hierSave() {
+  const data = hierSerialize();
+  try { localStorage.setItem(HIER_LS_KEY, JSON.stringify(data)); } catch (_) {}
+  if (!appState) return Promise.resolve();
+  const cur = (appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
+  cur.partHierarchy = data;
+  appState.scene_meta = cur;
+  hierLoadedFrom = JSON.stringify(data);
+  return fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) }).catch(() => {});
+}
+function hierLoadFromState() {
+  if (!appState) return;
+  const m = appState.scene_meta && appState.scene_meta.partHierarchy;
+  if (m && typeof m === 'object') {
+    const sig = JSON.stringify(m);
+    if (sig !== hierLoadedFrom) { hier = JSON.parse(sig); hierLoadedFrom = sig; hierNormalize(); }
+  } else if (hierLoadedFrom !== 'none') {
+    // Server has no hierarchy for this scene: only fall back to localStorage if it matches existing parts.
+    hierLoadedFrom = 'none';
+    let ls = null;
+    try { ls = JSON.parse(localStorage.getItem(HIER_LS_KEY) || 'null'); } catch (_) {}
+    const ids = new Set((appState.parts || []).map(p => pk(p.id)));
+    const asmIds = new Set(((ls && ls.assemblies) || []).map(a => ak(a.id)));
+    const fits = ls && ls.parents && Object.keys(ls.parents).length &&
+      Object.entries(ls.parents).every(([c, p]) => (ids.has(c) || asmIds.has(c)) && (ids.has(p) || asmIds.has(p)));
+    hier = fits ? ls : { parents: {}, assemblies: [], collapsed: {}, hidden: {} };
+    hierNormalize();
+  }
+  hierPrune();
+}
+
+// ---- mutations ----
+function hierSetParent(key, parentKey) {
+  if (!hierExists(key)) return false;
+  if (parentKey) {
+    if (!hierExists(parentKey)) return false;
+    if (hierIsAncestorOrSelf(key, parentKey)) return false; // self or own descendant
+    hier.parents[key] = parentKey;
+    delete hier.collapsed[parentKey];
+  } else {
+    delete hier.parents[key];
+  }
+  const a = hierAsm(key); if (a) a.parentId = parentKey || null;
+  hierSave();
+  renderPartsList(); rebuildScene();
+  return true;
+}
+function hierNewAssembly(parentKey = null, name = null) {
+  const n = hier.assemblies.length + 1;
+  const id = 'asm' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
+  const asm = { id, name: name || ('Assembly ' + n), parentId: parentKey || null };
+  hier.assemblies.push(asm);
+  if (parentKey) { hier.parents[ak(id)] = parentKey; delete hier.collapsed[parentKey]; }
+  hierSave(); renderPartsList();
+  const row = partsListEl.querySelector('.asm-row[data-key="' + ak(id) + '"] .part-name');
+  if (row) hierStartAsmRename(asm, row);
+  return asm;
+}
+function hierDeleteAssembly(key) {
+  const a = hierAsm(key); if (!a) return;
+  const up = hier.parents[key] || null;
+  for (const c of hierChildren(key)) { if (up) hier.parents[c] = up; else delete hier.parents[c]; const ca = hierAsm(c); if (ca) ca.parentId = up; }
+  delete hier.parents[key]; delete hier.collapsed[key]; delete hier.hidden[key];
+  hier.assemblies = hier.assemblies.filter(x => x !== a);
+  hierSave(); renderPartsList(); rebuildScene();
+}
+async function hierSetVisibleMany(ids, visible) {
+  let changed = false;
+  for (const id of ids) {
+    const p = appState?.parts.find(q => q.id === id);
+    if (p && !!p.visible !== !!visible) {
+      await fetch('/api/parts/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visible: !!visible }) });
+      changed = true;
+    }
+  }
+  if (changed) { const st = await (await fetch('/api/state')).json(); applyState(st); }
+}
+async function hierToggleEye(key) {
+  const ids = hierSubtreePartIds(key);
+  const shown = hierNodeShown(key);
+  if (shown) {
+    if (hierChildren(key).length || isAsmKey(key)) hier.hidden[key] = true;
+    else { const p = hierPartOf(key); if (p) await hierSetVisibleMany([p.id], false); }
+  } else {
+    // show: clear group-hidden on this node and its ancestors, and make subtree parts visible
+    let cur = key, guard = 0;
+    while (cur && guard++ < 1000) { delete hier.hidden[cur]; cur = hier.parents[cur]; }
+    for (const d of hierDescendants(key)) delete hier.hidden[d];
+    await hierSetVisibleMany(ids, true);
+  }
+  hierSave(); renderPartsList(); rebuildScene();
+}
+async function hierIsolate(key) {
+  const keep = new Set(hierSubtreePartIds(key));
+  let cur = key, guard = 0;
+  while (cur && guard++ < 1000) { delete hier.hidden[cur]; cur = hier.parents[cur]; }
+  for (const d of hierDescendants(key)) delete hier.hidden[d];
+  for (const id of keep) { const p = appState.parts.find(q => q.id === id); if (p) { /* keep */ } }
+  const hide = appState.parts.filter(p => !keep.has(p.id)).map(p => p.id);
+  await hierSetVisibleMany([...keep], true);
+  await hierSetVisibleMany(hide, false);
+  hierSave(); renderPartsList(); rebuildScene();
+  showToast('Isolated ' + hierName(key) + ' — right-click → Show All to restore');
+}
+async function hierShowAll() {
+  hier.hidden = {};
+  await hierSetVisibleMany(appState.parts.map(p => p.id), true);
+  hierSave(); renderPartsList(); rebuildScene();
+}
+function hierSelectGroup(key) {
+  const ids = hierSubtreePartIds(key);
+  hierGroupSel = new Set(ids);
+  if (ids.length) selectedPartId = ids[0];
+  renderPartsList(); renderInspector(); rebuildScene();
+  showToast('Selected ' + ids.length + ' part' + (ids.length === 1 ? '' : 's') + ' in ' + hierName(key));
+}
+
+function hierStartAsmRename(asm, nameSpan) {
+  const inp = document.createElement('input');
+  inp.className = 'part-rename-input'; inp.type = 'text'; inp.value = asm.name;
+  nameSpan.replaceWith(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = (commit) => { if (done) return; done = true; const v = inp.value.trim(); if (commit && v) asm.name = v; hierSave(); renderPartsList(); };
+  inp.onclick = (e) => e.stopPropagation();
+  inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); } };
+  inp.onblur = () => finish(true);
+}
+
+// ---- rendering helpers (called from renderPartsList) ----
+function hierVisibleOrder() {
+  hierPrune();
+  const out = [];
+  const walk = (key) => {
+    for (const c of hierChildren(key)) {
+      if (!isAsmKey(c)) { const p = hierPartOf(c); if (p) out.push(p); }
+      if (!hier.collapsed[c]) walk(c);
+    }
+  };
+  walk(null);
+  return out;
+}
+
+function hierMakeDropTarget(el, key) {
+  el.addEventListener('dragover', (e) => {
+    if (!hierDragKey) return;
+    if (hierIsAncestorOrSelf(hierDragKey, key)) { e.dataTransfer.dropEffect = 'none'; return; }
+    e.preventDefault(); e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    el.classList.add('hier-drop-target');
+    el.title = 'Drop into ' + hierName(key);
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('hier-drop-target'));
+  el.addEventListener('drop', (e) => {
+    el.classList.remove('hier-drop-target');
+    if (!hierDragKey) return;
+    e.preventDefault(); e.stopPropagation();
+    const src = hierDragKey; hierDragKey = null;
+    if (hierIsAncestorOrSelf(src, key)) { showToast('Can\'t move ' + hierName(src) + ' into itself', true); return; }
+    if (hierSetParent(src, key)) showToast('Moved ' + hierName(src) + ' into ' + hierName(key));
+  });
+}
+function hierMakeDraggable(el, key) {
+  el.draggable = true;
+  el.addEventListener('dragstart', (e) => {
+    hierDragKey = key;
+    try { e.dataTransfer.setData('text/chipcad-tree', key); e.dataTransfer.effectAllowed = 'move'; } catch (_) {}
+    el.classList.add('hier-dragging');
+    partsListEl.classList.add('hier-drag-active');
+  });
+  el.addEventListener('dragend', () => {
+    hierDragKey = null;
+    el.classList.remove('hier-dragging');
+    partsListEl.classList.remove('hier-drag-active');
+    partsListEl.querySelectorAll('.hier-drop-target').forEach(x => x.classList.remove('hier-drop-target'));
+  });
+}
+
+function hierDecoratePartRow(row, part) {
+  const key = pk(part.id);
+  const kids = hierChildren(key);
+  const depth = hierDepth(key);
+  row.dataset.key = key;
+  row.dataset.depth = String(depth);
+  row.style.paddingLeft = (4 + depth * 14) + 'px';
+  if (depth) row.classList.add('hier-child');
+  if (!partShown(part)) row.classList.add('hidden-part');
+  if (hierGroupSel.has(part.id)) row.classList.add('group-selected');
+  const chev = document.createElement('span');
+  chev.className = 'hier-chev' + (kids.length ? '' : ' empty');
+  chev.textContent = kids.length ? (hier.collapsed[key] ? '▸' : '▾') : '';
+  if (kids.length) {
+    chev.title = hier.collapsed[key] ? 'Expand' : 'Collapse';
+    chev.onclick = (e) => { e.stopPropagation(); if (hier.collapsed[key]) delete hier.collapsed[key]; else hier.collapsed[key] = true; hierSave(); renderPartsList(); };
+  }
+  row.prepend(chev);
+  if (kids.length) {
+    const cnt = document.createElement('span');
+    cnt.className = 'hier-count'; cnt.textContent = String(hierDescendants(key).filter(k => !isAsmKey(k)).length);
+    cnt.title = 'Nested parts';
+    const nm = row.querySelector('.part-name'); nm.after(cnt);
+    const vis = [...row.querySelectorAll('.part-icon-btn')].find(b => b.title === 'Hide part' || b.title === 'Show part');
+    if (vis) {
+      const shown = hierNodeShown(key);
+      vis.textContent = shown ? '👁' : '🚫';
+      vis.title = shown ? 'Hide part and subparts' : 'Show part and subparts';
+      vis.onclick = (e) => { e.stopPropagation(); hierToggleEye(key); };
+    }
+    const del = row.querySelector('.part-icon-btn.del');
+    if (del) {
+      const prev = del.onclick;
+      del.onclick = (e) => { hierReparentChildrenUp(key); prev && prev(e); };
+    }
+  }
+  hierMakeDraggable(row, key);
+  hierMakeDropTarget(row, key);
+  row.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openTreeContextMenu(e.clientX, e.clientY, key); });
+  row.addEventListener('click', () => { if (hierGroupSel.size) { hierGroupSel = new Set(); } });
+}
+function hierReparentChildrenUp(key) {
+  const up = hier.parents[key] || null;
+  for (const c of hierChildren(key)) { if (up) hier.parents[c] = up; else delete hier.parents[c]; const ca = hierAsm(c); if (ca) ca.parentId = up; }
+  delete hier.parents[key];
+  hierSave();
+}
+
+function hierAsmRow(key) {
+  const a = hierAsm(key);
+  const kids = hierChildren(key);
+  const depth = hierDepth(key);
+  const row = document.createElement('div');
+  row.className = 'part-row asm-row' + (hierNodeShown(key) ? '' : ' hidden-part') + (depth ? ' hier-child' : '');
+  row.dataset.key = key; row.dataset.asmId = a.id; row.dataset.depth = String(depth);
+  row.style.paddingLeft = (4 + depth * 14) + 'px';
+  const chev = document.createElement('span');
+  chev.className = 'hier-chev' + (kids.length ? '' : ' empty');
+  chev.textContent = kids.length ? (hier.collapsed[key] ? '▸' : '▾') : '';
+  if (kids.length) chev.onclick = (e) => { e.stopPropagation(); if (hier.collapsed[key]) delete hier.collapsed[key]; else hier.collapsed[key] = true; hierSave(); renderPartsList(); };
+  const icon = document.createElement('span'); icon.className = 'asm-icon'; icon.textContent = '▣';
+  const nm = document.createElement('span'); nm.className = 'part-name asm-name'; nm.textContent = a.name; nm.title = 'Assembly — double-click to rename';
+  nm.ondblclick = (e) => { e.stopPropagation(); hierStartAsmRename(a, nm); };
+  row.append(chev, icon, nm);
+  if (kids.length) { const cnt = document.createElement('span'); cnt.className = 'hier-count'; cnt.textContent = String(hierDescendants(key).filter(k => !isAsmKey(k)).length); cnt.title = 'Parts in assembly'; row.appendChild(cnt); }
+  const ren = document.createElement('button'); ren.className = 'part-icon-btn'; ren.title = 'Rename assembly'; ren.textContent = '✎';
+  ren.onclick = (e) => { e.stopPropagation(); hierStartAsmRename(a, row.querySelector('.part-name')); };
+  const vis = document.createElement('button'); vis.className = 'part-icon-btn';
+  const shown = hierNodeShown(key);
+  vis.title = shown ? 'Hide assembly' : 'Show assembly'; vis.textContent = shown ? '👁' : '🚫';
+  vis.onclick = (e) => { e.stopPropagation(); hierToggleEye(key); };
+  const del = document.createElement('button'); del.className = 'part-icon-btn del'; del.title = 'Delete assembly (contents move up)'; del.textContent = '×';
+  del.onclick = (e) => { e.stopPropagation(); hierDeleteAssembly(key); };
+  row.append(ren, vis, del);
+  row.onclick = () => hierSelectGroup(key);
+  hierMakeDraggable(row, key);
+  hierMakeDropTarget(row, key);
+  row.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openTreeContextMenu(e.clientX, e.clientY, key); });
+  return row;
+}
+
+function hierTopZone(where) {
+  const z = document.createElement('div');
+  z.className = 'hier-top-zone'; z.dataset.where = where;
+  z.textContent = '⤒ Drop here to move to Top Level';
+  z.addEventListener('dragover', (e) => { if (!hierDragKey) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; z.classList.add('hier-drop-target'); });
+  z.addEventListener('dragleave', () => z.classList.remove('hier-drop-target'));
+  z.addEventListener('drop', (e) => {
+    if (!hierDragKey) return; e.preventDefault(); e.stopPropagation();
+    const src = hierDragKey; hierDragKey = null; z.classList.remove('hier-drop-target');
+    hierSetParent(src, null); showToast('Moved ' + hierName(src) + ' to Top Level');
+  });
+  return z;
+}
+
+function hierAfterRender() {
+  const rows = new Map();
+  partsListEl.querySelectorAll('.part-row[data-key]').forEach(r => rows.set(r.dataset.key, r));
+  const frag = document.createDocumentFragment();
+  const walk = (parentKey) => {
+    for (const c of hierChildren(parentKey)) {
+      if (isAsmKey(c)) frag.appendChild(hierAsmRow(c));
+      else if (rows.has(c)) frag.appendChild(rows.get(c));
+      if (!hier.collapsed[c]) walk(c);
+    }
+  };
+  partsListEl.innerHTML = '';
+  walk(null);
+  partsListEl.appendChild(frag);
+  partsListEl.insertBefore(hierTopZone('top'), partsListEl.firstChild);
+  partsListEl.appendChild(hierTopZone('bottom'));
+  if (!partsListEl.querySelector('.part-row')) {
+    const e = document.createElement('div'); e.className = 'parts-empty'; e.textContent = 'No parts yet';
+    partsListEl.insertBefore(e, partsListEl.lastChild);
+  }
+}
+
+function openTreeContextMenu(x, y, key) {
+  closePartContextMenu();
+  if (key === null) {
+    const menu = document.createElement('div'); menu.className = 'ctx-menu tree-ctx-menu';
+    for (const [label, fn] of [['New Assembly', () => hierNewAssembly(null)], ['Show All', () => hierShowAll()]]) {
+      const b = document.createElement('button'); b.textContent = label; b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); }; menu.appendChild(b);
+    }
+    document.body.appendChild(menu); menu.style.left = x + 'px'; menu.style.top = y + 'px'; ctxMenuEl = menu;
+    return;
+  }
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu tree-ctx-menu';
+  menu.dataset.key = key;
+  const addItem = (label, fn, cls) => {
+    const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
+    b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); };
+    menu.appendChild(b);
+  };
+  const nested = !!hier.parents[key];
+  const part = hierPartOf(key);
+  if (part && isLinkedReplica(part)) addItem('Make Unique (Linked ×' + replicaCount(part) + ')', () => makePartUnique(part.id));
+  addItem(isAsmKey(key) || hierChildren(key).length ? 'New Sub-Assembly' : 'New Sub-Assembly', () => hierNewAssembly(key));
+  addItem('New Assembly (Top Level)', () => hierNewAssembly(null));
+  if (nested) addItem('Move to Top Level', () => { hierSetParent(key, null); showToast('Moved ' + hierName(key) + ' to Top Level'); });
+  addItem('Isolate', () => hierIsolate(key));
+  addItem('Show All', () => hierShowAll());
+  addItem('Select All in Group', () => hierSelectGroup(key));
+  addItem('Rename', () => {
+    if (part) {
+      selectedPartId = part.id; renderPartsList();
+      const row = partsListEl.querySelector('.part-row[data-part-id="' + part.id + '"] .part-name');
+      if (row) startInlinePartRename(part, row);
+    } else {
+      const a = hierAsm(key);
+      const row = partsListEl.querySelector('.asm-row[data-key="' + key + '"] .part-name');
+      if (a && row) hierStartAsmRename(a, row);
+    }
+  });
+  addItem(isAsmKey(key) ? 'Delete Assembly' : 'Delete', () => {
+    if (part) { hierReparentChildrenUp(key); deletePartById(part.id); }
+    else hierDeleteAssembly(key);
+  }, 'danger');
+  document.body.appendChild(menu);
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.min(x, window.innerWidth - w - 6) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - h - 6) + 'px';
+  ctxMenuEl = menu;
+}
+
+function hierInitHeaderButton() {
+  const hdr = document.querySelector('.sidebar .panel-header');
+  if (!hdr || document.getElementById('btn-new-assembly')) return;
+  const b = document.createElement('button');
+  b.id = 'btn-new-assembly'; b.className = 'hier-add-asm'; b.type = 'button';
+  b.textContent = '+ Assembly'; b.title = 'New assembly folder — drag parts into it';
+  b.onclick = (e) => { e.stopPropagation(); hierNewAssembly(null); };
+  const badge = document.getElementById('part-count');
+  hdr.insertBefore(b, badge);
+  partsListEl.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.part-row')) return;
+    e.preventDefault(); openTreeContextMenu(e.clientX, e.clientY, null);
+  });
+}
+
 function renderPartsList() {
   if (!appState) return;
   partCountEl.textContent = String(appState.parts.length);
   partsListEl.innerHTML = '';
 
-  for (const part of appState.parts) {
+  const hierOrder = hierVisibleOrder();
+  for (const part of hierOrder) {
     const row = document.createElement('div');
     row.className = 'part-row'
       + (part.id === selectedPartId ? ' selected' : '')
@@ -7219,8 +7676,10 @@ function renderPartsList() {
     } else {
       row.append(swatch, nameSpan, renBtn, visBtn, delBtn);
     }
+    hierDecoratePartRow(row, part);
     partsListEl.appendChild(row);
   }
+  hierAfterRender();
 }
 
 function renderInspector() {
@@ -7519,6 +7978,7 @@ function applyState(state, focusPartId = null) {
   if (Array.isArray(appState?.scene_meta?.upToLinks)) {
     upToLinks = appState.scene_meta.upToLinks.map(l => ({ ...l }));
   }
+  hierLoadFromState();
   if (focusPartId) {
     selectedPartId = focusPartId;
   } else if (!selectedPartId || !appState.parts.some(p => p.id === selectedPartId)) {
@@ -7866,7 +8326,8 @@ async function importCadFile(file) {
 })();
 
 // Save / Load Project JSON
-document.getElementById('btn-save-proj').onclick = () => {
+document.getElementById('btn-save-proj').onclick = async () => {
+  try { await hierSave(); } catch (_) {}
   window.location.href = '/api/project/save';
 };
 const fileLoadProj = document.getElementById('file-load-proj');
@@ -8580,7 +9041,7 @@ function pickPartEdgeAtEvent(e) {
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
   let best = null, bestDist = 14;
   for (const part of appState.parts) {
-    if (!part.visible || !part.mesh || !part.mesh.edges) continue;
+    if (!partShown(part) || !part.mesh || !part.mesh.edges) continue;
     if (fcState.partId && part.id !== fcState.partId) continue;
     const edges = part.mesh.edges;
     for (let i = 0; i < edges.length; i += 6) {
@@ -8784,7 +9245,7 @@ function rebuildScaleCage() {
   scaleState.handles = [];
   if (activeTool !== 'scale') return;
   const pid = selectedPartId || appState?.parts?.[0]?.id;
-  const part = appState?.parts?.find(p => p.id === pid && p.visible);
+  const part = appState?.parts?.find(p => p.id === pid && partShown(p));
   if (!part) return;
   scaleState.partId = part.id;
   const min = new THREE.Vector3(...part.bbox_min);
