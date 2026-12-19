@@ -393,6 +393,8 @@
 
   // Dock the pop-up in the top-left of the 3D viewport: just under the top toolbar, just right of the left sidebar.
   function dockEditor(pop) {
+    // CC-78: share the remembered draggable dock position used by every floating tool pop-up.
+    if (window.ChipCADHudDock && window.ChipCADHudDock.applyOne) { window.ChipCADHudDock.applyOne(pop); return; }
     const tb = document.querySelector('header.toolbar, .toolbar');
     const sb = document.querySelector('.sidebar');
     const vp = document.getElementById('viewport');

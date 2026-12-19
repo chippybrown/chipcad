@@ -3,11 +3,11 @@
 A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, and CNC — designed to pair with **ChipCAM**.
 
 <p align="center">
-  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.27/ChipCAD-v0.1.27-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.27 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.29/ChipCAD-v0.1.29-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.27 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.27/ChipCAD-v0.1.27-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.22-windows-x64.zip</a></b>
+  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.29/ChipCAD-v0.1.29-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.22-windows-x64.zip</a></b>
   &nbsp;·&nbsp;
   <a href="https://github.com/chippybrown/chipcad/releases/latest">Latest release page</a>
 </p>
@@ -31,7 +31,7 @@ A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, an
 
 ## How to Install (Windows)
 
-1. Download **[ChipCAD-v0.1.22-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.27/ChipCAD-v0.1.27-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
+1. Download **[ChipCAD-v0.1.22-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.29/ChipCAD-v0.1.29-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
 2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
 3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
 

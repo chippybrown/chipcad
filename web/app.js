@@ -13048,3 +13048,184 @@ const ChipCADFiles = (() => {
   return { openProjectPicker, saveProject, openSettings, newProject, getCurrentFile: () => currentFile };
 })();
 window.ChipCADFiles = ChipCADFiles;
+
+// ==== CC-78: Dock floating tool pop-ups upper-left of the 3D viewport, draggable by title bar, remembered ====
+(function () {
+  const KEY = 'chipcad.hudDockPos';
+  const DEF_X = 14, DEF_Y = 14, EDGE = 4;
+  const TIP = 'Drag to move · Double-click to reset';
+  let dragging = false;
+
+  const vpWrap = () => document.getElementById('viewport-wrap');
+  function loadPos() {
+    try {
+      const p = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) return { x: p.x, y: p.y };
+    } catch (_) {}
+    return { x: DEF_X, y: DEF_Y };
+  }
+  function savePos(x, y) { try { localStorage.setItem(KEY, JSON.stringify({ x: Math.round(x), y: Math.round(y) })); } catch (_) {} }
+  function clearPos() { try { localStorage.removeItem(KEY); } catch (_) {} }
+
+  // Coordinate frame: the HUD's offset parent (or the window for position:fixed HUDs such as Edit Step).
+  function frame(hud) {
+    const vp = vpWrap();
+    if (!vp) return null;
+    const vr = vp.getBoundingClientRect();
+    const fixed = getComputedStyle(hud).position === 'fixed';
+    let base = { left: 0, top: 0 };
+    if (!fixed) {
+      const op = hud.offsetParent;
+      if (op && op !== document.body) {
+        const or = op.getBoundingClientRect();
+        base = { left: or.left + op.clientLeft, top: or.top + op.clientTop };
+      }
+    }
+    return { x0: vr.left - base.left, y0: vr.top - base.top, w: vp.clientWidth, h: vp.clientHeight };
+  }
+  function clampPos(hud, x, y) {
+    const f = frame(hud);
+    if (!f) return { x, y };
+    const hw = hud.offsetWidth || 280, hh = hud.offsetHeight || 120;
+    const maxX = Math.max(EDGE, f.w - hw - EDGE);
+    const maxY = Math.max(EDGE, f.h - hh - EDGE);
+    return { x: Math.min(Math.max(EDGE, x), maxX), y: Math.min(Math.max(EDGE, y), maxY) };
+  }
+  function place(hud, x, y) {
+    const f = frame(hud);
+    if (!f) return;
+    const c = clampPos(hud, x, y);
+    hud.style.left = Math.round(f.x0 + c.x) + 'px';
+    hud.style.top = Math.round(f.y0 + c.y) + 'px';
+    hud.style.right = 'auto';
+    hud.style.bottom = 'auto';
+    hud.style.transform = 'none';
+    hud.dataset.hudX = String(Math.round(c.x));
+    hud.dataset.hudY = String(Math.round(c.y));
+  }
+  function isVisible(hud) {
+    return hud.isConnected && !hud.classList.contains('hidden') && getComputedStyle(hud).display !== 'none';
+  }
+  function applyDock(hud) {
+    if (!isVisible(hud) || dragging) return;
+    const p = loadPos();
+    place(hud, p.x, p.y);
+  }
+  function applyAll() {
+    document.querySelectorAll('.float-hud').forEach((h) => applyDock(h));
+  }
+
+  function titleOf(hud, target, ev) {
+    // Pointer capture during a title drag retargets click/dblclick to the HUD itself.
+    if (target === hud && ev) {
+      const tt = hud.querySelector('.hud-title');
+      if (!tt) return null;
+      const r = tt.getBoundingClientRect();
+      return (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) ? tt : null;
+    }
+    if (!(target instanceof Element)) return null;
+    const t = target.closest('.hud-title');
+    if (!t || !hud.contains(t)) return null;
+    if (target.closest('button, input, select, textarea, a, label, [contenteditable="true"]')) return null;
+    return t;
+  }
+
+  function makeHudDraggable(hud) {
+    if (!hud || hud.dataset.hudDrag === '1') { if (hud) refreshTitle(hud); return; }
+    hud.dataset.hudDrag = '1';
+    hud.classList.add('hud-dockable');
+    refreshTitle(hud);
+
+    hud.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const title = titleOf(hud, e.target, e);
+      if (!title) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const sx = e.clientX, sy = e.clientY;
+      const ox = parseFloat(hud.dataset.hudX || String(DEF_X));
+      const oy = parseFloat(hud.dataset.hudY || String(DEF_Y));
+      let moved = false;
+      dragging = true;
+      title.classList.add('hud-dragging');
+      document.body.classList.add('hud-drag-active');
+      try { hud.setPointerCapture(e.pointerId); } catch (_) {}
+      const sel = window.getSelection && window.getSelection();
+      if (sel && sel.removeAllRanges) sel.removeAllRanges();
+
+      const onMove = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const dx = ev.clientX - sx, dy = ev.clientY - sy;
+        if (Math.hypot(dx, dy) > 2) moved = true;
+        if (moved) place(hud, ox + dx, oy + dy);
+      };
+      const onUp = (ev) => {
+        ev.stopPropagation();
+        hud.removeEventListener('pointermove', onMove);
+        hud.removeEventListener('pointerup', onUp);
+        hud.removeEventListener('pointercancel', onUp);
+        try { hud.releasePointerCapture(e.pointerId); } catch (_) {}
+        title.classList.remove('hud-dragging');
+        document.body.classList.remove('hud-drag-active');
+        dragging = false;
+        if (moved) savePos(parseFloat(hud.dataset.hudX), parseFloat(hud.dataset.hudY));
+        const s = window.getSelection && window.getSelection();
+        if (s && s.removeAllRanges) s.removeAllRanges();
+        // Swallow the click that follows a drag so it never reaches tool / click-away logic.
+        if (moved) {
+          const swallow = (ce) => { ce.stopPropagation(); ce.preventDefault(); };
+          window.addEventListener('click', swallow, { capture: true, once: true });
+          setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+        }
+      };
+      hud.addEventListener('pointermove', onMove);
+      hud.addEventListener('pointerup', onUp);
+      hud.addEventListener('pointercancel', onUp);
+    });
+    // Block native text selection / drag while starting on the title.
+    hud.addEventListener('mousedown', (e) => { if (titleOf(hud, e.target, e)) { e.preventDefault(); e.stopPropagation(); } });
+    hud.addEventListener('dragstart', (e) => { if (e.target instanceof Element && e.target.closest('.hud-title')) e.preventDefault(); });
+
+    hud.addEventListener('dblclick', (e) => {
+      if (!titleOf(hud, e.target, e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearPos();
+      place(hud, DEF_X, DEF_Y);
+      const s = window.getSelection && window.getSelection();
+      if (s && s.removeAllRanges) s.removeAllRanges();
+    });
+  }
+  function refreshTitle(hud) {
+    const t = hud.querySelector('.hud-title');
+    if (t && t.getAttribute('title') !== TIP) t.setAttribute('title', TIP);
+  }
+
+  function scan() {
+    document.querySelectorAll('.float-hud').forEach((hud) => {
+      makeHudDraggable(hud);
+      applyDock(hud);
+    });
+  }
+
+  function start() {
+    scan();
+    const mo = new MutationObserver((muts) => {
+      let need = false;
+      for (const m of muts) {
+        if (m.type === 'childList') { need = true; break; }
+        if (m.type === 'attributes' && m.target instanceof Element && m.target.classList.contains('float-hud')) { need = true; break; }
+      }
+      if (need) scan();
+    });
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    window.addEventListener('resize', () => applyAll());
+    if (window.ResizeObserver && vpWrap()) new ResizeObserver(() => applyAll()).observe(vpWrap());
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+
+  window.makeHudDraggable = makeHudDraggable;
+  window.ChipCADHudDock = { applyAll, applyOne: (h) => { makeHudDraggable(h); applyDock(h); }, reset: () => { clearPos(); applyAll(); }, getPos: loadPos };
+})();
