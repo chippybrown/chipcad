@@ -35,12 +35,18 @@ function init(C) {
     tiltOpen: false,
     picking: false,
     hasAnchor: false,
+    capColorMode: 'part',  // CC-117: 'part' (each cap uses its part colour) | 'custom' (all caps use capColor)
+    capColor: '#e85d04',   // CC-117: custom cap colour (high-contrast CAD cut orange)
   };
+  const DEFAULT_CAP_COLOR = '#e85d04';
+  const normHex = (h) => (typeof h === 'string' && /^#[0-9a-fA-F]{6}$/.test(h.trim())) ? h.trim().toLowerCase() : null;
   try {
     const sv = JSON.parse(localStorage.getItem(LS_KEY) || '{}') || {};
     if (typeof sv.open === 'boolean') S.open = sv.open;
+    if (sv.capColorMode === 'custom' || sv.capColorMode === 'part') S.capColorMode = sv.capColorMode;
+    const hx = normHex(sv.capColor); if (hx) S.capColor = hx;
   } catch (_) {}
-  function persistLocal() { try { localStorage.setItem(LS_KEY, JSON.stringify({ open: S.open })); } catch (_) {} }
+  function persistLocal() { try { localStorage.setItem(LS_KEY, JSON.stringify({ open: S.open, capColorMode: S.capColorMode, capColor: S.capColor })); } catch (_) {} }
 
   const plane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
   const cutNormal = new THREE.Vector3(1, 0, 0); // points toward the removed (clipped-away) side
@@ -74,6 +80,17 @@ function init(C) {
     '.ccs-pill button.off { opacity: 0.5; text-decoration: line-through; }',
     '.ccs-pill button.ccs-off { background: #f97316; border-color: #f97316; color: #fff; font-weight: 700; }',
     '.ccs-pill button.ccs-off:hover { background: #fb923c; }',
+    '/* CC-117: compact Cap Color control (Part | Custom swatch) kept on the single pill row. */',
+    '.ccs-pill .ccs-capcolor { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; padding: 0 5px 0 6px; border-left: 1px solid rgba(148, 163, 184, 0.35); }',
+    '.ccs-pill .ccs-capcolor .ccs-lbl { padding-right: 1px; }',
+    '.ccs-pill button#ccs-cap-part { padding: 2px 7px; }',
+    '.ccs-pill button#ccs-cap-part.active { background: #f97316; border-color: #f97316; color: #fff; }',
+    '.ccs-pill .ccs-cap-swatch { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; flex: 0 0 auto; border-radius: 5px; border: 1px solid rgba(148, 163, 184, 0.55); overflow: hidden; cursor: pointer; box-sizing: border-box; background: #e85d04; }',
+    '.ccs-pill .ccs-cap-swatch:hover { border-color: #fdba74; }',
+    '.ccs-pill .ccs-capcolor.custom .ccs-cap-swatch { border: 2px solid #fff; box-shadow: 0 0 0 1px #f97316; }',
+    '.ccs-pill input[type="color"]#ccs-cap-color { position: absolute; inset: -6px; width: calc(100% + 12px); height: calc(100% + 12px); padding: 0; margin: 0; border: 0; opacity: 0; cursor: pointer; }',
+    '.cv-mode-bar.cv-mb-c1 .ccs-pill .ccs-capcolor .ccs-lbl { display: none; }',
+    '.cv-mode-bar.cv-mb-c2 .ccs-pill .ccs-capcolor { padding: 0 3px 0 4px; }',
     'body.ccs-picking #viewport-wrap canvas, body.ccs-picking canvas { cursor: crosshair !important; }',
     '.cv-sec-clipped { display: none !important; }',
     '/* Tighten spacing when several mode pills share the single top row. */',
@@ -122,6 +139,7 @@ function init(C) {
     '<button type="button" class="ccs-btn" id="ccs-flip" title="Flip: cut away the other side">Flip</button>',
     '<button type="button" class="ccs-btn" id="ccs-mid" title="Mid: move the cut to the middle of the model">Mid</button>',
     '<button type="button" class="ccs-btn" id="ccs-showplane" role="switch" aria-checked="true" title="Plane: show or hide the translucent helper rectangle and the gold drag arrow where the cut plane sits">Plane</button>',
+    '<span class="ccs-capcolor" id="ccs-capcolor" role="group" aria-label="Section cap color"><span class="ccs-lbl">Cap</span><button type="button" class="ccs-btn" id="ccs-cap-part" role="switch" aria-checked="true" title="Cap color: Part \u2014 each sliced face uses its own part color (click to switch back from Custom)">Part</button><label class="ccs-cap-swatch" id="ccs-cap-swatch" title="Cap color: Custom \u2014 click to pick one color for all sliced faces so cuts stand out from uncut board ends"><input type="color" id="ccs-cap-color" value="#e85d04" aria-label="Custom section cap color"></label></span>',
     '<button type="button" class="ccs-btn ccs-off" id="ccs-off" title="Off: hide the section cut (your axis, depth and flip are kept for next time)">Off</button>',
   ].join('\n');
   const modeBar = document.getElementById('cv-mode-bar');
@@ -252,6 +270,61 @@ function init(C) {
     if ('colorSpace' in hatchTex && THREE.SRGBColorSpace) hatchTex.colorSpace = THREE.SRGBColorSpace;
     hatchTex.needsUpdate = true;
     return hatchTex;
+  }
+
+  // CC-117: custom-colour hatch. The hatch map is multiplied by the material colour, so light lines
+  // cannot be drawn on a dark cap through the map alone. Instead the custom cap texture bakes the
+  // chosen colour plus crisp contrasting 45° lines, and the material colour is set to white.
+  let customTex = null, customTexKey = '';
+  function relLum(col) {
+    const f = (c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    return 0.2126 * f(col.r) + 0.7152 * f(col.g) + 0.0722 * f(col.b);
+  }
+  function getCustomHatchTexture(hex) {
+    if (customTex && customTexKey === hex) return customTex;
+    const size = 128;
+    if (!customTex) {
+      const cv = document.createElement('canvas');
+      cv.width = size; cv.height = size;
+      customTex = new THREE.CanvasTexture(cv);
+      customTex.wrapS = THREE.RepeatWrapping;
+      customTex.wrapT = THREE.RepeatWrapping;
+      customTex.anisotropy = 4;
+      if ('colorSpace' in customTex && THREE.SRGBColorSpace) customTex.colorSpace = THREE.SRGBColorSpace;
+    }
+    const cv = customTex.image;
+    const ctx = cv.getContext('2d');
+    const base = new THREE.Color(hex);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#' + base.getHexString();
+    ctx.fillRect(0, 0, size, size);
+    const dark = relLum(base) < 0.16;
+    ctx.strokeStyle = dark ? 'rgba(248, 250, 252, 0.62)' : 'rgba(15, 23, 42, 0.34)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let k = -size; k < size * 2; k += 16) { ctx.moveTo(k, 0); ctx.lineTo(k + size, size); }
+    ctx.stroke();
+    customTex.needsUpdate = true;
+    customTexKey = hex;
+    return customTex;
+  }
+
+  // CC-117: re-colour existing caps in place (no geometry rebuild, no new materials -> no flicker / leaks).
+  function applyCapColors() {
+    const custom = S.capColorMode === 'custom';
+    const cc = custom ? new THREE.Color(S.capColor) : null;
+    const tex = custom ? getCustomHatchTexture(S.capColor) : getHatchTexture();
+    const darkCap = custom && relLum(cc) < 0.05;
+    for (const c of capGroup.children) {
+      if (!c.userData || !c.userData.isSectionCap) continue;
+      if (c.isMesh && c.material && c.userData.partCapColor) {
+        if (custom) c.material.color.setHex(0xffffff); else c.material.color.copy(c.userData.partCapColor);
+        if (c.material.map !== tex) { c.material.map = tex; c.material.needsUpdate = true; }
+      } else if (c.isLineSegments && c.material) {
+        // boundary outline: dark, but light on a very dark custom cap so the edge stays visible
+        c.material.color.setHex(darkCap ? 0xf1f5f9 : 0x0f172a);
+      }
+    }
   }
 
   let capStats = { capCount: 0, capTriangles: 0, capOutlines: 0 };
@@ -655,6 +728,7 @@ function init(C) {
     capMesh.raycast = () => {};
     capMesh.renderOrder = isFaded ? 20 : 10;
     capMesh.userData.isSectionCap = true;
+    capMesh.userData.partCapColor = partColor.clone();
 
     let outlineObj = null;
     if (outlinePositions.length) {
@@ -750,6 +824,7 @@ function init(C) {
 
     capGroup.visible = capCount > 0;
     capStats = { capCount, capTriangles, capOutlines };
+    applyCapColors();
   }
 
   // ---------------- Apply clipping ----------------
@@ -1225,6 +1300,38 @@ function init(C) {
   $('ccs-showplane').addEventListener('click', () => { S.showPlane = !S.showPlane; renderHelper(); syncUi(); });
   $('ccs-off').addEventListener('click', () => setEnabled(false));
 
+  // ---------------- CC-117: Cap Color (Part | Custom) ----------------
+  function syncCapColorUi() {
+    const grp = $('ccs-capcolor'); if (!grp) return;
+    const custom = S.capColorMode === 'custom';
+    grp.classList.toggle('custom', custom);
+    const pb = $('ccs-cap-part');
+    pb.classList.toggle('active', !custom);
+    pb.setAttribute('aria-checked', custom ? 'false' : 'true');
+    const ci = $('ccs-cap-color');
+    if (ci.value.toLowerCase() !== S.capColor) ci.value = S.capColor;
+    $('ccs-cap-swatch').style.background = S.capColor;
+    ci.title = custom ? ('Custom cap color ' + S.capColor + ' \u2014 click to change') : 'Custom cap color \u2014 click to use one color for all sliced faces';
+  }
+  function setCapColor(mode, hex) {
+    if (mode === 'custom' || mode === 'part') S.capColorMode = mode;
+    const h = normHex(hex); if (h) S.capColor = h;
+    persistLocal();
+    applyCapColors();
+    syncCapColorUi();
+  }
+  $('ccs-cap-part').addEventListener('click', () => setCapColor(S.capColorMode === 'part' ? 'custom' : 'part'));
+  {
+    const ci = $('ccs-cap-color');
+    const toCustom = () => { if (S.capColorMode !== 'custom') setCapColor('custom'); };
+    ci.addEventListener('pointerdown', toCustom);
+    ci.addEventListener('click', toCustom);
+    ci.addEventListener('focus', toCustom);
+    ci.addEventListener('input', () => setCapColor('custom', ci.value));
+    ci.addEventListener('change', () => setCapColor('custom', ci.value));
+  }
+  syncCapColorUi();
+
   // ---------------- Render hook: keep clipping applied to rebuilt materials ----------------
   const origRender = renderer.render;
   let lastBoxSig = '';
@@ -1286,6 +1393,9 @@ function init(C) {
 
   window.ChipCADSection = {
     getState: capture,
+    getCapColor: () => ({ mode: S.capColorMode, color: S.capColor }),
+    setCapColor: (mode, hex) => setCapColor(mode, hex),
+    capColors: () => capGroup.children.filter(c => c.isMesh).map(c => '#' + c.material.color.getHexString()),
     isClipped,
     setEnabled,
     setAxis,
