@@ -4897,8 +4897,10 @@ function renderSketchShape(sk, colorHex = 0x2563eb) {
 function finalizeSketch(sk) {
   drawState = null;
   setDragReadout(null);
+  showSnapVisual(null);
   activeSketch = sk;
   renderSketchShape(sk, 0x10b981);
+  renderer.render(scene, camera);
   selectedFace = null;
   refreshHighlights();
   openPushPullHudForSketch(sk);
@@ -10156,6 +10158,7 @@ document.addEventListener('keydown', (e) => {
       vcbBuffer += e.key;
       updateVcbPill();
       if (circleSizingActive()) circleApplyTypedLive();
+      if (typeof lineState !== 'undefined' && lineState && typeof updateLineTypingReadout === 'function') updateLineTypingReadout();
       e.preventDefault();
       return;
     }
@@ -10163,6 +10166,7 @@ document.addEventListener('keydown', (e) => {
       vcbBuffer = vcbBuffer.slice(0, -1);
       updateVcbPill();
       if (circleSizingActive()) circleApplyTypedLive();
+      if (typeof lineState !== 'undefined' && lineState && typeof updateLineTypingReadout === 'function') updateLineTypingReadout();
       e.preventDefault();
       return;
     }
@@ -11876,8 +11880,73 @@ function handleV013KeyDown(e) {
   return false;
 }
 
+function renderLinePreview(st, opts = null) {
+  clearGroup(toolPreviewGroup);
+  if (!st || !st.ptsUV || !st.ptsUV.length) return;
+  const committedPts = st.ptsUV.map(([u, v]) => uvToWorld(st, u, v, 0.18));
+  if (committedPts.length >= 2) {
+    const committedLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(committedPts),
+      new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false })
+    );
+    committedLine.renderOrder = 965;
+    committedLine.userData = {
+      kind: 'line-committed',
+      points: committedPts.map(p => [p.x, p.y, p.z]),
+    };
+    toolPreviewGroup.add(committedLine);
+  }
+  for (let i = 0; i < committedPts.length; i++) {
+    const pt = committedPts[i];
+    const isLast = i === committedPts.length - 1;
+    const d = Math.max(camera.position.distanceTo(pt), 20);
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 10, 8),
+      new THREE.MeshBasicMaterial({ color: isLast ? 0x10b981 : 0x2563eb, depthTest: false })
+    );
+    dot.position.copy(pt);
+    dot.scale.setScalar(d * (isLast ? 0.007 : 0.005));
+    dot.renderOrder = 966;
+    dot.userData = { kind: 'line-vertex', index: i, isLast };
+    toolPreviewGroup.add(dot);
+  }
+  const rbUV = opts && opts.rubberBandUV;
+  if (rbUV) {
+    const prev = st.ptsUV[st.ptsUV.length - 1];
+    if (Math.hypot(rbUV[0] - prev[0], rbUV[1] - prev[1]) > 1e-4) {
+      const fromPt = committedPts[committedPts.length - 1];
+      const toPt = uvToWorld(st, rbUV[0], rbUV[1], 0.18);
+      const col = opts.axis ? MOVE_AXIS_INFO[opts.axis].color : 0x2563eb;
+      const rbLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([fromPt, toPt]),
+        new THREE.LineBasicMaterial({ color: col, depthTest: false })
+      );
+      rbLine.renderOrder = 965;
+      rbLine.userData = {
+        kind: 'line-rubberband',
+        from: [fromPt.x, fromPt.y, fromPt.z],
+        to: [toPt.x, toPt.y, toPt.z],
+      };
+      toolPreviewGroup.add(rbLine);
+    }
+  }
+}
+
+function updateLineTypingReadout() {
+  if (!lineState || !lineState.ptsUV.length) return;
+  const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
+  const cur = lineState.curUV || prev;
+  const dist = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+  const axis = lineState.curAxis || lineState.axisLock || null;
+  const closeHint = lineState.ptsUV.length >= 3 && Math.hypot(cur[0] - lineState.ptsUV[0][0], cur[1] - lineState.ptsUV[0][1]) < 4 ? ' · Close Loop!' : '';
+  const typedHint = vcbBuffer ? ' · Typing: ' + vcbBuffer : '';
+  if (dist > 1e-4 || vcbBuffer) {
+    setDragReadout('Line: ' + fmtLenUnit(dist) + (axis ? ' · ' + MOVE_AXIS_INFO[axis].label : '') + closeHint + typedHint);
+  }
+}
+
 function finishOpenLineChain() {
-  if (!lineState || lineState.ptsUV.length < 2) { lineState = null; clearGroup(toolPreviewGroup); return; }
+  if (!lineState || lineState.ptsUV.length < 2) { lineState = null; clearGroup(toolPreviewGroup); setDragReadout(null); showSnapVisual(null); return; }
   const wp = lineState.ptsUV.map(([u, v]) => uvToWorld(lineState, u, v, 0));
   const pathSegs = [];
   for (let i = 0; i < wp.length - 1; i++) {
@@ -11894,7 +11963,9 @@ function finishOpenLineChain() {
   lineState = null;
   clearGroup(toolPreviewGroup);
   setDragReadout(null);
+  showSnapVisual(null);
   renderDrawnSketches();
+  renderer.render(scene, camera);
   showToast('Saved open Line path (usable for Follow Me)');
 }
 
@@ -12144,19 +12215,12 @@ function handleV013PointerMove(e) {
       ? { uv: raw, axis: null }
       : constrainUVToAxis(lineState, prev, raw, lineState.axisLock, e);
     lineState.curUV = uv;
-    clearGroup(toolPreviewGroup);
-    const pts3 = lineState.ptsUV.map(([u, v]) => uvToWorld(lineState, u, v, 0.18));
-    pts3.push(uvToWorld(lineState, uv[0], uv[1], 0.18));
-    const col = axis ? MOVE_AXIS_INFO[axis].color : 0x2563eb;
-    const ln = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(pts3),
-      new THREE.LineBasicMaterial({ color: col, depthTest: false })
-    );
-    ln.renderOrder = 965;
-    toolPreviewGroup.add(ln);
+    lineState.curAxis = axis || null;
+    renderLinePreview(lineState, { rubberBandUV: uv, axis });
     const dist = Math.hypot(uv[0] - prev[0], uv[1] - prev[1]);
     const closeHint = lineState.ptsUV.length >= 3 && Math.hypot(uv[0] - lineState.ptsUV[0][0], uv[1] - lineState.ptsUV[0][1]) < 4 ? ' · Close Loop!' : '';
-    setDragReadout('Line: ' + fmtLenUnit(dist) + (axis ? ' · ' + MOVE_AXIS_INFO[axis].label : '') + closeHint, e);
+    const typedHint = vcbBuffer ? ' · Typing: ' + vcbBuffer : '';
+    setDragReadout('Line: ' + fmtLenUnit(dist) + (axis ? ' · ' + MOVE_AXIS_INFO[axis].label : '') + closeHint + typedHint, e);
     return true;
   }
 
@@ -12389,7 +12453,10 @@ async function handleV013PointerUp(e) {
         ptsUV: [[0, 0]],
         curUV: [0, 0],
         axisLock: null,
+        curAxis: null,
       };
+      renderLinePreview(lineState);
+      renderer.render(scene, camera);
       statusHintEl.textContent = 'Click next point (type length + Enter, Arrow keys lock X/Y/Z, click first point to close loop, Enter for open path).';
     } else {
       const uv = lineState.curUV || [0, 0];
@@ -12399,7 +12466,11 @@ async function handleV013PointerUp(e) {
         finishClosedLineLoop();
       } else {
         lineState.ptsUV.push(uv);
+        lineState.curUV = uv;
         lineState.axisLock = null;
+        lineState.curAxis = null;
+        renderLinePreview(lineState);
+        renderer.render(scene, camera);
       }
     }
     return true;
@@ -12714,14 +12785,49 @@ async function handleV013Vcb(raw) {
       const cur = lineState.curUV || [prev[0] + 1, prev[1]];
       let du = cur[0] - prev[0], dv = cur[1] - prev[1];
       const len = Math.hypot(du, dv);
-      if (len < 1e-5) { du = 1; dv = 0; } else { du /= len; dv /= len; }
+      if (len < 1e-5) {
+        if (lineState.axisLock === 'x' || lineState.axisLock === 'y' || lineState.axisLock === 'z') {
+          const axVec = lineState.axisLock === 'x' ? new THREE.Vector3(1, 0, 0)
+            : lineState.axisLock === 'y' ? new THREE.Vector3(0, 1, 0)
+            : new THREE.Vector3(0, 0, 1);
+          du = axVec.dot(lineState.uAxis);
+          dv = axVec.dot(lineState.vAxis);
+          const al = Math.hypot(du, dv);
+          if (al > 1e-5) { du /= al; dv /= al; } else { du = 1; dv = 0; }
+        } else {
+          du = 1; dv = 0;
+        }
+      } else {
+        du /= len; dv /= len;
+      }
       const next = [prev[0] + du * d, prev[1] + dv * d];
+      const committedAxis = lineState.curAxis || lineState.axisLock || null;
       if (lineState.ptsUV.length >= 3 && Math.hypot(next[0] - lineState.ptsUV[0][0], next[1] - lineState.ptsUV[0][1]) < 1.0) {
         finishClosedLineLoop();
       } else {
         lineState.ptsUV.push(next);
         lineState.curUV = next;
         lineState.axisLock = null;
+        lineState.curAxis = null;
+        const eng = ensureInferenceEngine();
+        if (eng && typeof eng.unlockAll === 'function') eng.unlockAll();
+        showSnapVisual(null);
+        renderLinePreview(lineState);
+        const nextWorld = uvToWorld(lineState, next[0], next[1], 0.18);
+        const sc = projectToScreen(nextWorld);
+        let posEvt = null;
+        if (sc) {
+          const rect = viewportEl.getBoundingClientRect();
+          const cx = Math.max(16, Math.min(rect.width - 240, sc.x + 14));
+          const cy = Math.max(16, Math.min(rect.height - 44, sc.y - 14));
+          posEvt = { clientX: rect.left + cx, clientY: rect.top + cy };
+        }
+        setDragReadout(
+          'Line: ' + fmtLenUnit(d) + (committedAxis ? ' · ' + MOVE_AXIS_INFO[committedAxis].label : '') + ' placed — next point or Enter',
+          posEvt
+        );
+        statusHintEl.textContent = `Line: ${fmtLenUnit(d)} placed — click next point, type length + Enter, or press Enter to finish open path.`;
+        renderer.render(scene, camera);
       }
       return true;
     }
@@ -12793,7 +12899,7 @@ async function handleV013Vcb(raw) {
         points: pts,
       };
       drawnSketches.push(sk);
-      polyState = null; renderDrawnSketches();
+      polyState = null; clearGroup(toolPreviewGroup); renderDrawnSketches();
       finalizeSketch(sk);
       return true;
     }
@@ -13346,6 +13452,8 @@ window.ChipCAD = {
   getPrefs: () => prefs,
   makePartMaterial: (part) => makePartMaterial(part),
   getActiveSketch: () => activeSketch,
+  getLineState: () => lineState,
+  getToolPreviewChildren: () => toolPreviewGroup.children,
   getLatestDrawnSketch: () => drawnSketches.length ? drawnSketches[drawnSketches.length - 1] : null,
   getLastFacePick: () => lastFacePickV014,
   getUnits: () => prefs.units,
