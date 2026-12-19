@@ -164,6 +164,8 @@
         out.push([x, y]);
       }
     }
+    const m = out.length;
+    for (let i = 0; i < m; i++) { const a = out[i], b = out[(i + 1) % m], d = lines[i % n].d; if ((b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1] <= 1e-9) return null; }
     const a = area2(out);
     if (Math.abs(a) < 1e-6 || (a > 0) !== ccwIn) return null;
     return dedupe(out);

@@ -278,6 +278,16 @@ pub fn offset_polygon(poly: &[P2], d: f64) -> Result<Vec<P2>, String> {
             out.push([x, y]);
         }
     }
+    // Collapse check: every offset edge must keep its original direction.
+    let m = out.len();
+    for i in 0..m {
+        let a = out[i];
+        let b = out[(i + 1) % m];
+        let (_, d, _) = lines[i % n];
+        if (b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1] <= 1e-9 {
+            return Err("Wall thickness is too large for this profile".into());
+        }
+    }
     let area = signed_area(&out);
     if area.abs() < 1e-6 || (area > 0.0) != ccw_in {
         return Err("Wall thickness is too large for this profile".into());
