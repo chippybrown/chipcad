@@ -266,5 +266,14 @@
     return curveRecord(m, m.segs[si].curve, part.id);
   }
 
-  window.ChipCADTangentChain = { build, chainFor, curveOfRecord, wholeEdge, TANGENT_TOL_DEG };
+  // CC-123: every boundary curve (outer perimeter + any holes) of B-rep face fi
+  function facePerimeter(part, fi) {
+    const m = build(part);
+    if (!m || fi === undefined || fi === null) return [];
+    const out = [];
+    for (const c of m.curves) if (c.faces.has(fi)) out.push(curveRecord(m, c.id, part.id));
+    return out;
+  }
+
+  window.ChipCADTangentChain = { build, chainFor, curveOfRecord, wholeEdge, facePerimeter, TANGENT_TOL_DEG };
 })();

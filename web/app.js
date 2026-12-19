@@ -7027,6 +7027,11 @@ async function cc70HandleCanvasClickAway(e) {
       const edSel = pickPartEdgeAtEvent(e);
       if (edSel && cc115FindSelectedIdx(edSel) >= 0) return false;
     }
+    // CC-123: plain click on the interior of a face toggles that face's perimeter edges (no auto-apply)
+    {
+      const fh = cc123FaceAtInterior(e);
+      if (fh && cc123FaceEdges(fh.partId, fh.faceIndex).length) return false;
+    }
     cc70AutoApplying = true;
     try {
       const valMm = parseLenMm(document.getElementById('fc-val')?.value || '');
@@ -11113,6 +11118,8 @@ function renderFilletChamferOverlay(hoverEdge = null) {
   // so a chained loop clearly shows exactly which edges are selected.
   for (const ed of fcEdgesForPreview()) drawEdge(ed, col);
   if (hoverEdge) drawEdge(hoverEdge, warn ? 0xf87171 : 0x38bdf8, true);
+  // CC-123: face-interior hover previews the edges around that face
+  else if (cc123HoverFaceEdges.length) for (const ed of cc123HoverFaceEdges) drawEdge(ed, warn ? 0xf87171 : 0x38bdf8, true);
   fcUpdateHint();
   if (!fcRedrawOverlayOnly) scheduleFcBrepPreview();
 }
@@ -11583,6 +11590,54 @@ function cc115HandleEdgeClick(ed) {
   }
   if (!fcState.edges.length) fcState.partId = null;
 }
+// ---- CC-123: Face-Click Fillet / Chamfer ----
+// Clicking a face selects every boundary edge around that face (outer perimeter + holes).
+function cc123FaceEdges(partId, faceIndex) {
+  const TC = window.ChipCADTangentChain;
+  const part = cc115Part(partId);
+  if (!TC || !TC.facePerimeter || !part || faceIndex === undefined || faceIndex === null) return [];
+  return TC.facePerimeter(part, faceIndex).map(r => { r.partId = partId; return r; });
+}
+// Toggle all perimeter edges of a face: if every one is already picked, remove them; otherwise add the missing ones.
+function cc123ToggleFace(partId, faceIndex) {
+  const recs = cc123FaceEdges(partId, faceIndex);
+  if (!recs.length) return false;
+  if (fcState.partId && fcState.partId !== partId) fcState.edges = [];
+  fcState.allEdges = false;
+  const allIn = recs.every(r => cc115FindSelectedIdx(r) >= 0);
+  if (allIn) {
+    for (const r of recs) { const i = cc115FindSelectedIdx(r); if (i >= 0) fcState.edges.splice(i, 1); }
+  } else {
+    for (const r of recs) if (cc115FindSelectedIdx(r) < 0) fcState.edges.push(r);
+  }
+  fcState.partId = fcState.edges.length ? partId : null;
+  cc115LastChain = allIn ? null : { kind: 'face', n: recs.length };
+  fcTooLarge = null;
+  if (!fcValEdited) fcAutoFitSize();
+  syncFilletHudUi();
+  renderFilletChamferOverlay();
+  const n = fcState.edges.length;
+  statusHintEl.textContent = (fcState.mode === 'fillet' ? 'Fillet' : 'Chamfer') + ': ' +
+    (allIn ? 'removed ' : 'selected ') + recs.length + ' edge' + (recs.length === 1 ? '' : 's') + ' around the clicked face — ' +
+    n + ' edge' + (n === 1 ? '' : 's') + ' picked. Click more faces/edges, then Apply / Enter.';
+  return true;
+}
+// Face under the pointer when it is NOT near an edge (edge picking keeps priority).
+function cc123FaceAtInterior(e) {
+  if (pickPartEdgeAtEvent(e)) return null;
+  const hit = cc123PickFace(e);
+  if (!hit || !hit.partId || hit.faceIndex === undefined || hit.faceIndex === null) return null;
+  if (fcState.partId && hit.partId !== fcState.partId) return null;
+  return hit;
+}
+let cc123HoverFaceEdges = [];
+// Face pick that still sees the original solid while the live B-Rep preview hides it.
+function cc123PickFace(e) {
+  const hidden = (typeof fcBrep !== 'undefined' && fcBrep.hidden) ? fcBrep.hidden.filter(o => o && !o.visible) : [];
+  if (!hidden.length) return pickFaceAtEvent(e);
+  for (const o of hidden) o.visible = true;
+  try { return pickFaceAtEvent(e); } finally { for (const o of hidden) o.visible = false; }
+}
 let cc115LastChain = null;
 const _cc115Dir = new THREE.Vector3();
 document.querySelectorAll('[data-fcchain]').forEach(b => {
@@ -11864,13 +11919,25 @@ function onSetToolV013(tool) {
   if (tool === 'fillet' || tool === 'chamfer') {
     fcState.mode = tool;
     if (!fcState.edges.length && !fcState.allEdges) fcState.partId = null;
+    // CC-123: a face selected beforehand -> start with all of that face's perimeter edges picked
+    let cc123Seeded = 0;
+    if (!fcState.edges.length && !fcState.allEdges && selectedFace && selectedFace.partId) {
+      const recs = cc123FaceEdges(selectedFace.partId, selectedFace.faceIndex);
+      if (recs.length) {
+        fcState.partId = selectedFace.partId;
+        fcState.edges = recs;
+        cc123Seeded = recs.length;
+      }
+    }
     fcTooLarge = null;
     // Opening Fillet/Chamfer fresh auto-fits to the selected edge(s) or unit-aware default (3 mm / 0.125 in)
     fcSyncUnits(true);
     document.getElementById('hud-fillet')?.classList.remove('hidden');
     syncFilletHudUi();
     renderFilletChamferOverlay();
-    statusHintEl.textContent = (tool === 'fillet' ? 'Fillet (G)' : 'Chamfer (Shift+G)') + ': Click 3D edges (or All Edges), type radius/distance + Enter.';
+    statusHintEl.textContent = cc123Seeded
+      ? (tool === 'fillet' ? 'Fillet (G)' : 'Chamfer (Shift+G)') + ': ' + cc123Seeded + ' edge' + (cc123Seeded === 1 ? '' : 's') + ' around the selected face picked — adjust size, then Apply / Enter. Click faces or edges to add/remove.'
+      : (tool === 'fillet' ? 'Fillet (G)' : 'Chamfer (Shift+G)') + ': Click 3D edges or a face (all edges around it), or All Edges; type radius/distance + Enter.';
     return true;
   }
   if (tool === 'scale') {
@@ -12467,6 +12534,9 @@ function handleV013PointerMove(e) {
 
   if (activeTool === 'fillet' || activeTool === 'chamfer') {
     const hover = pickPartEdgeAtEvent(e);
+    // CC-123: hovering the interior of a face previews that face's perimeter edges
+    const fh = hover ? null : cc123FaceAtInterior(e);
+    cc123HoverFaceEdges = fh ? cc123FaceEdges(fh.partId, fh.faceIndex) : [];
     renderFilletChamferOverlay(hover);
     return true;
   }
@@ -12783,7 +12853,12 @@ async function handleV013PointerUp(e) {
 
   if (activeTool === 'fillet' || activeTool === 'chamfer') {
     const ed = pickPartEdgeAtEvent(e);
-    if (!ed) return true;
+    if (!ed) {
+      // CC-123: interior of a face -> toggle all edges around that face
+      const fh = cc123FaceAtInterior(e);
+      if (fh) cc123ToggleFace(fh.partId, fh.faceIndex);
+      return true;
+    }
     if (fcState.partId && fcState.partId !== ed.partId) fcState.edges = [];
     fcState.partId = ed.partId;
     fcState.allEdges = false;
