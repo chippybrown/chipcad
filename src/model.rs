@@ -1682,6 +1682,42 @@ impl AppState {
         Ok(())
     }
 
+    /// Evaluate a part as it was after its first `upto` feature steps (0 = base only).
+    /// Pure read: the project, evaluation cache, and undo stacks are not modified.
+    pub fn history_preview(&self, part_id: &str, upto: Option<usize>) -> Result<serde_json::Value, String> {
+        let part = self
+            .project
+            .parts
+            .iter()
+            .find(|p| p.id == part_id)
+            .ok_or_else(|| format!("Part not found: {part_id}"))?;
+        let total = part.steps.len();
+        let n = upto.unwrap_or(total).min(total);
+        let mut prefix = part.clone();
+        prefix.steps.truncate(n);
+        match evaluate_part(&prefix) {
+            Ok(ev) => Ok(serde_json::json!({
+                "part_id": part_id,
+                "upto": n,
+                "step_count": total,
+                "volume": ev.volume,
+                "bbox_min": ev.bbox_min,
+                "bbox_max": ev.bbox_max,
+                "face_count": ev.faces.len(),
+                "faces": ev.faces,
+                "mesh": ev.mesh,
+                "error": serde_json::Value::Null,
+            })),
+            Err(e) => Ok(serde_json::json!({
+                "part_id": part_id,
+                "upto": n,
+                "step_count": total,
+                "mesh": serde_json::Value::Null,
+                "error": e,
+            })),
+        }
+    }
+
     pub fn set_history_enabled(&mut self, part_id: &str, enabled: bool) -> Result<(), String> {
         let idx = self
             .project

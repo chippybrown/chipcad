@@ -6250,7 +6250,8 @@ function rebuildScene() {
   if (!appState) return;
   for (const part of appState.parts) {
     if (!part.visible || !part.mesh) continue;
-    const m = part.mesh;
+    const rbMesh = window.ChipCADHistory ? window.ChipCADHistory.previewMeshFor(part.id) : null;
+    const m = rbMesh || part.mesh;
     const geom = new THREE.BufferGeometry();
     const posArr = new Float32Array(m.positions);
     const normArr = new Float32Array(m.normals);
@@ -6499,6 +6500,7 @@ function renderInspector() {
     else if (prevActive.id) restoreInspSel = `#${prevActive.id}`;
   }
   const part = appState?.parts.find(p => p.id === selectedPartId);
+  if (window.ChipCADHistory) window.ChipCADHistory.onSelectionMaybeChanged();
   if (!part) {
     inspectorEl.innerHTML = '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div>';
     return;
@@ -6555,10 +6557,8 @@ function renderInspector() {
 
   let stepsHtml = '';
   if (part.history_enabled) {
-    if (part.steps.length === 0) {
-      stepsHtml = '<div style="font-size:11.5px;color:#64748b">No extra feature steps yet.</div>';
-    } else {
-      stepsHtml = part.steps.map(st => {
+    {
+      const stepCards = part.steps.map(st => {
         if (st.kind === 'push_pull') {
           return `
             <div class="step-card" data-step-id="${st.id}">
@@ -6632,10 +6632,11 @@ function renderInspector() {
               </div>
             </div>`;
         }
-      }).join('');
+      });
+      stepsHtml = window.ChipCADHistory ? window.ChipCADHistory.renderSteps(part, stepCards) : stepCards.join('');
     }
   } else {
-    stepsHtml = '<div style="font-size:11.5px;color:#64748b">Direct solid mode (history off).</div>';
+    stepsHtml = window.ChipCADHistory ? window.ChipCADHistory.renderSteps(part, []) : '<div style="font-size:11.5px;color:#64748b">Direct solid mode (history off).</div>';
   }
 
   const matOptions = ['<option value="">None (use color)</option>']
@@ -6655,11 +6656,11 @@ function renderInspector() {
 
     ${baseHtml}
 
-    <div class="insp-section">
+    <div class="insp-section" id="hist-section">
       <div class="insp-title">
         <span>Part Steps</span>
-        <button id="btn-toggle-history" class="history-btn" title="Turn off history to freeze this part into a plain direct solid">
-          ${part.history_enabled ? 'Freeze (No History)' : 'Enable History'}
+        <button id="btn-toggle-history" class="history-btn ${part.history_enabled ? 'hist-on' : 'hist-off'}" aria-pressed="${part.history_enabled ? 'true' : 'false'}" title="${part.history_enabled ? 'History is ON: every feature is recorded as an editable step. Click to turn history OFF (freezes this part into a plain solid and discards its recorded steps).' : 'History is OFF: this part is a plain frozen solid. Click to turn history ON so new features are recorded as editable steps.'}">
+          <span class="hist-dot"></span>${part.history_enabled ? 'History: ON' : 'History: OFF'}
         </button>
       </div>
       ${stepsHtml}
@@ -6730,6 +6731,8 @@ function renderInspector() {
     btn.onclick = () => apiCall(`/api/parts/${part.id}/steps/${btn.dataset.delStep}`, { method: 'DELETE' });
   });
 
+  if (window.ChipCADHistory) window.ChipCADHistory.wire(part);
+
   document.getElementById('btn-toggle-history').onclick = () => {
     apiCall(`/api/parts/${part.id}/freeze`, { method: 'POST', body: { history_enabled: !part.history_enabled } });
   };
@@ -6770,6 +6773,7 @@ async function apiCall(url, opts = {}) {
 }
 
 function applyState(state, focusPartId = null) {
+  if (window.ChipCADHistory) window.ChipCADHistory.clearRollback(false);
   const prevDimParts = snapshotPartsForDims();
   appState = state;
   if (Array.isArray(appState?.scene_meta?.placedDims) && (placedDims.length === 0 || prevDimParts.size === 0 || appState.scene_meta.placedDims.length !== placedDims.length)) {
@@ -9457,6 +9461,8 @@ async function handleV013Vcb(raw) {
 // ChipCAD v0.1.4 Bridge, Custom SVG Toolbar & 31 Advanced Tools Init
 // ============================================================================
 window.ChipCAD = {
+  rebuildScene: () => rebuildScene(),
+  renderInspector: () => renderInspector(),
   THREE,
   importCadFile,
   scene,
