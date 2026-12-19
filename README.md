@@ -3,11 +3,11 @@
 A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, and CNC — designed to pair with **ChipCAM**.
 
 <p align="center">
-  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.14/ChipCAD-v0.1.14-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.14 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.15/ChipCAD-v0.1.15-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.15 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.14/ChipCAD-v0.1.14-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.14-windows-x64.zip</a></b>
+  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.15/ChipCAD-v0.1.15-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.15-windows-x64.zip</a></b>
   &nbsp;·&nbsp;
   <a href="https://github.com/chippybrown/chipcad/releases/latest">Latest release page</a>
 </p>
@@ -31,7 +31,7 @@ A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, an
 
 ## How to Install (Windows)
 
-1. Download **[ChipCAD-v0.1.14-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.14/ChipCAD-v0.1.14-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
+1. Download **[ChipCAD-v0.1.15-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.15/ChipCAD-v0.1.15-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
 2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
 3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
 
@@ -52,7 +52,7 @@ Everything runs locally on your PC at `http://127.0.0.1:7843` — no internet co
 3. Download the newest zip from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and extract it over your existing `ChipCAD` folder (or into a new folder).
 4. Start ChipCAD again with `Start-ChipCAD.bat`. If you made a Desktop shortcut and moved to a new folder, run `Create-Desktop-Shortcut.bat` again.
 
-The version button in the top-right of ChipCAD (for example `v0.1.14`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
+The version button in the top-right of ChipCAD (for example `v0.1.15`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
 
 ## How to Uninstall / Remove
 
@@ -101,6 +101,7 @@ Feedback, bug reports, and feature ideas are very welcome — please [open an Is
 - **Simpler toolbar menus (new in v0.1.12):** The top menu groups are now **Select**, **Draw**, **Build**, **Modify**, **Transform**, **Measure**, and **I/O & Sheets**. The old "Draw 2D" and "Sketch" menus are merged into one **Draw** menu with *Lines & Shapes* and *Edit & Constrain* sections, and the "2D"/"3D" labels are gone since everything is drawn in 3D space.
 - **Edge & Corner selection, instant previews (new in v0.1.14):** In Select, click directly on an edge (generous ~15 px hit area, bright yellow hover highlight) or a corner (~12 px) to select it. **Shift+click**, **Ctrl+click** or **Cmd+click** adds or removes edges, and the bottom bar shows `EDGE`, `2 EDGES`, etc. with **Fillet**, **Chamfer**, **Measure / Dim** and **All Edges**. A selected corner shows a `CORNER` bar with **Move from Corner** (grabs the whole part from that exact corner), **Rotate here**, **Fillet Corner**, **Chamfer Corner** and **Measure**. Fillet and Chamfer from these bars start immediately with a live preview, a directional arrow showing the inward cut direction, and mouse-wheel control of the radius/distance (no need to click the number box; the camera does not zoom). From the Face bar, **Offset** immediately draws a live offset loop (`0.25"` / `5 mm` inward), **Hole** places a live hole at the face center (`0.25"` / `6 mm` diameter, click elsewhere on the face to move it) and **Draft** starts at `5°` on the clicked face, each with wheel control, Apply/Enter and Cancel/Esc. Fixed edge picking right on the edge line (perspective depth test) and cleared stale edge highlights after applying Fillet/Chamfer.
 - **Live Shell preview & site-wide wheel scrubbing (new in v0.1.14):** Clicking a face and choosing **Shell** now targets that part and face immediately (skipping the redundant Part picker), shows an instant live 3D hollow shell preview at a unit-aware default (`0.125"` in inches / `3 mm` in mm), and makes the mouse wheel immediately adjust wall thickness without moving the camera. In addition, focusing any dimension or number input anywhere in ChipCAD turns the mouse wheel into a smooth value scrubber (with `Shift` for fine and `Ctrl`/`Alt` for coarse steps) until you press `Esc` or click the canvas.
+- **Mouse-wheel Part History rollback (new in v0.1.15):** The **Part Steps** list shows a part's full construction history from Step 1 (the base Box / Cylinder / Sketch) through every feature step, with a rollback bar and a `Step N / M` badge. Hover over **Part Steps** and roll the mouse wheel up to step back through history or down to step forward; the 3D view rewinds and rebuilds live. Click any step to jump there, and use **Latest**, roll to the bottom, switch parts, or press `Esc` to return to the full part. Rollback is non-destructive: no steps are ever deleted. The old `Freeze (No History)` button is now a clear **History: ON / OFF** toggle, and the Measurements rows (`Size`, `Volume`, `Faces`) now have proper spacing between label and value.
 - **Maker-first I/O:** Import STEP, 3MF, STL, and OBJ files (Import button or drag & drop onto the 3D view; 3MF units are converted to mm) and export STEP, STL, or 3MF in one click. Projects save as `.chipcad.json`.
 
 ## Options
