@@ -10130,13 +10130,222 @@ function fcFmt(mm) {
 function fcDefaultMm() { return prefs.units === 'in' ? FC_DEFAULT_IN_MM : FC_DEFAULT_MM; }
 function fcDefaultText() { return prefs.units === 'in' ? '0.125' : '3'; }
 
+// CC-79: Estimate the largest safe Fillet/Chamfer size (in mm) that fits the selected edge(s)
+// on the given part, accounting for narrow adjacent faces, thin walls / shelled cavities,
+// multiple edges sharing a face (including All Edges), and any known backend max.
+function fcEstimateSafeMaxMm(part, edges, allEdges) {
+  let geoMax = Infinity;
+  if (fcKnownMax && fcKnownMax.mode === fcState.mode && fcKnownMax.key === fcSelKey() && fcKnownMax.maxMm > 0) {
+    geoMax = Math.min(geoMax, fcKnownMax.maxMm);
+  }
+  if (!part) return Number.isFinite(geoMax) ? geoMax * 0.85 : null;
+
+  const minDim = fcPartMinDim(part);
+  if (Number.isFinite(minDim) && minDim > 1e-4) {
+    geoMax = Math.min(geoMax, allEdges ? minDim * 0.5 : minDim);
+  }
+
+  const list = edges && edges.length ? edges : [];
+  if (!list.length) {
+    return Number.isFinite(geoMax) ? geoMax * 0.85 : null;
+  }
+
+  // Build per-face vertex list and bounding box in one pass over the mesh
+  const faceData = new Map();
+  const mesh = part.mesh;
+  if (mesh && mesh.positions && mesh.indices && mesh.tri_faces) {
+    const pos = mesh.positions;
+    const idx = mesh.indices;
+    const tf = mesh.tri_faces;
+    for (let t = 0; t < tf.length; t++) {
+      const fi = tf[t];
+      let fd = faceData.get(fi);
+      if (!fd) {
+        fd = {
+          verts: [],
+          seen: new Set(),
+          min: [Infinity, Infinity, Infinity],
+          max: [-Infinity, -Infinity, -Infinity],
+        };
+        faceData.set(fi, fd);
+      }
+      const base = t * 3;
+      for (let k = 0; k < 3; k++) {
+        const vi = idx[base + k];
+        if (fd.seen.has(vi)) continue;
+        fd.seen.add(vi);
+        const x = pos[vi * 3], y = pos[vi * 3 + 1], z = pos[vi * 3 + 2];
+        fd.verts.push([x, y, z]);
+        if (x < fd.min[0]) fd.min[0] = x;
+        if (y < fd.min[1]) fd.min[1] = y;
+        if (z < fd.min[2]) fd.min[2] = z;
+        if (x > fd.max[0]) fd.max[0] = x;
+        if (y > fd.max[1]) fd.max[1] = y;
+        if (z > fd.max[2]) fd.max[2] = z;
+      }
+    }
+  }
+
+  const faces = Array.isArray(part.faces) ? part.faces : [];
+  const planarFaces = [];
+  for (const f of faces) {
+    if (!f || !f.normal || !f.centroid) continue;
+    const nl = Math.hypot(f.normal[0], f.normal[1], f.normal[2]);
+    if (nl < 1e-6) continue;
+    planarFaces.push({
+      index: f.index,
+      n: [f.normal[0] / nl, f.normal[1] / nl, f.normal[2] / nl],
+      c: f.centroid,
+      fd: faceData.get(f.index) || null,
+    });
+  }
+
+  // First pass: find adjacent faces per selected edge and count how many selected edges touch each face
+  const edgeAdj = [];
+  const faceEdgeCount = new Map();
+  for (const ed of list) {
+    const ax = ed.a[0], ay = ed.a[1], az = ed.a[2];
+    const bx = ed.b[0], by = ed.b[1], bz = ed.b[2];
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    const edgeLen = Math.hypot(dx, dy, dz);
+    if (edgeLen < 1e-4) continue;
+    const ux = dx / edgeLen, uy = dy / edgeLen, uz = dz / edgeLen;
+    const mx = ed.mid[0], my = ed.mid[1], mz = ed.mid[2];
+
+    const adj = [];
+    for (const pf of planarFaces) {
+      const [nx, ny, nz] = pf.n;
+      if (Math.abs(nx * ux + ny * uy + nz * uz) > 0.05) continue;
+      const [cx, cy, cz] = pf.c;
+      const da = Math.abs(nx * (ax - cx) + ny * (ay - cy) + nz * (az - cz));
+      const db = Math.abs(nx * (bx - cx) + ny * (by - cy) + nz * (bz - cz));
+      if (da > 0.1 || db > 0.1) continue;
+      if (pf.fd) {
+        const tol = 0.5;
+        if (mx < pf.fd.min[0] - tol || mx > pf.fd.max[0] + tol ||
+            my < pf.fd.min[1] - tol || my > pf.fd.max[1] + tol ||
+            mz < pf.fd.min[2] - tol || mz > pf.fd.max[2] + tol) {
+          continue;
+        }
+      }
+      adj.push(pf);
+      faceEdgeCount.set(pf.index, (faceEdgeCount.get(pf.index) || 0) + 1);
+    }
+    edgeAdj.push({ ed, ax, ay, az, ux, uy, uz, edgeLen, mx, my, mz, adj });
+  }
+
+  // Second pass: compute adjacent-face width and opposite-face wall thickness bounds
+  for (const item of edgeAdj) {
+    const { ax, ay, az, ux, uy, uz, edgeLen, mx, my, mz, adj } = item;
+    const wallDists = [];
+
+    for (const pf of adj) {
+      const [nx, ny, nz] = pf.n;
+      // 1) Adjacent face perpendicular width from this edge
+      if (pf.fd && pf.fd.verts.length) {
+        let wx = ny * uz - nz * uy;
+        let wy = nz * ux - nx * uz;
+        let wz = nx * uy - ny * ux;
+        const wl = Math.hypot(wx, wy, wz);
+        if (wl > 1e-6) {
+          wx /= wl; wy /= wl; wz /= wl;
+          let minPerpSpan = Infinity;
+          let minPerpAll = Infinity;
+          for (const v of pf.fd.verts) {
+            const vx = v[0] - ax, vy = v[1] - ay, vz = v[2] - az;
+            const perp = Math.abs(vx * wx + vy * wy + vz * wz);
+            if (perp <= 0.05) continue;
+            if (perp < minPerpAll) minPerpAll = perp;
+            const proj = vx * ux + vy * uy + vz * uz;
+            if (proj >= -0.2 && proj <= edgeLen + 0.2 && perp < minPerpSpan) {
+              minPerpSpan = perp;
+            }
+          }
+          const faceWidth = Number.isFinite(minPerpSpan) ? minPerpSpan : minPerpAll;
+          if (Number.isFinite(faceWidth) && faceWidth > 1e-4) {
+            const shared = allEdges || (faceEdgeCount.get(pf.index) || 0) >= 2;
+            geoMax = Math.min(geoMax, shared ? faceWidth * 0.5 : faceWidth);
+          }
+        }
+      }
+
+      // 2) Opposite-face wall thickness behind this adjacent face (catches shelled/hollow walls)
+      let minWall = Infinity;
+      for (const fo of planarFaces) {
+        if (fo.index === pf.index) continue;
+        const dotN = fo.n[0] * nx + fo.n[1] * ny + fo.n[2] * nz;
+        if (dotN > -0.95) continue;
+        const dist = (mx - fo.c[0]) * nx + (my - fo.c[1]) * ny + (mz - fo.c[2]) * nz;
+        if (dist <= 0.05 || dist >= minWall) continue;
+        if (fo.fd) {
+          const pad = dist + 1.5;
+          if (mx < fo.fd.min[0] - pad || mx > fo.fd.max[0] + pad ||
+              my < fo.fd.min[1] - pad || my > fo.fd.max[1] + pad ||
+              mz < fo.fd.min[2] - pad || mz > fo.fd.max[2] + pad) {
+            continue;
+          }
+        }
+        minWall = dist;
+      }
+      if (Number.isFinite(minWall)) wallDists.push(minWall);
+    }
+
+    // For a 90° outer corner with two opposite walls t1, t2 (e.g. shelled box), chamfer breaks
+    // through the inner corner at d = t1 + t2; for a single wall, cap at t1.
+    if (wallDists.length >= 2) {
+      wallDists.sort((a, b) => a - b);
+      geoMax = Math.min(geoMax, wallDists[0] + wallDists[1]);
+    } else if (wallDists.length === 1) {
+      geoMax = Math.min(geoMax, wallDists[0]);
+    }
+  }
+
+  return Number.isFinite(geoMax) && geoMax > 1e-4 ? geoMax * 0.85 : null;
+}
+
+function fcFormatAutoFitValue(mm) {
+  if (!(mm > 1e-5)) return fcDefaultText();
+  const defMm = fcDefaultMm();
+  if (mm >= defMm - 1e-6) return fcDefaultText();
+  if (prefs.units === 'in') {
+    const inVal = mm / MM_PER_IN;
+    const f3 = Math.floor(inVal * 1000 + 1e-9) / 1000;
+    if (f3 >= 0.001) return f3.toFixed(3);
+    const f4 = Math.floor(inVal * 10000 + 1e-9) / 10000;
+    return Math.max(0.0001, f4).toFixed(4);
+  }
+  if (mm >= 1.0) {
+    const fHalf = Math.floor(mm * 2 + 1e-9) / 2;
+    return Number.isInteger(fHalf) ? String(fHalf) : fHalf.toFixed(1);
+  }
+  if (mm >= 0.1) {
+    return (Math.floor(mm * 10 + 1e-9) / 10).toFixed(1);
+  }
+  return Math.max(0.05, Math.floor(mm * 100 + 1e-9) / 100).toFixed(2);
+}
+
+// Auto-clamp the Fillet/Chamfer input to a safe size that fits the current edge selection
+// whenever the user hasn't manually typed or scrolled a custom value yet.
+function fcAutoFitSize(force = false) {
+  const inp = document.getElementById('fc-val');
+  if (!inp) return;
+  if (!force && fcValEdited) return;
+  const part = fcPartForPreview();
+  const edges = fcEdgesForPreview();
+  const safeMax = fcEstimateSafeMaxMm(part, edges, fcState.allEdges);
+  const targetMm = (safeMax && safeMax > 1e-4) ? Math.min(fcDefaultMm(), safeMax) : fcDefaultMm();
+  inp.value = fcFormatAutoFitValue(targetMm);
+  fcValUnits = prefs.units;
+  fcTooLarge = null;
+}
+
 function fcSyncUnits(forceDefault = false) {
   const inp = document.getElementById('fc-val');
   if (!inp) return;
   const prev = fcValUnits;
   if (forceDefault || !fcValEdited) {
-    inp.value = fcDefaultText();
     fcValEdited = false;
+    fcAutoFitSize(true);
   } else if (prev && prev !== prefs.units) {
     // convert the user's custom value from the previous units to the new units
     const n = parseDimNumber(String(inp.value).trim());
@@ -10424,8 +10633,19 @@ async function fcBrepFlush() {
       fcBrep.shownKey = null;
       const friendly = fcFriendlyError(err, job.req);
       if (friendly && fcState.mode === job.mode) {
-        fcTooLarge = { maxMm: friendly.maxMm, reqMm: job.req, mode: job.mode };
         if (friendly.maxMm) fcKnownMax = { maxMm: friendly.maxMm, mode: job.mode, key: fcSelKey() };
+        if (!fcValEdited && friendly.maxMm && friendly.maxMm < job.req - 1e-4) {
+          const inp = document.getElementById('fc-val');
+          if (inp) {
+            inp.value = fcFormatAutoFitValue(fcMaxUseMm(friendly.maxMm));
+            fcValUnits = prefs.units;
+            fcTooLarge = null;
+            fcBrep.failedKey = null;
+            renderFilletChamferOverlay();
+            return;
+          }
+        }
+        fcTooLarge = { maxMm: friendly.maxMm, reqMm: job.req, mode: job.mode };
       }
       fcRedrawOverlayOnly = true;
       renderFilletChamferOverlay();
@@ -10639,18 +10859,29 @@ function syncFilletHudUi() {
   document.getElementById('fc-count').textContent = cnt;
 }
 document.querySelectorAll('[data-fcmode]').forEach(b => {
-  b.onclick = () => { fcState.mode = b.dataset.fcmode; activeTool = fcState.mode; syncFilletHudUi(); renderFilletChamferOverlay(); };
+  b.onclick = () => {
+    fcState.mode = b.dataset.fcmode;
+    activeTool = fcState.mode;
+    fcTooLarge = null;
+    if (!fcValEdited) fcAutoFitSize();
+    syncFilletHudUi();
+    renderFilletChamferOverlay();
+  };
 });
 document.getElementById('fc-all')?.addEventListener('click', () => {
   const pid = fcState.partId || selectedPartId || appState?.parts?.[0]?.id;
   if (!pid) { showToast('No part available', true); return; }
   fcState.partId = pid;
   fcState.allEdges = !fcState.allEdges;
+  fcTooLarge = null;
+  if (!fcValEdited) fcAutoFitSize();
   syncFilletHudUi();
   renderFilletChamferOverlay();
 });
 document.getElementById('fc-clear')?.addEventListener('click', () => {
   fcState.edges = []; fcState.allEdges = false; fcState.partId = null;
+  fcTooLarge = null;
+  if (!fcValEdited) fcAutoFitSize();
   syncFilletHudUi(); renderFilletChamferOverlay();
 });
 async function applyFilletOrChamfer() {
@@ -10678,8 +10909,9 @@ async function applyFilletOrChamfer() {
   }
   if (ok) {
     fcTooLarge = null;
+    fcValEdited = false;
     showToast((fcState.mode === 'fillet' ? 'Fillet' : 'Chamfer') + ' (' + fmtLenUnit(valMm) + ') applied');
-    fcState.edges = []; fcState.allEdges = false;
+    fcState.edges = []; fcState.allEdges = false; fcState.partId = null;
     // CC-66: drop stale selection/hover highlights of the consumed sharp edges so no
     // ghost line hangs where the old edge used to be.
     selectedEdges = [];
@@ -10877,8 +11109,9 @@ function onSetToolV013(tool) {
   }
   if (tool === 'fillet' || tool === 'chamfer') {
     fcState.mode = tool;
+    if (!fcState.edges.length && !fcState.allEdges) fcState.partId = null;
     fcTooLarge = null;
-    // Opening Fillet/Chamfer fresh starts from the unit-aware default (3 mm / 0.125 in)
+    // Opening Fillet/Chamfer fresh auto-fits to the selected edge(s) or unit-aware default (3 mm / 0.125 in)
     fcSyncUnits(true);
     document.getElementById('hud-fillet')?.classList.remove('hidden');
     syncFilletHudUi();
@@ -11734,6 +11967,8 @@ async function handleV013PointerUp(e) {
     );
     if (existIdx >= 0) fcState.edges.splice(existIdx, 1);
     else fcState.edges.push(ed);
+    fcTooLarge = null;
+    if (!fcValEdited) fcAutoFitSize();
     syncFilletHudUi();
     renderFilletChamferOverlay();
     return true;
@@ -11894,6 +12129,8 @@ async function handleV013Vcb(raw) {
     const v = parseLenMm(raw);
     if (Number.isFinite(v) && v > 1e-3) {
       document.getElementById('fc-val').value = fmtLen(v);
+      fcValEdited = true;
+      fcValUnits = prefs.units;
       await applyFilletOrChamfer();
       return true;
     }
