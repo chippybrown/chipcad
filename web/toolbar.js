@@ -538,6 +538,56 @@ export function togglePartsPanel(force) {
   try { localStorage.setItem(PARTS_COLLAPSE_KEY, collapsed ? '1' : '0'); } catch {}
 }
 
+// ---- CC-102: resizable left Parts sidebar (drag right edge, 180-480px, saved in localStorage) ----
+const SIDEBAR_WIDTH_KEY = 'chipcad_sidebar_width_v1';
+const SIDEBAR_MIN_W = 180, SIDEBAR_MAX_W = 480, SIDEBAR_DEFAULT_W = 232;
+function clampSidebarWidth(w) { return Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, Math.round(w))); }
+function applySidebarWidth(w) {
+  const sb = document.querySelector('.sidebar');
+  if (!sb || !w) return;
+  sb.style.width = w + 'px';
+  sb.style.minWidth = w + 'px';
+}
+function nudgeRenderer() { requestAnimationFrame(() => window.dispatchEvent(new Event('resize'))); }
+export function initSidebarResizer() {
+  const sb = document.querySelector('.sidebar');
+  const handle = document.getElementById('sidebar-resizer');
+  if (!sb || !handle || handle.dataset.wired) return;
+  handle.dataset.wired = '1';
+  let saved = 0;
+  try { saved = parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY) || '', 10) || 0; } catch {}
+  if (saved) applySidebarWidth(clampSidebarWidth(saved));
+  let drag = null;
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    drag = { x: e.clientX, w: sb.getBoundingClientRect().width, id: e.pointerId };
+    try { handle.setPointerCapture(e.pointerId); } catch {}
+    handle.classList.add('dragging'); sb.classList.add('sb-resizing'); document.body.classList.add('sb-resizing-active');
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    applySidebarWidth(clampSidebarWidth(drag.w + (e.clientX - drag.x)));
+    nudgeRenderer();
+  });
+  const end = (e) => {
+    if (!drag) return;
+    drag = null;
+    handle.classList.remove('dragging'); sb.classList.remove('sb-resizing'); document.body.classList.remove('sb-resizing-active');
+    try { handle.releasePointerCapture(e.pointerId); } catch {}
+    try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clampSidebarWidth(sb.getBoundingClientRect().width))); } catch {}
+    nudgeRenderer();
+  };
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  handle.addEventListener('dblclick', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    applySidebarWidth(SIDEBAR_DEFAULT_W);
+    try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_DEFAULT_W)); } catch {}
+    nudgeRenderer();
+  });
+}
+
 // ---- Context-sensitive floating action bar ----
 let ctxState = { kind: null, dismissedSig: null, lastSig: null, partFromList: false, wholePart: false, lastWholeSig: null };
 let ctxBar = null;
@@ -647,6 +697,7 @@ export function initV015bUi() {
   let collapsed = false;
   try { collapsed = localStorage.getItem(PARTS_COLLAPSE_KEY) === '1'; } catch {}
   applyPartsCollapsed(collapsed);
+  initSidebarResizer();
   document.getElementById('btn-parts-toggle')?.addEventListener('click', (e) => {
     e.stopPropagation();
     togglePartsPanel();

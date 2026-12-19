@@ -949,6 +949,10 @@
     }
   }
 
+  // CC-102: compact inline icons for Parts-tree motion badges
+  const MOTION_ICON_SLIDE = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h11"/><path d="M5 5.5 2.5 8 5 10.5"/><path d="M11 5.5 13.5 8 11 10.5"/></svg>';
+  const MOTION_ICON_HINGE = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5v11"/><path d="M4 4.5h7.5v7H4"/><circle cx="4" cy="5.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="4" cy="10.5" r="0.9" fill="currentColor" stroke="none"/><path d="M11.5 11.5a7.5 7.5 0 0 0 2.2-3" stroke-dasharray="1.4 1.4"/></svg>';
+
   function decoratePartsTree(listEl) {
     if (!listEl) return;
     listEl.querySelectorAll('.part-row[data-key]').forEach(row => {
@@ -959,9 +963,10 @@
       if (!cfg) return;
       const b = document.createElement('span');
       b.className = 'motion-tree-badge ' + (cfg.type === 'hinge' ? 'is-hinge' : 'is-slide');
-      b.textContent = cfg.type === 'hinge' ? 'Hinge' : 'Slide';
+      b.innerHTML = cfg.type === 'hinge' ? MOTION_ICON_HINGE : MOTION_ICON_SLIDE; // CC-102: tiny icon instead of text pill
+      b.setAttribute('aria-label', cfg.type === 'hinge' ? 'Door Hinge' : 'Drawer Slide');
       b.title = cfg.type === 'hinge'
-        ? ('Hinge (' + cfg.side + ', ' + cfg.angleDeg + '°) — click in Interact mode to swing')
+        ? ('Door Hinge (' + cfg.side + ', ' + cfg.angleDeg + '°) — click in Interact mode to swing')
         : ('Drawer Slide (' + cfg.dir.toUpperCase() + ') — click in Interact mode to pull');
       const nameEl = row.querySelector('.part-name');
       if (nameEl) nameEl.after(b);

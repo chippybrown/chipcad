@@ -8599,11 +8599,11 @@ function hierAsmRow(key) {
   chev.textContent = kids.length ? (hier.collapsed[key] ? '▸' : '▾') : '';
   if (kids.length) chev.onclick = (e) => { e.stopPropagation(); if (hier.collapsed[key]) delete hier.collapsed[key]; else hier.collapsed[key] = true; hierSave(); renderPartsList(); };
   const icon = document.createElement('span'); icon.className = 'asm-icon'; icon.textContent = '▣';
-  const nm = document.createElement('span'); nm.className = 'part-name asm-name'; nm.textContent = a.name; nm.title = (depth ? 'Subpart' : 'Part') + ' — double-click to rename';
+  const nm = document.createElement('span'); nm.className = 'part-name asm-name'; nm.textContent = a.name; nm.title = a.name; // CC-102: full name on hover
   nm.ondblclick = (e) => { e.stopPropagation(); hierStartAsmRename(a, nm); };
   row.append(chev, icon, nm);
   if (kids.length) { const cnt = document.createElement('span'); cnt.className = 'hier-count'; cnt.textContent = String(hierDescendants(key).filter(k => !isAsmKey(k)).length); cnt.title = 'Subparts'; row.appendChild(cnt); }
-  const ren = document.createElement('button'); ren.className = 'part-icon-btn'; ren.title = depth ? 'Rename subpart' : 'Rename part'; ren.textContent = '✎';
+  const ren = document.createElement('button'); ren.className = 'part-icon-btn ren'; ren.title = depth ? 'Rename subpart' : 'Rename part'; ren.textContent = '✎';
   ren.onclick = (e) => { e.stopPropagation(); hierStartAsmRename(a, row.querySelector('.part-name')); };
   const vis = document.createElement('button'); vis.className = 'part-icon-btn';
   const shown = hierNodeShown(key);
@@ -8749,14 +8749,14 @@ function renderPartsList() {
     const nameSpan = document.createElement('span');
     nameSpan.className = 'part-name';
     nameSpan.textContent = part.name;
-    nameSpan.title = 'Double-click to rename';
+    nameSpan.title = part.name; // CC-102: full name on hover
     nameSpan.ondblclick = (e) => {
       e.stopPropagation();
       startInlinePartRename(part, nameSpan);
     };
 
     const renBtn = document.createElement('button');
-    renBtn.className = 'part-icon-btn';
+    renBtn.className = 'part-icon-btn ren';
     renBtn.title = 'Rename part';
     renBtn.textContent = '✎';
     renBtn.onclick = (e) => {

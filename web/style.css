@@ -2880,3 +2880,42 @@ body.cv-hide-measures .placed-dim-input { display: none !important; }
 .cvp-bg-tiles { display: flex; gap: 4px; margin: 3px 0 1px 0; }
 .cvp-bg-tiles button { flex: 1; height: 12px; border-radius: 3px; border: 1px solid rgba(15, 23, 42, 0.25); cursor: pointer; padding: 0; }
 .cvp-bg-tiles button.active { outline: 2px solid var(--accent, #2563eb); outline-offset: 1px; }
+
+
+/* ===== CC-102: Declutter Parts list + resizable left sidebar ===== */
+.sidebar { position: relative; }
+/* Rename + Delete stay hidden until the row is hovered (or holds keyboard focus); the eyeball is always visible */
+.parts-list .part-row > .part-icon-btn.ren,
+.parts-list .part-row > .part-icon-btn.del {
+  display: none;
+}
+.parts-list .part-row:hover > .part-icon-btn.ren,
+.parts-list .part-row:hover > .part-icon-btn.del,
+.parts-list .part-row:focus-within > .part-icon-btn.ren,
+.parts-list .part-row:focus-within > .part-icon-btn.del {
+  display: inline-block;
+}
+.parts-list .part-row { gap: 4px; }
+.parts-list .part-name { min-width: 0; }
+/* Compact motion icons (Drawer Slide / Door Hinge) replace the wide text pills */
+.motion-tree-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; padding: 0; margin-left: 1px; border-radius: 4px;
+  line-height: 0;
+}
+.motion-tree-badge svg { display: block; }
+/* Sidebar drag-resize handle on the right border */
+.sidebar-resizer {
+  position: absolute; top: 0; bottom: 0; right: 0; width: 7px;
+  cursor: col-resize; z-index: 36; touch-action: none;
+}
+.sidebar-resizer::after {
+  content: ''; position: absolute; top: 0; bottom: 0; right: 0; width: 2px;
+  background: transparent; transition: background 0.12s ease;
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer.dragging::after { background: #3b82f6; }
+.sidebar.collapsed .sidebar-resizer { display: none; }
+.sidebar.sb-resizing { transition: none !important; user-select: none; }
+body.sb-resizing-active { cursor: col-resize !important; user-select: none !important; }
+body.sb-resizing-active * { cursor: col-resize !important; }
