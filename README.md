@@ -3,11 +3,11 @@
 A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, and CNC — designed to pair with **ChipCAM**.
 
 <p align="center">
-  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.12/ChipCAD-v0.1.12-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.12 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.12_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.13/ChipCAD-v0.1.13-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.13 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.13_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.12/ChipCAD-v0.1.12-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.12-windows-x64.zip</a></b>
+  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.13/ChipCAD-v0.1.13-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.13-windows-x64.zip</a></b>
   &nbsp;·&nbsp;
   <a href="https://github.com/chippybrown/chipcad/releases/latest">Latest release page</a>
 </p>
@@ -31,7 +31,7 @@ A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, an
 
 ## How to Install (Windows)
 
-1. Download **[ChipCAD-v0.1.12-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.12/ChipCAD-v0.1.12-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
+1. Download **[ChipCAD-v0.1.13-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.13/ChipCAD-v0.1.13-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
 2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
 3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
 
@@ -52,7 +52,7 @@ Everything runs locally on your PC at `http://127.0.0.1:7843` — no internet co
 3. Download the newest zip from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and extract it over your existing `ChipCAD` folder (or into a new folder).
 4. Start ChipCAD again with `Start-ChipCAD.bat`. If you made a Desktop shortcut and moved to a new folder, run `Create-Desktop-Shortcut.bat` again.
 
-The version button in the top-right of ChipCAD (for example `v0.1.12`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
+The version button in the top-right of ChipCAD (for example `v0.1.13`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
 
 ## How to Uninstall / Remove
 
@@ -99,6 +99,7 @@ Feedback, bug reports, and feature ideas are very welcome — please [open an Is
 - **Fillet/Chamfer inch fix (new in v0.1.10):** Fillet and Chamfer now start at a unit-aware default (3 mm, or 0.125 in = 1/8 in when working in inches), and a value you typed converts correctly when you switch mm/in. The live edge preview stays proportional to the part instead of ballooning, and turns red with an inline hint when the size is too big. If a fillet or chamfer is too large, the message is shown in your units (no raw error text) with a one-click **Use Max** button in the popover.
 - **Wheel-first Push/Pull & live parametric "Up To" links (new in v0.1.11):** Click any face once with Push/Pull to engage immediate mouse-wheel control (no camera zoom and no accidental height stretching from moving the mouse). Roll the wheel to step distance (**1 mm** / **Shift** 0.1 mm / **Ctrl** 10 mm, or **1/16"** / **1/32"** / **1/4"** in inches), drag an arrow handle explicitly, or hover any other face, edge, midpoint, or vertex to snap **Up To** it with a dashed amber guide. Snapping Up To another part's face records a live parametric link — moving that target face up or down later automatically moves linked follower faces along with it to stay flush.
 - **Simpler toolbar menus (new in v0.1.12):** The top menu groups are now **Select**, **Draw**, **Build**, **Modify**, **Transform**, **Measure**, and **I/O & Sheets**. The old "Draw 2D" and "Sketch" menus are merged into one **Draw** menu with *Lines & Shapes* and *Edit & Constrain* sections, and the "2D"/"3D" labels are gone since everything is drawn in 3D space.
+- **Live Shell preview & site-wide wheel scrubbing (new in v0.1.13):** Clicking a face and choosing **Shell** now targets that part and face immediately (skipping the redundant Part picker), shows an instant live 3D hollow shell preview at a unit-aware default (`0.125"` in inches / `3 mm` in mm), and makes the mouse wheel immediately adjust wall thickness without moving the camera. In addition, focusing any dimension or number input anywhere in ChipCAD turns the mouse wheel into a smooth value scrubber (with `Shift` for fine and `Ctrl`/`Alt` for coarse steps) until you press `Esc` or click the canvas.
 - **Maker-first I/O:** Import STEP, 3MF, STL, and OBJ files (Import button or drag & drop onto the 3D view; 3MF units are converted to mm) and export STEP, STL, or 3MF in one click. Projects save as `.chipcad.json`.
 
 ## Options

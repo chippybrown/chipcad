@@ -6,6 +6,8 @@ let drawingModal = null;
 let constructionGroup = null;
 let comMarkerGroup = null;
 let labelGroup = null;
+let shellPreviewGroup = null;
+let shellState = null;
 
 // Persistent v0.1.4 scene metadata (saved via scene_meta in .chipcad.json)
 let v014Meta = {
@@ -74,6 +76,10 @@ export function initV014(chipCadBridge) {
   comMarkerGroup.name = 'v014-com';
   bridge.scene.add(comMarkerGroup);
 
+  shellPreviewGroup = new THREE.Group();
+  shellPreviewGroup.name = 'v014-shell-preview';
+  bridge.scene.add(shellPreviewGroup);
+
   labelGroup = document.createElement('div');
   labelGroup.id = 'v014-2d-labels';
   labelGroup.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:8;overflow:hidden;';
@@ -101,6 +107,7 @@ export function initV014(chipCadBridge) {
     onViewportClick: handleViewportClick,
     onVcb: handleVcb,
     onStateApplied: handleStateApplied,
+    onUnitsChanged: handleUnitsChanged,
     evalParamSync: evalParamExpressionSync,
     recordMoveCopy: (info) => { lastMoveCopyInfo = info; lastRotCopyInfo = null; },
     recordRotCopy: (info) => { lastRotCopyInfo = info; lastMoveCopyInfo = null; },
@@ -193,6 +200,7 @@ function showHud(title, bodyHtml, onBind) {
 }
 
 function hideHud() {
+  clearShellPreview();
   v014Hud?.classList.add('hidden');
 }
 
@@ -721,28 +729,581 @@ function openLoftHud() {
   });
 }
 
-// ---- 11. SHELL / THICKEN ----
+// ---- 11. SHELL / THICKEN (Live 3D Preview + Wheel Thickness Control) ----
+function defaultShellThicknessMm() {
+  return bridge?.getUnits?.() === 'in' ? 0.125 * 25.4 : 3;
+}
+
+function fmtShellThickness(mm) {
+  if (!Number.isFinite(mm)) mm = defaultShellThicknessMm();
+  if (bridge?.getUnits?.() === 'in') {
+    const inches = Number((mm / 25.4).toFixed(4));
+    return `${inches}"`;
+  }
+  return `${Number(mm.toFixed(2))} mm`;
+}
+
+function maxSafeShellThicknessMm(part) {
+  if (!part?.bbox_min || !part?.bbox_max) return 50;
+  const dx = Math.abs(part.bbox_max[0] - part.bbox_min[0]);
+  const dy = Math.abs(part.bbox_max[1] - part.bbox_min[1]);
+  const dz = Math.abs(part.bbox_max[2] - part.bbox_min[2]);
+  const minDim = Math.min(dx, dy, dz);
+  return Math.max(0.5, minDim * 0.45);
+}
+
+function clearShellPreviewMeshOnly() {
+  if (!shellPreviewGroup) return;
+  while (shellPreviewGroup.children.length) {
+    const ch = shellPreviewGroup.children.pop();
+    ch.traverse?.(obj => {
+      obj.geometry?.dispose?.();
+      if (Array.isArray(obj.material)) obj.material.forEach(m => m?.dispose?.());
+      else obj.material?.dispose?.();
+    });
+  }
+}
+
+function restoreHiddenShellPart(partId) {
+  if (!partId || !bridge?.getPartMeshEntry) return;
+  const entry = bridge.getPartMeshEntry(partId);
+  if (!entry) return;
+  if (entry.mesh) entry.mesh.visible = true;
+  if (entry.edges) entry.edges.visible = bridge.getPrefs?.()?.showEdges !== false;
+}
+
+function clearShellPreview() {
+  clearShellPreviewMeshOnly();
+  if (shellState) {
+    if (shellState.hiddenPartId) restoreHiddenShellPart(shellState.hiddenPartId);
+    if (shellState.wheelHandler) window.removeEventListener('wheel', shellState.wheelHandler, true);
+    if (shellState.keyHandler) window.removeEventListener('keydown', shellState.keyHandler, true);
+    shellState = null;
+  }
+}
+
+function isAxisAlignedBoxPart(part) {
+  if (!part?.faces || part.faces.length !== 6) return false;
+  for (const f of part.faces) {
+    const n = f.normal;
+    if (!n) return false;
+    const ax = Math.abs(n[0]), ay = Math.abs(n[1]), az = Math.abs(n[2]);
+    const isAxis = (ax > 0.99 && ay < 0.02 && az < 0.02) ||
+                   (ay > 0.99 && ax < 0.02 && az < 0.02) ||
+                   (az > 0.99 && ax < 0.02 && ay < 0.02);
+    if (!isAxis) return false;
+  }
+  return true;
+}
+
+function buildBoxShellPreview(THREE, part, openFace, openTop, t, tooThick) {
+  const min = part.bbox_min;
+  const max = part.bbox_max;
+  const n = (openTop && openFace?.normal) ? openFace.normal : [0, 0, 1];
+  let openSide = null;
+  if (openTop) {
+    if (n[2] > 0.9) openSide = '+z';
+    else if (n[2] < -0.9) openSide = '-z';
+    else if (n[1] > 0.9) openSide = '+y';
+    else if (n[1] < -0.9) openSide = '-y';
+    else if (n[0] > 0.9) openSide = '+x';
+    else if (n[0] < -0.9) openSide = '-x';
+    else openSide = '+z';
+  }
+
+  let ix0 = min[0] + t, ix1 = max[0] - t;
+  let iy0 = min[1] + t, iy1 = max[1] - t;
+  let iz0 = min[2] + t, iz1 = max[2] - t;
+  if (openSide === '+z') iz1 = max[2];
+  else if (openSide === '-z') iz0 = min[2];
+  else if (openSide === '+y') iy1 = max[1];
+  else if (openSide === '-y') iy0 = min[1];
+  else if (openSide === '+x') ix1 = max[0];
+  else if (openSide === '-x') ix0 = min[0];
+
+  const pos = [];
+  const norm = [];
+  const pushQuad = (a, b, c, d, nx, ny, nz) => {
+    pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+    for (let i = 0; i < 6; i++) norm.push(nx, ny, nz);
+  };
+
+  // Inner cavity walls with inward-pointing normals (visible from inside cavity)
+  if (openSide !== '-z') pushQuad([ix0, iy0, iz0], [ix1, iy0, iz0], [ix1, iy1, iz0], [ix0, iy1, iz0], 0, 0, 1);
+  if (openSide !== '+z') pushQuad([ix0, iy1, iz1], [ix1, iy1, iz1], [ix1, iy0, iz1], [ix0, iy0, iz1], 0, 0, -1);
+  if (openSide !== '-y') pushQuad([ix0, iy0, iz1], [ix1, iy0, iz1], [ix1, iy0, iz0], [ix0, iy0, iz0], 0, 1, 0);
+  if (openSide !== '+y') pushQuad([ix1, iy1, iz1], [ix0, iy1, iz1], [ix0, iy1, iz0], [ix1, iy1, iz0], 0, -1, 0);
+  if (openSide !== '-x') pushQuad([ix0, iy1, iz1], [ix0, iy0, iz1], [ix0, iy0, iz0], [ix0, iy1, iz0], 1, 0, 0);
+  if (openSide !== '+x') pushQuad([ix1, iy0, iz1], [ix1, iy1, iz1], [ix1, iy1, iz0], [ix1, iy0, iz0], -1, 0, 0);
+
+  const innerGeom = new THREE.BufferGeometry();
+  innerGeom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  innerGeom.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  const baseColor = new THREE.Color(part.color || '#60a5fa');
+  const innerColor = tooThick ? new THREE.Color('#ef4444') : baseColor.clone().multiplyScalar(0.76);
+  const innerMat = new THREE.MeshStandardMaterial({
+    color: innerColor,
+    roughness: 0.65,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+  });
+  shellPreviewGroup.add(new THREE.Mesh(innerGeom, innerMat));
+
+  // Inner cavity crisp edge lines
+  const ePts = [
+    [ix0, iy0, iz0], [ix1, iy0, iz0], [ix1, iy0, iz0], [ix1, iy1, iz0],
+    [ix1, iy1, iz0], [ix0, iy1, iz0], [ix0, iy1, iz0], [ix0, iy0, iz0],
+    [ix0, iy0, iz1], [ix1, iy0, iz1], [ix1, iy0, iz1], [ix1, iy1, iz1],
+    [ix1, iy1, iz1], [ix0, iy1, iz1], [ix0, iy1, iz1], [ix0, iy0, iz1],
+    [ix0, iy0, iz0], [ix0, iy0, iz1], [ix1, iy0, iz0], [ix1, iy0, iz1],
+    [ix1, iy1, iz0], [ix1, iy1, iz1], [ix0, iy1, iz0], [ix0, iy1, iz1],
+  ];
+  const ieGeom = new THREE.BufferGeometry();
+  ieGeom.setAttribute('position', new THREE.Float32BufferAttribute(ePts.flat(), 3));
+  shellPreviewGroup.add(new THREE.LineSegments(ieGeom, new THREE.LineBasicMaterial({
+    color: tooThick ? 0xdc2626 : 0x0f172a,
+    transparent: true,
+    opacity: 0.72,
+  })));
+
+  // Open-face 4-strip Rim connecting outer perimeter to inner cavity opening
+  if (openSide) {
+    const rPos = [];
+    const rNorm = [];
+    const pushRimQuad = (a, b, c, d, nx, ny, nz) => {
+      rPos.push(...a, ...b, ...c, ...a, ...c, ...d);
+      for (let i = 0; i < 6; i++) rNorm.push(nx, ny, nz);
+    };
+    const [x0, y0, z0] = min;
+    const [x1, y1, z1] = max;
+    if (openSide === '+z' || openSide === '-z') {
+      const z = openSide === '+z' ? z1 : z0;
+      const nz = openSide === '+z' ? 1 : -1;
+      const q = (a, b, c, d) => openSide === '+z' ? pushRimQuad(a, b, c, d, 0, 0, nz) : pushRimQuad(a, d, c, b, 0, 0, nz);
+      q([x0, y0, z], [x1, y0, z], [ix1, iy0, z], [ix0, iy0, z]);
+      q([x1, y0, z], [x1, y1, z], [ix1, iy1, z], [ix1, iy0, z]);
+      q([x1, y1, z], [x0, y1, z], [ix0, iy1, z], [ix1, iy1, z]);
+      q([x0, y1, z], [x0, y0, z], [ix0, iy0, z], [ix0, iy1, z]);
+    } else if (openSide === '+y' || openSide === '-y') {
+      const y = openSide === '+y' ? y1 : y0;
+      const ny = openSide === '+y' ? 1 : -1;
+      const q = (a, b, c, d) => openSide === '+y' ? pushRimQuad(a, d, c, b, 0, ny, 0) : pushRimQuad(a, b, c, d, 0, ny, 0);
+      q([x0, y, z0], [x1, y, z0], [ix1, y, iz0], [ix0, y, iz0]);
+      q([x1, y, z0], [x1, y, z1], [ix1, y, iz1], [ix1, y, iz0]);
+      q([x1, y, z1], [x0, y, z1], [ix0, y, iz1], [ix1, y, iz1]);
+      q([x0, y, z1], [x0, y, z0], [ix0, y, iz0], [ix0, y, iz1]);
+    } else {
+      const x = openSide === '+x' ? x1 : x0;
+      const nx = openSide === '+x' ? 1 : -1;
+      const q = (a, b, c, d) => openSide === '+x' ? pushRimQuad(a, b, c, d, nx, 0, 0) : pushRimQuad(a, d, c, b, nx, 0, 0);
+      q([x, y0, z0], [x, y1, z0], [x, iy1, iz0], [x, iy0, iz0]);
+      q([x, y1, z0], [x, y1, z1], [x, iy1, iz1], [x, iy1, iz0]);
+      q([x, y1, z1], [x, y0, z1], [x, iy0, iz1], [x, iy1, iz1]);
+      q([x, y0, z1], [x, y0, z0], [x, iy0, iz0], [x, iy0, iz1]);
+    }
+    const rimGeom = new THREE.BufferGeometry();
+    rimGeom.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+    rimGeom.setAttribute('normal', new THREE.Float32BufferAttribute(rNorm, 3));
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: tooThick ? 0xf87171 : baseColor.clone().lerp(new THREE.Color('#38bdf8'), 0.18),
+      roughness: 0.45,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+    shellPreviewGroup.add(new THREE.Mesh(rimGeom, rimMat));
+  }
+}
+
+function buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick) {
+  const m = part.mesh;
+  if (!m?.positions || !m?.indices) return;
+  const pos = m.positions;
+  const idx = m.indices;
+  const triFaces = m.tri_faces || [];
+  const openIdx = openTop ? (openFace?.faceIndex ?? null) : null;
+  const openN = openFace?.normal || [0, 0, 1];
+  const openPt = openFace?.point || [0, 0, 0];
+  const openD = openPt[0] * openN[0] + openPt[1] * openN[1] + openPt[2] * openN[2];
+
+  // Smooth vertex normals per unique spatial position so offset stays watertight
+  const keyOf = (x, y, z) => `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
+  const vNormAcc = new Map();
+  const vCount = pos.length / 3;
+  const nArr = m.normals && m.normals.length === pos.length ? m.normals : null;
+  for (let i = 0; i < vCount; i++) {
+    const k = keyOf(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+    let acc = vNormAcc.get(k);
+    if (!acc) { acc = [0, 0, 0]; vNormAcc.set(k, acc); }
+    if (nArr) {
+      acc[0] += nArr[i * 3];
+      acc[1] += nArr[i * 3 + 1];
+      acc[2] += nArr[i * 3 + 2];
+    }
+  }
+  const innerPos = new Float32Array(pos.length);
+  for (let i = 0; i < vCount; i++) {
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    const k = keyOf(x, y, z);
+    const acc = vNormAcc.get(k) || [0, 0, 1];
+    let nx = acc[0], ny = acc[1], nz = acc[2];
+    const onOpenPlane = openTop && Math.abs(x * openN[0] + y * openN[1] + z * openN[2] - openD) < 0.35;
+    if (onOpenPlane) {
+      // Keep vertices on the open face plane flush; offset purely perpendicular to openN
+      const dot = nx * openN[0] + ny * openN[1] + nz * openN[2];
+      nx -= dot * openN[0];
+      ny -= dot * openN[1];
+      nz -= dot * openN[2];
+    }
+    const len = Math.hypot(nx, ny, nz) || 1;
+    innerPos[i * 3] = x - (nx / len) * t;
+    innerPos[i * 3 + 1] = y - (ny / len) * t;
+    innerPos[i * 3 + 2] = z - (nz / len) * t;
+  }
+
+  const innerIdx = [];
+  const openEdgeCount = new Map();
+  const triCount = Math.floor(idx.length / 3);
+  for (let ti = 0; ti < triCount; ti++) {
+    const a = idx[ti * 3], b = idx[ti * 3 + 1], c = idx[ti * 3 + 2];
+    const isOpenTri = openTop && openIdx !== null && triFaces[ti] === openIdx;
+    if (isOpenTri) {
+      const pairs = [[a, b], [b, c], [c, a]];
+      for (const [u, v] of pairs) {
+        const ku = keyOf(pos[u * 3], pos[u * 3 + 1], pos[u * 3 + 2]);
+        const kv = keyOf(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+        const ek = ku < kv ? ku + '|' + kv : kv + '|' + ku;
+        const rec = openEdgeCount.get(ek);
+        if (rec) rec.count++;
+        else openEdgeCount.set(ek, { u, v, count: 1 });
+      }
+      continue;
+    }
+    // Flip winding for inward-facing cavity wall
+    innerIdx.push(a, c, b);
+  }
+
+  const innerGeom = new THREE.BufferGeometry();
+  innerGeom.setAttribute('position', new THREE.BufferAttribute(innerPos, 3));
+  innerGeom.setIndex(innerIdx);
+  innerGeom.computeVertexNormals();
+  const baseColor = new THREE.Color(part.color || '#60a5fa');
+  const innerMat = new THREE.MeshStandardMaterial({
+    color: tooThick ? 0xef4444 : baseColor.clone().multiplyScalar(0.76),
+    roughness: 0.65,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+  });
+  shellPreviewGroup.add(new THREE.Mesh(innerGeom, innerMat));
+
+  // Build rim quads around open-face boundary edges
+  if (openTop && openEdgeCount.size) {
+    const rPos = [];
+    const rimEdgePts = [];
+    for (const rec of openEdgeCount.values()) {
+      if (rec.count !== 1) continue;
+      const { u, v } = rec;
+      const ou = [pos[u * 3], pos[u * 3 + 1], pos[u * 3 + 2]];
+      const ov = [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+      const iu = [innerPos[u * 3], innerPos[u * 3 + 1], innerPos[u * 3 + 2]];
+      const iv = [innerPos[v * 3], innerPos[v * 3 + 1], innerPos[v * 3 + 2]];
+      rPos.push(...ou, ...ov, ...iv, ...ou, ...iv, ...iu);
+      rimEdgePts.push(...iu, ...iv);
+    }
+    if (rPos.length) {
+      const rimGeom = new THREE.BufferGeometry();
+      rimGeom.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+      rimGeom.computeVertexNormals();
+      const rimMat = new THREE.MeshStandardMaterial({
+        color: tooThick ? 0xf87171 : baseColor.clone().lerp(new THREE.Color('#38bdf8'), 0.18),
+        roughness: 0.45,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      });
+      shellPreviewGroup.add(new THREE.Mesh(rimGeom, rimMat));
+    }
+    if (rimEdgePts.length) {
+      const reGeom = new THREE.BufferGeometry();
+      reGeom.setAttribute('position', new THREE.Float32BufferAttribute(rimEdgePts, 3));
+      shellPreviewGroup.add(new THREE.LineSegments(reGeom, new THREE.LineBasicMaterial({
+        color: tooThick ? 0xdc2626 : 0x0f172a,
+        transparent: true,
+        opacity: 0.78,
+      })));
+    }
+  }
+}
+
+function renderShellPreview() {
+  if (!shellState || !shellPreviewGroup || !bridge) return;
+  const THREE = bridge.THREE;
+  clearShellPreviewMeshOnly();
+
+  const part = bridge.getState()?.parts?.find(p => p.id === shellState.partId);
+  if (!part || !part.mesh) return;
+
+  // Hide original solid mesh so the live shelled preview replaces it cleanly
+  if (shellState.hiddenPartId && shellState.hiddenPartId !== part.id) {
+    restoreHiddenShellPart(shellState.hiddenPartId);
+  }
+  const origEntry = bridge.getPartMeshEntry?.(part.id);
+  if (origEntry) {
+    if (origEntry.mesh) origEntry.mesh.visible = false;
+    if (origEntry.edges) origEntry.edges.visible = false;
+    shellState.hiddenPartId = part.id;
+  }
+
+  const maxSafe = maxSafeShellThicknessMm(part);
+  const rawT = shellState.thicknessMm;
+  const tooThick = !Number.isFinite(rawT) || rawT <= 0.05 || rawT >= maxSafe;
+  const warnEl = document.getElementById('v-sh-warn');
+  if (warnEl) {
+    if (tooThick) {
+      warnEl.textContent = rawT <= 0.05
+        ? 'Wall thickness must be greater than 0.'
+        : `Too thick for this part (max ~${fmtShellThickness(maxSafe * 0.95)})`;
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.textContent = '';
+      warnEl.classList.add('hidden');
+    }
+  }
+
+  const t = Math.max(0.2, Math.min(Number.isFinite(rawT) ? rawT : defaultShellThicknessMm(), maxSafe * 0.96));
+  const openTop = !!shellState.openTop;
+  const openFace = shellState.openFace || getActiveFaceOrTop(part.id);
+  const openIdx = openTop ? (openFace?.faceIndex ?? null) : null;
+
+  // 1. Outer shell mesh (original mesh minus open face triangles)
+  const m = part.mesh;
+  const triFaces = m.tri_faces || [];
+  const outerIndices = [];
+  const triCount = Math.floor(m.indices.length / 3);
+  for (let ti = 0; ti < triCount; ti++) {
+    if (openTop && openIdx !== null && triFaces[ti] === openIdx) continue;
+    outerIndices.push(m.indices[ti * 3], m.indices[ti * 3 + 1], m.indices[ti * 3 + 2]);
+  }
+  const outerGeom = new THREE.BufferGeometry();
+  outerGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.positions, 3));
+  if (m.normals && m.normals.length === m.positions.length) {
+    outerGeom.setAttribute('normal', new THREE.Float32BufferAttribute(m.normals, 3));
+  } else {
+    outerGeom.computeVertexNormals();
+  }
+  outerGeom.setIndex(outerIndices);
+
+  const outerMat = bridge.makePartMaterial
+    ? bridge.makePartMaterial(part)
+    : new THREE.MeshStandardMaterial({ color: part.color || '#60a5fa', roughness: 0.45, metalness: 0.08 });
+  if (tooThick && outerMat.emissive) outerMat.emissive.setHex(0x7f1d1d);
+  if (!openTop) {
+    outerMat.transparent = true;
+    outerMat.opacity = 0.36;
+    outerMat.depthWrite = false;
+  }
+  shellPreviewGroup.add(new THREE.Mesh(outerGeom, outerMat));
+
+  if (m.edges && m.edges.length >= 6 && bridge.getPrefs?.()?.showEdges !== false) {
+    const eGeom = new THREE.BufferGeometry();
+    eGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
+    shellPreviewGroup.add(new THREE.LineSegments(eGeom, new THREE.LineBasicMaterial({
+      color: tooThick ? 0xdc2626 : 0x1e3a8a,
+      transparent: true,
+      opacity: 0.85,
+    })));
+  }
+
+  // 2. Inner hollow cavity + open-face rim
+  if (isAxisAlignedBoxPart(part)) {
+    buildBoxShellPreview(THREE, part, openFace, openTop, t, tooThick);
+  } else {
+    buildGeneralShellPreview(THREE, part, openFace, openTop, t, tooThick);
+  }
+}
+
 function openShellHud() {
-  bridge.setHint('Shell / Thicken: Click an open face (or use Top face) and set wall thickness.');
-  showHud('Shell / Thicken', `
-    <div class="hud-row"><label class="hud-label">Part</label><select id="v-sh-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
-    <div class="hud-row"><label class="hud-label">Wall Thick</label><input id="v-sh-t" class="v-in" value="3mm"/></div>
+  clearShellPreview();
+  const selFace = bridge.getSelectedFace?.();
+  const selPartId = bridge.getSelectedPartId?.();
+  const parts = bridge.getState()?.parts || [];
+  const hasPreselected = !!(selFace?.partId || selPartId);
+  const targetPartId = selFace?.partId || selPartId || parts[0]?.id || null;
+  const targetPart = parts.find(p => p.id === targetPartId) || null;
+
+  if (!targetPart) {
+    bridge.setHint('Shell: Create or select a solid part first.');
+    showHud('Shell / Thicken', '<div style="font-size:12px;opacity:0.8">Create or click a part first to shell it.</div>');
+    return;
+  }
+
+  const openFace = (selFace && selFace.partId === targetPart.id)
+    ? {
+        partId: selFace.partId,
+        faceIndex: selFace.faceIndex,
+        point: selFace.face?.centroid || bridge.getLastFacePick()?.point || getActiveFaceOrTop(targetPart.id)?.point,
+        normal: selFace.face?.normal || bridge.getLastFacePick()?.normal || [0, 0, 1],
+      }
+    : getActiveFaceOrTop(targetPart.id);
+
+  const maxSafe = maxSafeShellThicknessMm(targetPart);
+  const initMm = Math.min(defaultShellThicknessMm(), maxSafe * 0.8);
+  const title = hasPreselected ? `Shell — ${escapeHtml(targetPart.name)}` : 'Shell / Thicken';
+  const partRowHtml = hasPreselected
+    ? `<input type="hidden" id="v-sh-part" value="${escapeHtml(targetPart.id)}"/>`
+    : `<div class="hud-row"><label class="hud-label">Part</label><select id="v-sh-part" class="v-in">${partOptionsHtml(targetPart.id)}</select></div>`;
+
+  bridge.setHint(`Shell (${targetPart.name}): Wall ${fmtShellThickness(initMm)} — Roll mouse wheel to adjust · Enter applies · Esc cancels`);
+  showHud(title, `
+    ${partRowHtml}
+    <div class="hud-row"><label class="hud-label">Wall Thick</label><input id="v-sh-t" class="v-in" value="${escapeHtml(fmtShellThickness(initMm))}"/></div>
+    <div id="v-sh-warn" class="hud-warn hidden" style="color:#dc2626;font-size:11.5px;margin:2px 0 6px;line-height:1.3"></div>
     <label class="check-label"><input id="v-sh-open" type="checkbox" checked/> Open Top / Clicked Face</label>
-    <button id="v-sh-go" class="tb-btn primary full-btn">Apply Shell</button>
+    <div style="font-size:11px;opacity:0.72;margin:4px 0 8px">Wheel adjusts thickness · Shift fine · Ctrl coarse</div>
+    <div style="display:flex;gap:6px">
+      <button id="v-sh-cancel" class="hud-btn" style="flex:1">Cancel</button>
+      <button id="v-sh-go" class="hud-btn primary" style="flex:2">Apply Shell</button>
+    </div>
   `, () => {
-    document.getElementById('v-sh-go').onclick = async () => {
-      const pid = document.getElementById('v-sh-part').value;
-      const t = bridge.parseLenMm(document.getElementById('v-sh-t').value) || 3;
-      const openTop = document.getElementById('v-sh-open').checked;
-      const face = openTop ? getActiveFaceOrTop(pid) : null;
+    const tInput = document.getElementById('v-sh-t');
+    const openChk = document.getElementById('v-sh-open');
+    const partEl = document.getElementById('v-sh-part');
+
+    const commitShell = async () => {
+      if (!shellState) return;
+      const pid = shellState.partId;
+      const t = shellState.thicknessMm;
+      if (!Number.isFinite(t) || t <= 0.05) {
+        bridge.showToast('Wall thickness must be greater than 0', true);
+        return;
+      }
+      const openTop = !!shellState.openTop;
+      const face = openTop ? (shellState.openFace || getActiveFaceOrTop(pid)) : null;
       const res = await bridge.apiCall(`/api/parts/${pid}/shell`, {
         method: 'POST',
         body: { open_face_points: face ? [face.point] : [], thickness: t },
       });
-      if (res) bridge.showToast(`Shelled part to ${bridge.fmtLen(t)} wall`);
+      if (res) {
+        clearShellPreview();
+        hideHud();
+        bridge.setTool('select');
+        bridge.showToast(`Shelled part to ${fmtShellThickness(t)} wall`);
+      }
     };
+
+    const cancelShell = () => {
+      clearShellPreview();
+      hideHud();
+      bridge.setTool('select');
+    };
+
+    const syncFromInput = () => {
+      if (!shellState || !tInput) return;
+      const parsed = bridge.parseLenMm(tInput.value);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        shellState.thicknessMm = parsed;
+      }
+      renderShellPreview();
+    };
+
+    const onWheel = (e) => {
+      if (!shellState) return;
+      // If user explicitly focused some OTHER input (e.g. Inspector), let site-wide scrubber own it
+      const ae = document.activeElement;
+      if (ae && ae.tagName === 'INPUT' && ae.id !== 'v-sh-t') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 16;
+      else if (e.deltaMode === 2) dy *= 100;
+      if (!dy) return;
+      const dir = dy < 0 ? 1 : -1;
+      const isIn = bridge.getUnits?.() === 'in';
+      const stepMm = isIn
+        ? (e.shiftKey ? 0.03125 * 25.4 : (e.ctrlKey || e.altKey) ? 0.25 * 25.4 : 0.0625 * 25.4)
+        : (e.shiftKey ? 0.1 : (e.ctrlKey || e.altKey) ? 10 : 1);
+      const minMm = isIn ? 0.03125 * 25.4 : 0.5;
+      const curPart = bridge.getState()?.parts?.find(p => p.id === shellState.partId);
+      const maxMm = Math.max(minMm, maxSafeShellThicknessMm(curPart) * 0.95);
+      let next = shellState.thicknessMm + dir * stepMm;
+      next = Math.max(minMm, Math.min(maxMm, next));
+      next = Math.round(next * 1e6) / 1e6;
+      shellState.thicknessMm = next;
+      if (tInput) tInput.value = fmtShellThickness(next);
+      renderShellPreview();
+      bridge.setHint(`Shell: Wall ${fmtShellThickness(next)} (Wheel adjusts · Shift fine · Ctrl coarse · Enter applies · Esc cancels)`);
+    };
+
+    const onKeyDown = (e) => {
+      if (!shellState) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        cancelShell();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        commitShell();
+      }
+    };
+
+    shellState = {
+      partId: targetPart.id,
+      openFace,
+      openTop: true,
+      thicknessMm: initMm,
+      fromFaceSelection: hasPreselected,
+      hiddenPartId: null,
+      wheelHandler: onWheel,
+      keyHandler: onKeyDown,
+      commit: commitShell,
+      cancel: cancelShell,
+    };
+
+    window.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    window.addEventListener('keydown', onKeyDown, true);
+
+    tInput?.addEventListener('input', syncFromInput);
+    tInput?.addEventListener('change', syncFromInput);
+    openChk?.addEventListener('change', () => {
+      if (!shellState) return;
+      shellState.openTop = !!openChk.checked;
+      renderShellPreview();
+    });
+    if (partEl && partEl.tagName === 'SELECT') {
+      partEl.addEventListener('change', () => {
+        if (!shellState) return;
+        shellState.partId = partEl.value;
+        shellState.openFace = getActiveFaceOrTop(partEl.value);
+        renderShellPreview();
+      });
+    }
+    document.getElementById('v-sh-cancel').onclick = cancelShell;
+    document.getElementById('v-sh-go').onclick = commitShell;
+
+    // Immediately render live 3D shell preview on open!
+    renderShellPreview();
   });
 }
+
+function handleUnitsChanged() {
+  if (!shellState) return;
+  const tInput = document.getElementById('v-sh-t');
+  if (tInput) tInput.value = fmtShellThickness(shellState.thicknessMm);
+  renderShellPreview();
+}
+
+window.ChipCADShell = {
+  isActive: () => !!shellState,
+  getState: () => shellState ? {
+    partId: shellState.partId,
+    thicknessMm: shellState.thicknessMm,
+    openTop: shellState.openTop,
+    fromFaceSelection: shellState.fromFaceSelection,
+    hasPreview: !!(shellPreviewGroup && shellPreviewGroup.children.length > 0),
+    hiddenOriginal: !!(shellState.hiddenPartId && bridge?.getPartMeshEntry?.(shellState.hiddenPartId)?.mesh?.visible === false),
+  } : null,
+  commit: () => shellState?.commit?.(),
+  cancel: () => shellState?.cancel?.(),
+};
 
 // ---- 12. HOLE WIZARD ----
 function openHoleWizardHud() {
@@ -1631,6 +2192,12 @@ async function openDrawingsModal() {
 // VIEWPORT CLICK & VCB HANDLERS FOR v0.1.4 TOOLS
 // ============================================================================
 async function handleViewportClick(tool, facePick, worldPt) {
+  if (tool === 'shell' && facePick && shellState) {
+    shellState.partId = facePick.partId;
+    shellState.openFace = facePick;
+    renderShellPreview();
+    return true;
+  }
   if (tool === 'hole_wizard' && facePick) {
     await placeHoleAt(facePick);
     return true;
@@ -1730,6 +2297,11 @@ async function handleVcb(raw) {
 function handleStateApplied() {
   renderConstructionGeom();
   sync2DLabels();
+  if (shellState) {
+    const exists = bridge?.getState?.()?.parts?.some(p => p.id === shellState.partId);
+    if (exists) renderShellPreview();
+    else clearShellPreview();
+  }
 }
 
 function sync2DLabels() {

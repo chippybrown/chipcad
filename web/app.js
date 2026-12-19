@@ -3820,6 +3820,7 @@ window.addEventListener('pointerup', async (e) => {
 
 window.addEventListener('wheel', (e) => {
   if (!ppDrag) return;
+  if (typeof isWheelScrubbableInput === 'function' && isWheelScrubbableInput(document.activeElement)) return;
   if (e.target && e.target.closest && e.target.closest('input, textarea, select, .hud, #hud-pushpull')) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -6490,6 +6491,13 @@ function renderPartsList() {
 }
 
 function renderInspector() {
+  const prevActive = document.activeElement;
+  let restoreInspSel = null;
+  if (prevActive && inspectorEl && inspectorEl.contains(prevActive) && prevActive.tagName === 'INPUT') {
+    if (prevActive.dataset?.dim) restoreInspSel = `[data-dim="${prevActive.dataset.dim}"]`;
+    else if (prevActive.dataset?.step && prevActive.dataset?.field) restoreInspSel = `.step-inp[data-step="${prevActive.dataset.step}"][data-field="${prevActive.dataset.field}"]`;
+    else if (prevActive.id) restoreInspSel = `#${prevActive.id}`;
+  }
   const part = appState?.parts.find(p => p.id === selectedPartId);
   if (!part) {
     inspectorEl.innerHTML = '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div>';
@@ -6595,7 +6603,15 @@ function renderInspector() {
                 <div class="dim-field"><label>${st.through ? 'Through' : `Depth (${u})`}</label><input class="dim-input step-inp" data-step="${st.id}" data-field="depth" type="number" step="any" value="${fmtLen(st.depth)}" ${st.through ? 'disabled' : ''}/></div>
               </div>
             </div>`;
-        } else {
+        } else if (st.kind === 'shell') {
+          return `
+            <div class="step-card" data-step-id="${st.id}">
+              <div class="step-head">
+                <span class="step-name">Shell (${fmtLenUnit(st.thickness)})</span>
+                <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
+              </div>
+            </div>`;
+        } else if (st.kind === 'cut_rect') {
           return `
             <div class="step-card" data-step-id="${st.id}">
               <div class="step-head">
@@ -6605,6 +6621,14 @@ function renderInspector() {
               <div class="step-fields">
                 <div class="dim-field"><label>W (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="width" type="number" step="any" value="${fmtLen(st.width)}"/></div>
                 <div class="dim-field"><label>H (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="height" type="number" step="any" value="${fmtLen(st.height)}"/></div>
+              </div>
+            </div>`;
+        } else {
+          return `
+            <div class="step-card" data-step-id="${st.id}">
+              <div class="step-head">
+                <span class="step-name">${escapeHtml(st.kind || 'Feature')}</span>
+                <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
             </div>`;
         }
@@ -6709,6 +6733,10 @@ function renderInspector() {
   document.getElementById('btn-toggle-history').onclick = () => {
     apiCall(`/api/parts/${part.id}/freeze`, { method: 'POST', body: { history_enabled: !part.history_enabled } });
   };
+  if (restoreInspSel) {
+    const nextInp = inspectorEl.querySelector(restoreInspSel);
+    if (nextInp && !nextInp.disabled) nextInp.focus({ preventScroll: true });
+  }
 }
 
 function escapeHtml(s) {
@@ -6902,7 +6930,7 @@ document.getElementById('btn-clear-dims')?.addEventListener('click', () => {
   showToast('Cleared placed dimensions');
 });
 document.querySelectorAll('[data-unit]').forEach(btn => {
-  btn.onclick = () => { prefs.units = btn.dataset.unit; savePrefs(); syncPrefsUi(); fcSyncUnits(); if (activeTool === 'fillet' || activeTool === 'chamfer') renderFilletChamferOverlay(); };
+  btn.onclick = () => { prefs.units = btn.dataset.unit; savePrefs(); syncPrefsUi(); fcSyncUnits(); if (activeTool === 'fillet' || activeTool === 'chamfer') renderFilletChamferOverlay(); v014Ctrl?.onUnitsChanged?.(); };
 });
 document.querySelectorAll('[data-mouse]').forEach(btn => {
   btn.onclick = () => { prefs.mouseMode = btn.dataset.mouse; savePrefs(); syncPrefsUi(); };
@@ -9437,6 +9465,10 @@ window.ChipCAD = {
   getState: () => appState,
   getActiveTool: () => activeTool,
   getSelectedPartId: () => selectedPartId,
+  getSelectedFace: () => selectedFace,
+  getPartMeshEntry: (id) => partMeshes.get(id) || null,
+  getPrefs: () => prefs,
+  makePartMaterial: (part) => makePartMaterial(part),
   getActiveSketch: () => activeSketch,
   getLatestDrawnSketch: () => drawnSketches.length ? drawnSketches[drawnSketches.length - 1] : null,
   getLastFacePick: () => lastFacePickV014,
@@ -9570,6 +9602,162 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     await v014Ctrl.onViewportClick(activeTool, lastFacePickV014, wpt);
   }
 });
+
+// ==== Site-Wide Mouse Wheel Scrubbing on ANY Focused Dimension / Number Input ====
+const WHEEL_NON_SCRUB_TYPES = new Set([
+  'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'color',
+  'hidden', 'date', 'time', 'datetime-local', 'month', 'week',
+  'password', 'email', 'url', 'search', 'range',
+]);
+
+function parseWheelScrubInput(el) {
+  if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return null;
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (WHEEL_NON_SCRUB_TYPES.has(type)) return null;
+  if (el.dataset?.noWheelScrub === '1') return null;
+
+  const raw = String(el.value ?? '').trim();
+  if (type === 'number') {
+    const val = raw === '' ? 0 : parseFloat(raw);
+    if (!Number.isFinite(val)) return null;
+    return { value: val, space: '', unit: '', isNumberType: true };
+  }
+
+  // Text dimension inputs: match clean numeric + optional unit suffix (or fractional inches)
+  if (!raw) return null;
+  const fracMatch = raw.match(/^\s*([+-]?(?:\d+\s+)?)(\d+)\s*\/\s*(\d+)(\s*)(in|"|mm)?\s*$/i);
+  if (fracMatch) {
+    const wholeStr = (fracMatch[1] || '').trim();
+    const whole = wholeStr ? parseFloat(wholeStr) : 0;
+    const num = parseInt(fracMatch[2], 10);
+    const den = parseInt(fracMatch[3], 10);
+    if (!den) return null;
+    const frac = num / den;
+    const signed = wholeStr.startsWith('-') ? whole - frac : whole + frac;
+    const unit = fracMatch[5] || (prefs.units === 'in' ? '"' : '');
+    return { value: signed, space: fracMatch[4] || '', unit, isNumberType: false };
+  }
+
+  const m = raw.match(/^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))(\s*)(mm|cm|m|in|"|'|ft|deg|°|%)?\s*$/i);
+  if (!m) return null;
+  const val = parseFloat(m[1]);
+  if (!Number.isFinite(val)) return null;
+  return { value: val, space: m[2] || '', unit: m[3] || '', isNumberType: false };
+}
+
+function isWheelScrubbableInput(el) {
+  return !!parseWheelScrubInput(el);
+}
+
+function getInputContextText(el) {
+  const parts = [el.id || '', el.name || '', el.dataset?.dim || '', el.dataset?.field || '', el.getAttribute('aria-label') || ''];
+  const row = el.closest?.('.hud-row, .dim-field, .prop-row, label');
+  if (row) parts.push(row.textContent || '');
+  return parts.join(' ').toLowerCase();
+}
+
+function computeWheelScrubSpec(el, parsed, e) {
+  const ctx = getInputContextText(el);
+  const uLow = (parsed.unit || '').toLowerCase();
+  const isShift = !!e.shiftKey;
+  const isCoarse = !!(e.ctrlKey || e.altKey);
+
+  // 1. Angle inputs
+  if (uLow === 'deg' || uLow === '°' || /\b(angle|draft|rot|rotation|deg|tilt|bevel|sweep)\b/.test(ctx)) {
+    return { step: isShift ? 0.5 : isCoarse ? 5 : 1, kind: 'angle', minFloor: null };
+  }
+  // 2. Integer / count inputs
+  if (el.getAttribute('step') === '1' || /\b(count|sides|segs|segments|copies|teeth|qty|rows|cols|num)\b/.test(ctx)) {
+    return { step: isCoarse ? 5 : 1, kind: 'int', minFloor: 1 };
+  }
+  // 3. Percentage
+  if (uLow === '%') {
+    return { step: isShift ? 0.5 : isCoarse ? 5 : 1, kind: 'pct', minFloor: null };
+  }
+  // 4. Explicit or app-unit inches
+  const isInch = uLow === '"' || uLow === 'in' || (!uLow && prefs.units === 'in');
+  if (isInch) {
+    const nonNeg = /\b(thick|wall|rad|radius|dia|diameter|width|depth|height|size|len|length|fillet|chamfer|fc-val|v-sh-t)\b/.test(ctx);
+    return {
+      step: isShift ? 0.03125 : isCoarse ? 0.25 : 0.0625,
+      kind: 'in',
+      minFloor: nonNeg ? 0.03125 : null,
+    };
+  }
+  // 5. Explicit cm / ft
+  if (uLow === 'cm' || uLow === 'ft') {
+    return { step: isShift ? 0.05 : isCoarse ? 1 : 0.1, kind: uLow, minFloor: null };
+  }
+  // 6. Length in mm (default)
+  const nonNeg = /\b(thick|wall|rad|radius|dia|diameter|width|depth|height|size|len|length|fillet|chamfer|fc-val|v-sh-t)\b/.test(ctx);
+  return {
+    step: isShift ? 0.1 : isCoarse ? 10 : 1,
+    kind: 'mm',
+    minFloor: nonNeg ? 0.1 : null,
+  };
+}
+
+window.addEventListener('wheel', (e) => {
+  if (dimEditRec && dimEditRec.editing) return; // inline 3D dimension editor owns its wheel
+  const el = document.activeElement;
+  if (!el || el.tagName !== 'INPUT') return;
+  if (window.ChipCADShell?.isActive?.() && el.id === 'v-sh-t') return; // Shell owns #v-sh-t with live clamping
+  const parsed = parseWheelScrubInput(el);
+  if (!parsed) return;
+
+  e.preventDefault();
+  e.stopImmediatePropagation();
+
+  let dy = e.deltaY;
+  if (e.deltaMode === 1) dy *= 16;
+  else if (e.deltaMode === 2) dy *= 100;
+  if (!dy) return;
+
+  const dir = dy < 0 ? 1 : -1;
+  const spec = computeWheelScrubSpec(el, parsed, e);
+  let next = parsed.value + dir * spec.step;
+
+  const minAttr = el.getAttribute('min');
+  const maxAttr = el.getAttribute('max');
+  const minVal = minAttr !== null && minAttr !== '' ? parseFloat(minAttr) : NaN;
+  const maxVal = maxAttr !== null && maxAttr !== '' ? parseFloat(maxAttr) : NaN;
+  if (Number.isFinite(minVal)) next = Math.max(minVal, next);
+  else if (spec.minFloor !== null && parsed.value >= 0) next = Math.max(spec.minFloor, next);
+  if (Number.isFinite(maxVal)) next = Math.min(maxVal, next);
+
+  // Format cleanly without floating-point noise
+  const cleanNum = spec.kind === 'int'
+    ? Math.round(next)
+    : Number(next.toFixed(6));
+  el.value = parsed.isNumberType
+    ? String(cleanNum)
+    : `${cleanNum}${parsed.space}${parsed.unit}`;
+
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}, { passive: false, capture: true });
+
+// Clicking empty 3D canvas blurs any focused input so normal camera zoom resumes immediately
+renderer.domElement.addEventListener('pointerdown', () => {
+  if (dimEditRec && dimEditRec.editing) return;
+  const ae = document.activeElement;
+  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) {
+    ae.blur();
+  }
+}, true);
+
+// Pressing Escape while a numeric/dimension input is focused blurs it to restore camera zoom
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (dimEditRec && dimEditRec.editing) return;
+  const ae = document.activeElement;
+  if (!ae || ae.tagName !== 'INPUT') return;
+  if (window.ChipCADShell?.isActive?.() && ae.id === 'v-sh-t') return; // Shell handles Esc
+  if (isWheelScrubbableInput(ae)) {
+    e.preventDefault();
+    ae.blur();
+  }
+}, true);
 
 // Initialize v0.1.4 toolbar and controllers
 v014Ctrl = initV014(window.ChipCAD);
