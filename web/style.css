@@ -3062,3 +3062,73 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .shp-dprev { background-
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .shp-tag { background: rgba(15,23,42,.75); color: #cbd5e1; }
 @media (max-width: 760px) { .shp-layout.has-drawer { grid-template-columns: minmax(0, 1fr); } }
 
+
+
+/* ===== CC-96: Interact Mode Drag Motion & Live Red Collision Alerts ===== */
+.interact-banner {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.interact-banner > * {
+  flex-shrink: 0;
+}
+.interact-banner.has-collision {
+  border-color: rgba(239, 68, 68, 0.85);
+  box-shadow: 0 8px 24px rgba(239, 68, 68, 0.32);
+}
+.interact-banner.has-collision .ib-dot {
+  background: #ef4444;
+  box-shadow: 0 0 8px #ef4444;
+}
+.interact-banner .ib-collision {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.28);
+  border: 1px solid rgba(248, 113, 113, 0.72);
+  color: #fecaca;
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 310px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+}
+.interact-banner .ib-collision.hidden { display: none; }
+.interact-banner .ib-btn.ib-toggle.active {
+  background: rgba(245, 158, 11, 0.32);
+  border-color: rgba(251, 191, 36, 0.72);
+  color: #fef3c7;
+}
+.interact-tooltip.it-dragging {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+.interact-tooltip.it-colliding {
+  background: rgba(127, 29, 29, 0.94);
+  border-color: rgba(248, 113, 113, 0.8);
+  color: #fef2f2;
+}
+.interact-tooltip .it-val {
+  color: #38bdf8;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.interact-tooltip.it-colliding .it-val {
+  color: #fecaca;
+}
+.interact-tooltip .it-hit {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.38);
+  color: #fee2e2;
+  font-weight: 600;
+  font-size: 10.5px;
+}
+.cv-mode-bar.cv-mb-c2 > .interact-banner .ib-collision { max-width: 210px; }
+.cv-mode-bar.cv-mb-c4 > .interact-banner .ib-collision { max-width: 150px; }
+

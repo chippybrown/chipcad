@@ -1,18 +1,34 @@
-// ChipCAD Interact Mode — Clickable Hinges & Drawer Slides (clean-room Three.js implementation)
+// ChipCAD Interact Mode — Clickable & Draggable Hinges & Drawer Slides + Live Collision Alerts
 (function () {
   'use strict';
 
   const LS_JOINTS_KEY = 'chipcad.joints';
   const ANIM_DURATION_MS = 420;
+  const DRAG_THRESHOLD_PX = 5;
+  const COLLISION_TOL_MM = 0.5;
 
   let active = false;
   let joints = {}; // { [targetKey]: { type: 'hinge'|'slide', side?, angleDeg?, flip?, dir?, distanceMm? } }
   let jointsLoadedSig = null;
 
-  // Per-joint runtime animation state: { open: bool, t: 0..1, lastMs: number }
+  // Per-joint runtime animation state:
+  // { open: bool, t: 0..1 (physical linear fraction), targetT: 0..1, animating: bool,
+  //   animFrom: 0..1, animTo: 0..1, animStartMs: number, animDurMs: number, stoppedByCollision: bool }
   const animState = new Map();
+  // Tracks which THREE.Mesh instances currently have transforms applied (detects rebuildScene resets)
+  const appliedMeshRefs = new Map(); // partId -> { mesh, t }
+
   let hoveredKey = null;
-  const savedEmissive = new Map(); // partId -> { colorHex, intensity }
+  const savedEmissive = new Map(); // partId -> { hex, intensity }
+
+  // Collision state
+  let stopAtContact = false;
+  let activeCollisions = []; // [{ jointKey, jointName, movingPartId, obstaclePartId, obstacleName, reading }]
+  const collidingPartIds = new Set();
+  const savedCollisionMat = new Map(); // partId -> { colorHex, emissiveHex, emissiveIntensity }
+
+  // Active direct click-and-drag state
+  let dragState = null;
 
   let bannerEl = null;
   let tooltipEl = null;
@@ -23,6 +39,29 @@
   function easeInOutCubic(x) {
     const t = Math.max(0, Math.min(1, x));
     return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  function clamp01(v) {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+  }
+
+  function ensureAnimState(targetKey) {
+    let st = animState.get(targetKey);
+    if (!st) {
+      st = {
+        open: false,
+        t: 0,
+        targetT: 0,
+        animating: false,
+        animFrom: 0,
+        animTo: 0,
+        animStartMs: performance.now(),
+        animDurMs: ANIM_DURATION_MS,
+        stoppedByCollision: false,
+      };
+      animState.set(targetKey, st);
+    }
+    return st;
   }
 
   function getTargetPartIds(targetKey) {
@@ -51,6 +90,12 @@
       if (p) return p.name;
     }
     return targetKey || '';
+  }
+
+  function getPartName(partId) {
+    const st = cc()?.getState?.();
+    const p = st?.parts?.find(x => x.id === partId);
+    return p ? p.name : String(partId || '');
   }
 
   function keyExists(targetKey) {
@@ -106,6 +151,24 @@
     return Math.max(20, d || 300);
   }
 
+  function formatJointReading(targetKey, t) {
+    const cfg = joints[targetKey];
+    if (!cfg) return '';
+    const frac = clamp01(t);
+    if (cfg.type === 'hinge') {
+      const deg = (cfg.angleDeg || 95) * frac;
+      return Math.round(deg) + '°';
+    }
+    const mm = (cfg.distanceMm || 300) * frac;
+    const api = cc();
+    const u = api?.getUnits ? api.getUnits() : 'mm';
+    if (u === 'in') {
+      const inches = mm / 25.4;
+      return inches.toFixed(2) + '"';
+    }
+    return Math.round(mm) + ' mm';
+  }
+
   function pruneJoints() {
     let changed = false;
     for (const k of Object.keys(joints)) {
@@ -131,19 +194,25 @@
     const api = cc();
     const st = api?.getState?.();
     if (!st) return;
+    wireCanvasPointerEvents();
     const metaJoints = st.scene_meta && st.scene_meta.joints;
     if (metaJoints && typeof metaJoints === 'object') {
       const sig = JSON.stringify(metaJoints);
       if (sig !== jointsLoadedSig) {
         joints = JSON.parse(sig);
         jointsLoadedSig = sig;
+        for (const k of [...animState.keys()]) {
+          if (!joints[k]) animState.delete(k);
+        }
       }
     } else if (jointsLoadedSig !== 'none') {
       jointsLoadedSig = 'none';
       joints = {};
       animState.clear();
+      clearCollisionHighlights();
     }
     pruneJoints();
+    applyAllTransforms();
     updateBannerCounts();
   }
 
@@ -172,11 +241,9 @@
             : defaultSlideDistanceMm(targetKey, cfg.dir || '-y'),
         };
     joints[targetKey] = clean;
-    if (!animState.has(targetKey)) {
-      animState.set(targetKey, { open: false, t: 0, lastMs: performance.now() });
-    }
+    const st = ensureAnimState(targetKey);
     saveJoints();
-    applyJointTransform(targetKey, animState.get(targetKey).t);
+    applyJointTransform(targetKey, st.t);
     cc()?.renderPartsList?.();
     updateBannerCounts();
   }
@@ -187,6 +254,7 @@
     delete joints[targetKey];
     animState.delete(targetKey);
     saveJoints();
+    if (active) updateCollisions();
     cc()?.renderPartsList?.();
     updateBannerCounts();
   }
@@ -204,6 +272,41 @@
     }
   }
 
+  function getHingeParams(targetKey, partIds) {
+    const api = cc();
+    const THREE = api?.THREE;
+    const cfg = joints[targetKey];
+    if (!THREE || !cfg || cfg.type !== 'hinge') return null;
+    const bbox = computeCombinedBBox(partIds || getTargetPartIds(targetKey));
+    if (!bbox) return null;
+    const sceneBox = computeSceneBBox();
+    const facesBack = sceneBox && (bbox.cy > sceneBox.cy + sceneBox.dy * 0.25);
+    const hingeY = facesBack ? bbox.minY : bbox.maxY;
+
+    let pivot, axis, sign;
+    const side = cfg.side || 'left';
+    if (side === 'left') {
+      pivot = new THREE.Vector3(bbox.minX, hingeY, bbox.cz);
+      axis = new THREE.Vector3(0, 0, 1);
+      sign = facesBack ? 1 : -1;
+    } else if (side === 'right') {
+      pivot = new THREE.Vector3(bbox.maxX, hingeY, bbox.cz);
+      axis = new THREE.Vector3(0, 0, 1);
+      sign = facesBack ? -1 : 1;
+    } else if (side === 'top') {
+      pivot = new THREE.Vector3(bbox.cx, hingeY, bbox.maxZ);
+      axis = new THREE.Vector3(1, 0, 0);
+      sign = facesBack ? 1 : -1;
+    } else {
+      pivot = new THREE.Vector3(bbox.cx, hingeY, bbox.minZ);
+      axis = new THREE.Vector3(1, 0, 0);
+      sign = facesBack ? -1 : 1;
+    }
+    if (cfg.flip) sign = -sign;
+    const maxAngleRad = ((cfg.angleDeg || 95) * Math.PI) / 180;
+    return { pivot, axis, sign, maxAngleRad, bbox };
+  }
+
   function applyJointTransform(targetKey, rawT) {
     const api = cc();
     if (!api) return;
@@ -215,7 +318,7 @@
     if (!partIds.length) return;
 
     const cfg = joints[targetKey];
-    const t = easeInOutCubic(rawT);
+    const t = clamp01(rawT);
 
     if (!cfg || t <= 0.0001) {
       for (const id of partIds) {
@@ -223,10 +326,12 @@
         if (!entry) continue;
         entry.mesh.position.set(0, 0, 0);
         entry.mesh.quaternion.identity();
+        entry.mesh.updateMatrixWorld(true);
         if (entry.edges) {
           entry.edges.position.set(0, 0, 0);
           entry.edges.quaternion.identity();
         }
+        appliedMeshRefs.set(id, { mesh: entry.mesh, t: 0 });
       }
       return;
     }
@@ -238,58 +343,35 @@
         if (!entry) continue;
         entry.mesh.position.copy(v);
         entry.mesh.quaternion.identity();
+        entry.mesh.updateMatrixWorld(true);
         if (entry.edges) {
           entry.edges.position.copy(v);
           entry.edges.quaternion.identity();
         }
+        appliedMeshRefs.set(id, { mesh: entry.mesh, t });
       }
       return;
     }
 
     if (cfg.type === 'hinge') {
-      const bbox = computeCombinedBBox(partIds);
-      if (!bbox) return;
-      const sceneBox = computeSceneBBox();
-      // Determine whether this door faces -Y (standard front) or +Y (back)
-      const facesBack = sceneBox && (bbox.cy > sceneBox.cy + sceneBox.dy * 0.25);
-      const hingeY = facesBack ? bbox.minY : bbox.maxY;
-
-      let pivot, axis, sign;
-      const side = cfg.side || 'left';
-      if (side === 'left') {
-        pivot = new THREE.Vector3(bbox.minX, hingeY, bbox.cz);
-        axis = new THREE.Vector3(0, 0, 1);
-        sign = facesBack ? 1 : -1; // -Z rotation swings +X edge outward toward -Y
-      } else if (side === 'right') {
-        pivot = new THREE.Vector3(bbox.maxX, hingeY, bbox.cz);
-        axis = new THREE.Vector3(0, 0, 1);
-        sign = facesBack ? -1 : 1; // +Z rotation swings -X edge outward toward -Y
-      } else if (side === 'top') {
-        pivot = new THREE.Vector3(bbox.cx, hingeY, bbox.maxZ);
-        axis = new THREE.Vector3(1, 0, 0);
-        sign = facesBack ? 1 : -1; // swings bottom edge outward toward -Y and up
-      } else {
-        // bottom
-        pivot = new THREE.Vector3(bbox.cx, hingeY, bbox.minZ);
-        axis = new THREE.Vector3(1, 0, 0);
-        sign = facesBack ? -1 : 1; // swings top edge outward toward -Y and down
-      }
-
-      if (cfg.flip) sign = -sign;
-      const angleRad = sign * ((cfg.angleDeg || 95) * Math.PI / 180) * t;
-      const q = new THREE.Quaternion().setFromAxisAngle(axis, angleRad);
+      const hp = getHingeParams(targetKey, partIds);
+      if (!hp) return;
+      const angleRad = hp.sign * hp.maxAngleRad * t;
+      const q = new THREE.Quaternion().setFromAxisAngle(hp.axis, angleRad);
       // Rigid rotation around pivot P: v' = q * v + (P - q * P)
-      const pos = pivot.clone().sub(pivot.clone().applyQuaternion(q));
+      const pos = hp.pivot.clone().sub(hp.pivot.clone().applyQuaternion(q));
 
       for (const id of partIds) {
         const entry = partMeshes.get(id);
         if (!entry) continue;
         entry.mesh.quaternion.copy(q);
         entry.mesh.position.copy(pos);
+        entry.mesh.updateMatrixWorld(true);
         if (entry.edges) {
           entry.edges.quaternion.copy(q);
           entry.edges.position.copy(pos);
         }
+        appliedMeshRefs.set(id, { mesh: entry.mesh, t });
       }
     }
   }
@@ -301,52 +383,555 @@
     }
   }
 
-  function tick() {
-    if (!animState.size) return;
-    const now = performance.now();
-    for (const [k, st] of animState.entries()) {
-      const target = st.open ? 1 : 0;
-      const dt = Math.min(80, Math.max(0, now - (st.lastMs || now)));
-      st.lastMs = now;
-      if (Math.abs(st.t - target) > 0.0005) {
-        const step = dt / ANIM_DURATION_MS;
-        if (st.t < target) st.t = Math.min(target, st.t + step);
-        else st.t = Math.max(target, st.t - step);
-        applyJointTransform(k, st.t);
-      } else if (st.t !== target) {
-        st.t = target;
-        applyJointTransform(k, st.t);
+  // ---- Live Collision / Interference Detection (OBB SAT + Narrow-Phase Triangle Check) ----
+  function getPartLocalBBox(partId, entry) {
+    const st = cc()?.getState?.();
+    const p = st?.parts?.find(x => x.id === partId);
+    if (p && Array.isArray(p.bbox_min) && Array.isArray(p.bbox_max)) {
+      const mn = p.bbox_min, mx = p.bbox_max;
+      return {
+        minX: mn[0], minY: mn[1], minZ: mn[2],
+        maxX: mx[0], maxY: mx[1], maxZ: mx[2],
+        cx: (mn[0] + mx[0]) * 0.5, cy: (mn[1] + mx[1]) * 0.5, cz: (mn[2] + mx[2]) * 0.5,
+        hx: (mx[0] - mn[0]) * 0.5, hy: (mx[1] - mn[1]) * 0.5, hz: (mx[2] - mn[2]) * 0.5,
+      };
+    }
+    const geom = entry?.mesh?.geometry;
+    if (!geom) return null;
+    if (!geom.boundingBox) geom.computeBoundingBox();
+    const b = geom.boundingBox;
+    if (!b) return null;
+    return {
+      minX: b.min.x, minY: b.min.y, minZ: b.min.z,
+      maxX: b.max.x, maxY: b.max.y, maxZ: b.max.z,
+      cx: (b.min.x + b.max.x) * 0.5, cy: (b.min.y + b.max.y) * 0.5, cz: (b.min.z + b.max.z) * 0.5,
+      hx: (b.max.x - b.min.x) * 0.5, hy: (b.max.y - b.min.y) * 0.5, hz: (b.max.z - b.min.z) * 0.5,
+    };
+  }
+
+  function buildWorldOBB(partId, entry) {
+    const lb = getPartLocalBBox(partId, entry);
+    if (!lb) return null;
+    const m = entry.mesh;
+    const q = m.quaternion;
+    const p = m.position;
+
+    const x = q.x, y = q.y, z = q.z, w = q.w;
+    const x2 = x + x, y2 = y + y, z2 = z + z;
+    const xx = x * x2, xy = x * y2, xz = x * z2;
+    const yy = y * y2, yz = y * z2, zz = z * z2;
+    const wx = w * x2, wy = w * y2, wz = w * z2;
+
+    const a0x = 1 - (yy + zz), a0y = xy + wz,       a0z = xz - wy;
+    const a1x = xy - wz,       a1y = 1 - (xx + zz), a1z = yz + wx;
+    const a2x = xz + wy,       a2y = yz - wx,       a2z = 1 - (xx + yy);
+
+    const cx = a0x * lb.cx + a1x * lb.cy + a2x * lb.cz + p.x;
+    const cy = a0y * lb.cx + a1y * lb.cy + a2y * lb.cz + p.y;
+    const cz = a0z * lb.cx + a1z * lb.cy + a2z * lb.cz + p.z;
+
+    const ex = Math.abs(a0x) * lb.hx + Math.abs(a1x) * lb.hy + Math.abs(a2x) * lb.hz;
+    const ey = Math.abs(a0y) * lb.hx + Math.abs(a1y) * lb.hy + Math.abs(a2y) * lb.hz;
+    const ez = Math.abs(a0z) * lb.hx + Math.abs(a1z) * lb.hy + Math.abs(a2z) * lb.hz;
+
+    return {
+      partId,
+      entry,
+      cx, cy, cz,
+      hx: lb.hx, hy: lb.hy, hz: lb.hz,
+      axes: [
+        [a0x, a0y, a0z],
+        [a1x, a1y, a1z],
+        [a2x, a2y, a2z],
+      ],
+      aabbMinX: cx - ex, aabbMaxX: cx + ex,
+      aabbMinY: cy - ey, aabbMaxY: cy + ey,
+      aabbMinZ: cz - ez, aabbMaxZ: cz + ez,
+    };
+  }
+
+  function obbOverlapPenetration(a, b, tol) {
+    if (Math.min(a.aabbMaxX, b.aabbMaxX) - Math.max(a.aabbMinX, b.aabbMinX) <= tol) return 0;
+    if (Math.min(a.aabbMaxY, b.aabbMaxY) - Math.max(a.aabbMinY, b.aabbMinY) <= tol) return 0;
+    if (Math.min(a.aabbMaxZ, b.aabbMaxZ) - Math.max(a.aabbMinZ, b.aabbMinZ) <= tol) return 0;
+
+    const tx = b.cx - a.cx;
+    const ty = b.cy - a.cy;
+    const tz = b.cz - a.cz;
+    const ah = [a.hx, a.hy, a.hz];
+    const bh = [b.hx, b.hy, b.hz];
+
+    let minPen = Infinity;
+
+    function testAxis(lx, ly, lz) {
+      const lenSq = lx * lx + ly * ly + lz * lz;
+      if (lenSq < 1e-10) return true;
+      const invLen = 1 / Math.sqrt(lenSq);
+      const nx = lx * invLen, ny = ly * invLen, nz = lz * invLen;
+      const dist = Math.abs(tx * nx + ty * ny + tz * nz);
+      const rA =
+        Math.abs(a.axes[0][0] * nx + a.axes[0][1] * ny + a.axes[0][2] * nz) * ah[0] +
+        Math.abs(a.axes[1][0] * nx + a.axes[1][1] * ny + a.axes[1][2] * nz) * ah[1] +
+        Math.abs(a.axes[2][0] * nx + a.axes[2][1] * ny + a.axes[2][2] * nz) * ah[2];
+      const rB =
+        Math.abs(b.axes[0][0] * nx + b.axes[0][1] * ny + b.axes[0][2] * nz) * bh[0] +
+        Math.abs(b.axes[1][0] * nx + b.axes[1][1] * ny + b.axes[1][2] * nz) * bh[1] +
+        Math.abs(b.axes[2][0] * nx + b.axes[2][1] * ny + b.axes[2][2] * nz) * bh[2];
+      const pen = rA + rB - dist;
+      if (pen <= tol) return false;
+      if (pen < minPen) minPen = pen;
+      return true;
+    }
+
+    for (let i = 0; i < 3; i++) {
+      if (!testAxis(a.axes[i][0], a.axes[i][1], a.axes[i][2])) return 0;
+    }
+    for (let j = 0; j < 3; j++) {
+      if (!testAxis(b.axes[j][0], b.axes[j][1], b.axes[j][2])) return 0;
+    }
+    for (let i = 0; i < 3; i++) {
+      const ax = a.axes[i][0], ay = a.axes[i][1], az = a.axes[i][2];
+      for (let j = 0; j < 3; j++) {
+        const bx = b.axes[j][0], by = b.axes[j][1], bz = b.axes[j][2];
+        if (!testAxis(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)) return 0;
       }
+    }
+    return minPen === Infinity ? 0 : minPen;
+  }
+
+  function triangleCount(mesh) {
+    const g = mesh?.geometry;
+    if (!g) return 0;
+    if (g.index) return Math.floor(g.index.count / 3);
+    const pos = g.attributes?.position;
+    return pos ? Math.floor(pos.count / 3) : 0;
+  }
+
+  function triIntersectsOriginAABB(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, hx, hy, hz) {
+    if (Math.min(v0x, v1x, v2x) > hx || Math.max(v0x, v1x, v2x) < -hx) return false;
+    if (Math.min(v0y, v1y, v2y) > hy || Math.max(v0y, v1y, v2y) < -hy) return false;
+    if (Math.min(v0z, v1z, v2z) > hz || Math.max(v0z, v1z, v2z) < -hz) return false;
+
+    const e0x = v1x - v0x, e0y = v1y - v0y, e0z = v1z - v0z;
+    const e1x = v2x - v1x, e1y = v2y - v1y, e1z = v2z - v1z;
+    const e2x = v0x - v2x, e2y = v0y - v2y, e2z = v0z - v2z;
+
+    const nx = e0y * e1z - e0z * e1y;
+    const ny = e0z * e1x - e0x * e1z;
+    const nz = e0x * e1y - e0y * e1x;
+    const d = nx * v0x + ny * v0y + nz * v0z;
+    const r = Math.abs(nx) * hx + Math.abs(ny) * hy + Math.abs(nz) * hz;
+    if (Math.abs(d) > r) return false;
+
+    function axisTest(ax, ay, az) {
+      const p0 = ax * v0x + ay * v0y + az * v0z;
+      const p1 = ax * v1x + ay * v1y + az * v1z;
+      const p2 = ax * v2x + ay * v2y + az * v2z;
+      const rad = Math.abs(ax) * hx + Math.abs(ay) * hy + Math.abs(az) * hz;
+      if (Math.min(p0, p1, p2) > rad || Math.max(p0, p1, p2) < -rad) return false;
+      return true;
+    }
+    const edges = [[e0x, e0y, e0z], [e1x, e1y, e1z], [e2x, e2y, e2z]];
+    for (let i = 0; i < 3; i++) {
+      const ex = edges[i][0], ey = edges[i][1], ez = edges[i][2];
+      if (!axisTest(0, -ez, ey)) return false;
+      if (!axisTest(ez, 0, -ex)) return false;
+      if (!axisTest(-ey, ex, 0)) return false;
+    }
+    return true;
+  }
+
+  // Narrow-phase: check if any triangle of complexOBB.entry.mesh intersects targetOBB shrunk by tol
+  function meshIntersectsShrunkOBB(complexOBB, targetOBB, tol) {
+    const mesh = complexOBB.entry.mesh;
+    const geom = mesh?.geometry;
+    const posAttr = geom?.attributes?.position;
+    if (!posAttr) return true;
+
+    const hx = targetOBB.hx - tol;
+    const hy = targetOBB.hy - tol;
+    const hz = targetOBB.hz - tol;
+    if (hx <= 0 || hy <= 0 || hz <= 0) return false;
+
+    const mq = mesh.quaternion;
+    const mp = mesh.position;
+    const x = mq.x, y = mq.y, z = mq.z, w = mq.w;
+    const x2 = x + x, y2 = y + y, z2 = z + z;
+    const xx = x * x2, xy = x * y2, xz = x * z2;
+    const yy = y * y2, yz = y * z2, zz = z * z2;
+    const wx = w * x2, wy = w * y2, wz = w * z2;
+    const m00 = 1 - (yy + zz), m01 = xy - wz,       m02 = xz + wy;
+    const m10 = xy + wz,       m11 = 1 - (xx + zz), m12 = yz - wx;
+    const m20 = xz - wy,       m21 = yz + wx,       m22 = 1 - (xx + yy);
+
+    const ta0 = targetOBB.axes[0], ta1 = targetOBB.axes[1], ta2 = targetOBB.axes[2];
+    const tcx = targetOBB.cx, tcy = targetOBB.cy, tcz = targetOBB.cz;
+
+    function toTargetLocal(idx, out) {
+      const lx = posAttr.getX(idx), ly = posAttr.getY(idx), lz = posAttr.getZ(idx);
+      const wxp = m00 * lx + m01 * ly + m02 * lz + mp.x - tcx;
+      const wyp = m10 * lx + m11 * ly + m12 * lz + mp.y - tcy;
+      const wzp = m20 * lx + m21 * ly + m22 * lz + mp.z - tcz;
+      out[0] = wxp * ta0[0] + wyp * ta0[1] + wzp * ta0[2];
+      out[1] = wxp * ta1[0] + wyp * ta1[1] + wzp * ta1[2];
+      out[2] = wxp * ta2[0] + wyp * ta2[1] + wzp * ta2[2];
+    }
+
+    const indexAttr = geom.index;
+    const count = indexAttr ? indexAttr.count : posAttr.count;
+    const stepTris = count > 24000 ? Math.max(1, Math.floor(count / 24000)) : 1;
+    const p0 = [0, 0, 0], p1 = [0, 0, 0], p2 = [0, 0, 0];
+
+    for (let i = 0; i + 2 < count; i += 3 * stepTris) {
+      const i0 = indexAttr ? indexAttr.getX(i) : i;
+      const i1 = indexAttr ? indexAttr.getX(i + 1) : i + 1;
+      const i2 = indexAttr ? indexAttr.getX(i + 2) : i + 2;
+      toTargetLocal(i0, p0);
+      toTargetLocal(i1, p1);
+      toTargetLocal(i2, p2);
+      if (triIntersectsOriginAABB(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2], hx, hy, hz)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function obbPairCollides(a, b, tol) {
+    const pen = obbOverlapPenetration(a, b, tol);
+    if (pen <= tol) return false;
+    const tA = triangleCount(a.entry.mesh);
+    const tB = triangleCount(b.entry.mesh);
+    if (tA <= 24 && tB <= 24) return true;
+    if (tB > 24 && tA <= 24) return meshIntersectsShrunkOBB(b, a, tol);
+    if (tA > 24 && tB <= 24) return meshIntersectsShrunkOBB(a, b, tol);
+    return meshIntersectsShrunkOBB(a, b, tol) || meshIntersectsShrunkOBB(b, a, tol);
+  }
+
+  function findCollisionsForJoint(targetKey, obbCache) {
+    const api = cc();
+    const partMeshes = api?.getPartMeshes?.();
+    if (!partMeshes) return [];
+    const st = animState.get(targetKey);
+    if (!st || st.t <= 0.001) return [];
+
+    const movingIds = getTargetPartIds(targetKey).filter(id => {
+      const e = partMeshes.get(id);
+      return e && e.mesh && e.mesh.visible;
+    });
+    if (!movingIds.length) return [];
+
+    const movingSet = new Set(movingIds);
+    const getOBB = (id) => {
+      if (obbCache && obbCache.has(id)) return obbCache.get(id);
+      const e = partMeshes.get(id);
+      if (!e || !e.mesh || !e.mesh.visible) return null;
+      const o = buildWorldOBB(id, e);
+      if (obbCache) obbCache.set(id, o);
+      return o;
+    };
+
+    const hits = [];
+    const seenPairs = new Set();
+    const jointName = getTargetName(targetKey);
+    const reading = formatJointReading(targetKey, st.t);
+
+    for (const mid of movingIds) {
+      const mOBB = getOBB(mid);
+      if (!mOBB) continue;
+      for (const [oid, oEntry] of partMeshes.entries()) {
+        if (movingSet.has(oid)) continue;
+        if (!oEntry || !oEntry.mesh || !oEntry.mesh.visible) continue;
+        const oOBB = getOBB(oid);
+        if (!oOBB) continue;
+        if (obbPairCollides(mOBB, oOBB, COLLISION_TOL_MM)) {
+          const pairKey = mid + '|' + oid;
+          if (!seenPairs.has(pairKey)) {
+            seenPairs.add(pairKey);
+            hits.push({
+              jointKey: targetKey,
+              jointName,
+              movingPartId: mid,
+              obstaclePartId: oid,
+              obstacleName: getPartName(oid),
+              reading,
+            });
+          }
+        }
+      }
+    }
+    return hits;
+  }
+
+  function clearCollisionHighlights() {
+    const partMeshes = cc()?.getPartMeshes?.();
+    if (partMeshes) {
+      for (const [id, prev] of savedCollisionMat.entries()) {
+        const entry = partMeshes.get(id);
+        const mat = entry?.mesh?.material;
+        if (mat) {
+          if (mat.color) mat.color.setHex(prev.colorHex);
+          if (mat.emissive) {
+            mat.emissive.setHex(prev.emissiveHex);
+            mat.emissiveIntensity = prev.emissiveIntensity;
+          }
+        }
+      }
+    }
+    savedCollisionMat.clear();
+    collidingPartIds.clear();
+    activeCollisions = [];
+    renderCollisionBanner();
+  }
+
+  function applyCollisionHighlights(newHitIds) {
+    const partMeshes = cc()?.getPartMeshes?.();
+    if (!partMeshes) return;
+
+    for (const id of [...collidingPartIds]) {
+      if (!newHitIds.has(id)) {
+        const prev = savedCollisionMat.get(id);
+        const entry = partMeshes.get(id);
+        const mat = entry?.mesh?.material;
+        if (prev && mat) {
+          if (mat.color) mat.color.setHex(prev.colorHex);
+          if (mat.emissive) {
+            mat.emissive.setHex(prev.emissiveHex);
+            mat.emissiveIntensity = prev.emissiveIntensity;
+          }
+        }
+        savedCollisionMat.delete(id);
+        collidingPartIds.delete(id);
+      }
+    }
+
+    for (const id of newHitIds) {
+      const entry = partMeshes.get(id);
+      const mat = entry?.mesh?.material;
+      if (!mat) continue;
+      if (savedEmissive.has(id)) {
+        const prevHov = savedEmissive.get(id);
+        if (mat.emissive) {
+          mat.emissive.setHex(prevHov.hex);
+          mat.emissiveIntensity = prevHov.intensity;
+        }
+        savedEmissive.delete(id);
+      }
+      if (!savedCollisionMat.has(id)) {
+        savedCollisionMat.set(id, {
+          colorHex: mat.color ? mat.color.getHex() : 0xcccccc,
+          emissiveHex: mat.emissive ? mat.emissive.getHex() : 0x000000,
+          emissiveIntensity: mat.emissiveIntensity ?? 1,
+        });
+      }
+      if (mat.color) mat.color.setHex(0xef4444);
+      if (mat.emissive) {
+        mat.emissive.setHex(0xdc2626);
+        mat.emissiveIntensity = 0.45;
+      }
+      collidingPartIds.add(id);
     }
   }
 
-  function setJointOpen(targetKey, open) {
-    if (!joints[targetKey]) return false;
-    let st = animState.get(targetKey);
-    if (!st) {
-      st = { open: !!open, t: 0, lastMs: performance.now() };
-      animState.set(targetKey, st);
-    } else {
-      st.open = !!open;
-      st.lastMs = performance.now();
+  function renderCollisionBanner() {
+    const el = document.getElementById('ib-collision');
+    if (bannerEl) bannerEl.classList.toggle('has-collision', activeCollisions.length > 0);
+    if (!el) return;
+    if (!activeCollisions.length) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      el.title = '';
+      return;
     }
+    const first = activeCollisions[0];
+    const uniq = [];
+    const seen = new Set();
+    for (const c of activeCollisions) {
+      const key = c.jointName + '↔' + c.obstacleName;
+      if (!seen.has(key)) { seen.add(key); uniq.push(c); }
+    }
+    const extra = uniq.length > 1 ? (' +' + (uniq.length - 1)) : '';
+    const txt = 'Collision: ' + first.jointName + ' \u2194 ' + first.obstacleName + ' @ ' + first.reading + extra;
+    el.textContent = txt;
+    el.title = uniq.map(c => c.jointName + ' \u2194 ' + c.obstacleName + ' @ ' + c.reading).join('\n');
+    el.classList.remove('hidden');
+  }
+
+  function updateCollisions() {
+    if (!active) {
+      if (collidingPartIds.size || activeCollisions.length) clearCollisionHighlights();
+      return [];
+    }
+    const obbCache = new Map();
+    const allHits = [];
+    const hitPartIds = new Set();
+    for (const k of Object.keys(joints)) {
+      const st = animState.get(k);
+      if (!st || st.t <= 0.001) continue;
+      const hits = findCollisionsForJoint(k, obbCache);
+      for (const h of hits) {
+        allHits.push(h);
+        hitPartIds.add(h.movingPartId);
+        hitPartIds.add(h.obstaclePartId);
+      }
+    }
+    activeCollisions = allHits;
+    applyCollisionHighlights(hitPartIds);
+    renderCollisionBanner();
+    return allHits;
+  }
+
+  function findContactStopT(targetKey, safeT, collidingT) {
+    let lo = safeT;
+    let hi = collidingT;
+    const st = ensureAnimState(targetKey);
+    for (let i = 0; i < 6; i++) {
+      const mid = (lo + hi) * 0.5;
+      st.t = mid;
+      applyJointTransform(targetKey, mid);
+      const hits = findCollisionsForJoint(targetKey, null);
+      if (hits.length) hi = mid;
+      else lo = mid;
+    }
+    const stopT = clamp01(hi);
+    st.t = stopT;
+    applyJointTransform(targetKey, stopT);
+    return stopT;
+  }
+
+  // ---- Animation Tick & Joint Control ----
+  function tick() {
+    const partMeshes = cc()?.getPartMeshes?.();
+    const now = performance.now();
+    let anyChanged = false;
+
+    for (const k of Object.keys(joints)) {
+      const st = animState.get(k);
+      if (!st) continue;
+
+      // Detect if rebuildScene() replaced mesh instances underneath us and re-apply transform!
+      if (partMeshes && st.t > 0.0005) {
+        const pids = getTargetPartIds(k);
+        for (const id of pids) {
+          const entry = partMeshes.get(id);
+          const rec = appliedMeshRefs.get(id);
+          if (entry && entry.mesh && (!rec || rec.mesh !== entry.mesh)) {
+            applyJointTransform(k, st.t);
+            anyChanged = true;
+            break;
+          }
+        }
+      }
+
+      if (!st.animating) continue;
+
+      const dur = Math.max(1, st.animDurMs || ANIM_DURATION_MS);
+      const u = Math.min(1, Math.max(0, (now - st.animStartMs) / dur));
+      const prevT = st.t;
+      const nextT = clamp01(st.animFrom + (st.animTo - st.animFrom) * easeInOutCubic(u));
+
+      st.t = nextT;
+      applyJointTransform(k, nextT);
+      anyChanged = true;
+
+      if (stopAtContact && active && nextT > 0.001) {
+        const movingOutward = Math.abs(st.animTo - prevT) > 0.0005 && (
+          (st.animTo > st.animFrom) || (nextT > 0.002)
+        );
+        if (movingOutward) {
+          const hits = findCollisionsForJoint(k, null);
+          if (hits.length) {
+            const prevWasClear = (() => {
+              st.t = prevT;
+              applyJointTransform(k, prevT);
+              const prevHits = findCollisionsForJoint(k, null);
+              st.t = nextT;
+              applyJointTransform(k, nextT);
+              return prevHits.length === 0;
+            })();
+            if (prevWasClear) {
+              const stopT = findContactStopT(k, prevT, nextT);
+              st.t = stopT;
+              st.targetT = stopT;
+              st.animating = false;
+              st.open = stopT > 0.5;
+              st.stoppedByCollision = true;
+              continue;
+            }
+          }
+        }
+      }
+
+      if (u >= 1) {
+        st.t = st.animTo;
+        st.animating = false;
+        applyJointTransform(k, st.t);
+      }
+    }
+
+    if (anyChanged && active) {
+      updateCollisions();
+    }
+  }
+
+  function setJointOpen(targetKey, open, forceApply) {
+    if (!joints[targetKey]) return false;
+    const st = ensureAnimState(targetKey);
+    const target = open ? 1 : 0;
+    st.open = !!open;
+    st.targetT = target;
+    st.stoppedByCollision = false;
+    const delta = Math.abs(target - st.t);
+    if (delta > 0.0005) {
+      st.animFrom = st.t;
+      st.animTo = target;
+      st.animStartMs = performance.now();
+      st.animDurMs = Math.max(120, Math.round(ANIM_DURATION_MS * Math.min(1, delta)));
+      st.animating = true;
+    } else {
+      st.t = target;
+      st.animating = false;
+      if (forceApply) applyJointTransform(targetKey, target);
+    }
+    return true;
+  }
+
+  function setJointProgress(targetKey, t) {
+    if (!joints[targetKey]) return false;
+    const st = ensureAnimState(targetKey);
+    const clamped = clamp01(Number(t) || 0);
+    st.t = clamped;
+    st.targetT = clamped;
+    st.open = clamped > 0.5;
+    st.animating = false;
+    st.stoppedByCollision = false;
+    applyJointTransform(targetKey, clamped);
+    if (active) updateCollisions();
     return true;
   }
 
   function toggleJointOpen(targetKey) {
     if (!joints[targetKey]) return false;
-    const st = animState.get(targetKey);
-    const nextOpen = !(st && st.open);
-    setJointOpen(targetKey, nextOpen);
+    const st = ensureAnimState(targetKey);
+    const nextOpen = st.animating ? !st.open : !(st.t > 0.5);
+    setJointOpen(targetKey, nextOpen, true);
     return nextOpen;
   }
 
   function openAll() {
-    for (const k of Object.keys(joints)) setJointOpen(k, true);
+    if (!Object.keys(joints).length) syncFromState();
+    cancelActiveDrag();
+    for (const k of Object.keys(joints)) {
+      setJointOpen(k, true, true);
+    }
+    if (active) updateCollisions();
   }
 
   function closeAll() {
-    for (const k of Object.keys(joints)) setJointOpen(k, false);
+    cancelActiveDrag();
+    for (const k of Object.keys(joints)) {
+      setJointOpen(k, false, true);
+    }
+    if (active) updateCollisions();
   }
 
   function getJointProgress(targetKey) {
@@ -359,6 +944,7 @@
     const partMeshes = cc()?.getPartMeshes?.();
     if (partMeshes) {
       for (const [id, prev] of savedEmissive.entries()) {
+        if (collidingPartIds.has(id)) continue;
         const entry = partMeshes.get(id);
         if (entry && entry.mesh?.material?.emissive) {
           entry.mesh.material.emissive.setHex(prev.hex);
@@ -368,9 +954,20 @@
     }
     savedEmissive.clear();
     hoveredKey = null;
-    if (tooltipEl) tooltipEl.classList.add('hidden');
+    if (tooltipEl && !dragState) tooltipEl.classList.add('hidden');
     const dom = cc()?.renderer?.domElement;
-    if (dom) dom.style.cursor = '';
+    if (dom && !dragState) dom.style.cursor = '';
+  }
+
+  function positionTooltip(clientX, clientY) {
+    if (!tooltipEl) return;
+    const wrap = document.getElementById('viewport-wrap');
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const x = Math.min(rect.width - 200, Math.max(12, clientX - rect.left + 14));
+    const y = Math.min(rect.height - 42, Math.max(12, clientY - rect.top - 36));
+    tooltipEl.style.left = x + 'px';
+    tooltipEl.style.top = y + 'px';
   }
 
   function setHoverHighlight(targetKey, clientX, clientY) {
@@ -381,6 +978,7 @@
       if (partMeshes && targetKey) {
         const ids = getTargetPartIds(targetKey);
         for (const id of ids) {
+          if (collidingPartIds.has(id)) continue;
           const entry = partMeshes.get(id);
           const mat = entry?.mesh?.material;
           if (mat && mat.emissive) {
@@ -392,24 +990,38 @@
       }
     }
     const dom = cc()?.renderer?.domElement;
-    if (dom) dom.style.cursor = targetKey ? 'pointer' : '';
+    if (dom && !dragState) dom.style.cursor = targetKey ? 'grab' : '';
     if (targetKey && tooltipEl) {
       const st = animState.get(targetKey);
-      const isOpen = !!(st && st.open);
+      const isOpen = !!(st && st.t > 0.5);
       const cfg = joints[targetKey];
       const kindLbl = cfg?.type === 'hinge' ? 'Hinge' : 'Drawer';
       const name = getTargetName(targetKey);
-      tooltipEl.innerHTML = '<strong>' + escapeHtml(name) + '</strong> <span class="it-kind">' + kindLbl + '</span> · Click to ' + (isOpen ? 'close' : 'open');
+      const reading = st && st.t > 0.005 ? (' · ' + formatJointReading(targetKey, st.t)) : '';
+      tooltipEl.classList.remove('it-dragging', 'it-colliding');
+      tooltipEl.innerHTML =
+        '<strong>' + escapeHtml(name) + '</strong> ' +
+        '<span class="it-kind">' + kindLbl + escapeHtml(reading) + '</span>' +
+        ' · Drag or click to ' + (isOpen ? 'close' : 'open');
       tooltipEl.classList.remove('hidden');
-      const wrap = document.getElementById('viewport-wrap');
-      if (wrap) {
-        const rect = wrap.getBoundingClientRect();
-        const x = Math.min(rect.width - 180, Math.max(12, clientX - rect.left + 14));
-        const y = Math.min(rect.height - 40, Math.max(12, clientY - rect.top - 34));
-        tooltipEl.style.left = x + 'px';
-        tooltipEl.style.top = y + 'px';
-      }
+      positionTooltip(clientX, clientY);
     }
+  }
+
+  function updateDragTooltip(clientX, clientY, targetKey, t) {
+    if (!tooltipEl) return;
+    const name = getTargetName(targetKey);
+    const reading = formatJointReading(targetKey, t);
+    const jointHits = activeCollisions.filter(c => c.jointKey === targetKey);
+    const isHit = jointHits.length > 0;
+    tooltipEl.classList.add('it-dragging');
+    tooltipEl.classList.toggle('it-colliding', isHit);
+    tooltipEl.innerHTML =
+      '<strong>' + escapeHtml(name) + '</strong> ' +
+      '<span class="it-val">' + escapeHtml(reading) + '</span>' +
+      (isHit ? (' <span class="it-hit">Collision: ' + escapeHtml(jointHits[0].obstacleName) + '</span>') : '');
+    tooltipEl.classList.remove('hidden');
+    positionTooltip(clientX, clientY);
   }
 
   function findJointKeyForPartId(partId) {
@@ -424,11 +1036,9 @@
     return null;
   }
 
-  function pickJointAtEvent(e) {
+  function getPointerRay(e) {
     const api = cc();
     if (!api || !api.renderer || !api.camera || !api.THREE) return null;
-    const partMeshes = api.getPartMeshes ? api.getPartMeshes() : null;
-    if (!partMeshes || !partMeshes.size) return null;
     if (!raycaster) raycaster = new api.THREE.Raycaster();
     const dom = api.renderer.domElement;
     const rect = dom.getBoundingClientRect();
@@ -437,22 +1047,295 @@
       -((e.clientY - rect.top) / rect.height) * 2 + 1
     );
     raycaster.setFromCamera(ndc, api.camera);
+    return raycaster;
+  }
+
+  function pickJointHitAtEvent(e) {
+    const api = cc();
+    if (!api || !api.renderer || !api.camera || !api.THREE) return null;
+    const partMeshes = api.getPartMeshes ? api.getPartMeshes() : null;
+    if (!partMeshes || !partMeshes.size) return null;
+    const rc = getPointerRay(e);
+    if (!rc) return null;
     const meshes = [];
     for (const entry of partMeshes.values()) {
       if (entry.mesh && entry.mesh.visible) meshes.push(entry.mesh);
     }
-    const hits = raycaster.intersectObjects(meshes, false);
+    const hits = rc.intersectObjects(meshes, false);
     if (!hits.length) return null;
     for (const hit of hits) {
       const pid = hit.object?.userData?.partId;
       const jk = findJointKeyForPartId(pid);
-      if (jk) return jk;
+      if (jk) return { targetKey: jk, point: hit.point.clone(), partId: pid };
     }
     return null;
   }
 
+  function pickJointAtEvent(e) {
+    const hit = pickJointHitAtEvent(e);
+    return hit ? hit.targetKey : null;
+  }
+
+  function projectWorldToClient(pt) {
+    const api = cc();
+    if (!api || !api.camera || !api.renderer) return null;
+    const rect = api.renderer.domElement.getBoundingClientRect();
+    const v = pt.clone().project(api.camera);
+    return {
+      x: rect.left + (v.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-v.y * 0.5 + 0.5) * rect.height,
+    };
+  }
+
+  // ---- Direct Click-and-Drag Motion ----
+  function cancelActiveDrag() {
+    if (!dragState) return;
+    const api = cc();
+    if (api?.controls) api.controls.enabled = dragState.prevControlsEnabled;
+    const dom = api?.renderer?.domElement;
+    if (dom) {
+      dom.style.cursor = '';
+      try { dom.releasePointerCapture(dragState.pointerId); } catch (_) {}
+    }
+    window.removeEventListener('pointermove', onDragPointerMove, true);
+    window.removeEventListener('pointerup', onDragPointerUp, true);
+    window.removeEventListener('pointercancel', onDragPointerUp, true);
+    dragState = null;
+    if (tooltipEl) {
+      tooltipEl.classList.remove('it-dragging', 'it-colliding');
+      tooltipEl.classList.add('hidden');
+    }
+  }
+
+  function onCanvasPointerDown(e) {
+    if (!active || e.button !== 0) return;
+    const dom = cc()?.renderer?.domElement;
+    if (!dom || e.target !== dom) return;
+    const hit = pickJointHitAtEvent(e);
+    if (!hit) return;
+
+    const api = cc();
+    const THREE = api?.THREE;
+    const cfg = joints[hit.targetKey];
+    if (!THREE || !cfg) return;
+
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    e.preventDefault();
+
+    const prevControlsEnabled = api.controls ? api.controls.enabled : true;
+    if (api.controls) api.controls.enabled = false;
+
+    const st = ensureAnimState(hit.targetKey);
+    st.animating = false;
+
+    const camDir = new THREE.Vector3();
+    api.camera.getWorldDirection(camDir);
+    const p0 = hit.point.clone();
+
+    const ds = {
+      targetKey: hit.targetKey,
+      cfg,
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startT: st.t,
+      lastSafeT: st.t,
+      moved: false,
+      prevControlsEnabled,
+      p0,
+      useScreenFallback: false,
+      screenDirX: 0,
+      screenDirY: 0,
+    };
+
+    if (cfg.type === 'slide') {
+      const dir = dirVector(cfg.dir || '-y').normalize();
+      ds.dir = dir;
+      ds.distanceMm = cfg.distanceMm || 300;
+      const binormal = new THREE.Vector3().crossVectors(dir, camDir);
+      if (binormal.lengthSq() > 0.0025) {
+        const planeNormal = new THREE.Vector3().crossVectors(binormal, dir).normalize();
+        ds.dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal, p0);
+      } else {
+        ds.useScreenFallback = true;
+      }
+      const s0 = projectWorldToClient(p0);
+      const s1 = projectWorldToClient(p0.clone().addScaledVector(dir, 100));
+      if (s0 && s1) {
+        ds.screenDirX = (s1.x - s0.x) / 100;
+        ds.screenDirY = (s1.y - s0.y) / 100;
+      }
+    } else if (cfg.type === 'hinge') {
+      const hp = getHingeParams(hit.targetKey);
+      if (!hp) {
+        if (api.controls) api.controls.enabled = prevControlsEnabled;
+        return;
+      }
+      ds.pivot = hp.pivot;
+      ds.axis = hp.axis;
+      ds.sign = hp.sign;
+      ds.maxAngleRad = hp.maxAngleRad;
+      const projScalar = p0.clone().sub(hp.pivot).dot(hp.axis);
+      ds.pivotProj = hp.pivot.clone().addScaledVector(hp.axis, projScalar);
+      ds.r0 = p0.clone().sub(ds.pivotProj);
+      ds.lastR = ds.r0.clone();
+      ds.accumSignedRad = 0;
+
+      const axisDotCam = Math.abs(camDir.dot(hp.axis));
+      if (axisDotCam >= 0.18 && ds.r0.length() > 15) {
+        ds.rotPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(hp.axis, p0);
+      } else {
+        ds.useScreenFallback = true;
+      }
+      const radVec = ds.r0.length() > 15 ? ds.r0.clone() : new THREE.Vector3(hp.bbox.cx, hp.bbox.cy, hp.bbox.cz).sub(hp.pivot);
+      const radLen = Math.max(radVec.length(), 150);
+      const tangent = new THREE.Vector3().crossVectors(hp.axis, radVec).normalize().multiplyScalar(hp.sign);
+      const s0 = projectWorldToClient(p0);
+      const s1 = projectWorldToClient(p0.clone().addScaledVector(tangent, 100));
+      ds.radiusMm = radLen;
+      if (s0 && s1) {
+        ds.screenDirX = (s1.x - s0.x) / 100;
+        ds.screenDirY = (s1.y - s0.y) / 100;
+      }
+    }
+
+    dragState = ds;
+    if (dom) {
+      dom.style.cursor = 'grabbing';
+      try { dom.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+
+    window.addEventListener('pointermove', onDragPointerMove, true);
+    window.addEventListener('pointerup', onDragPointerUp, true);
+    window.addEventListener('pointercancel', onDragPointerUp, true);
+  }
+
+  function computeDragCandidateT(e, ds) {
+    const api = cc();
+    const THREE = api?.THREE;
+    if (!THREE) return ds.startT;
+    const dx = e.clientX - ds.startClientX;
+    const dy = e.clientY - ds.startClientY;
+
+    if (ds.cfg.type === 'slide') {
+      let deltaMm = null;
+      if (!ds.useScreenFallback && ds.dragPlane) {
+        const rc = getPointerRay(e);
+        const hitPt = new THREE.Vector3();
+        if (rc && rc.ray.intersectPlane(ds.dragPlane, hitPt)) {
+          deltaMm = hitPt.sub(ds.p0).dot(ds.dir);
+        }
+      }
+      if (deltaMm === null || !Number.isFinite(deltaMm)) {
+        const lenSq = ds.screenDirX * ds.screenDirX + ds.screenDirY * ds.screenDirY;
+        deltaMm = lenSq > 1e-6 ? ((dx * ds.screenDirX + dy * ds.screenDirY) / lenSq) : (dy * 1.5);
+      }
+      return clamp01(ds.startT + deltaMm / ds.distanceMm);
+    }
+
+    if (ds.cfg.type === 'hinge') {
+      if (!ds.useScreenFallback && ds.rotPlane) {
+        const rc = getPointerRay(e);
+        const hitPt = new THREE.Vector3();
+        if (rc && rc.ray.intersectPlane(ds.rotPlane, hitPt)) {
+          const rCur = hitPt.sub(ds.pivotProj);
+          if (rCur.lengthSq() > 25) {
+            const cross = new THREE.Vector3().crossVectors(ds.lastR, rCur);
+            const sinA = cross.dot(ds.axis);
+            const cosA = ds.lastR.dot(rCur);
+            const stepRad = Math.atan2(sinA, cosA);
+            if (Math.abs(stepRad) < 1.2) {
+              ds.accumSignedRad += stepRad * ds.sign;
+              ds.lastR.copy(rCur);
+            }
+            return clamp01(ds.startT + ds.accumSignedRad / ds.maxAngleRad);
+          }
+        }
+      }
+      const lenSq = ds.screenDirX * ds.screenDirX + ds.screenDirY * ds.screenDirY;
+      const arcMm = lenSq > 1e-6 ? ((dx * ds.screenDirX + dy * ds.screenDirY) / lenSq) : (dx * 1.5);
+      const deltaRad = arcMm / (ds.radiusMm || 200);
+      return clamp01(ds.startT + deltaRad / ds.maxAngleRad);
+    }
+
+    return ds.startT;
+  }
+
+  function onDragPointerMove(e) {
+    if (!dragState) return;
+    const ds = dragState;
+    const distPx = Math.hypot(e.clientX - ds.startClientX, e.clientY - ds.startClientY);
+    if (!ds.moved && distPx < DRAG_THRESHOLD_PX) return;
+
+    ds.moved = true;
+    const st = ensureAnimState(ds.targetKey);
+    st.animating = false;
+
+    let candT = computeDragCandidateT(e, ds);
+    const prevT = st.t;
+
+    st.t = candT;
+    applyJointTransform(ds.targetKey, candT);
+
+    if (stopAtContact && candT > 0.001) {
+      const hits = findCollisionsForJoint(ds.targetKey, null);
+      if (hits.length) {
+        const movingAway = Math.abs(candT - ds.lastSafeT) < Math.abs(prevT - ds.lastSafeT);
+        if (!movingAway) {
+          candT = findContactStopT(ds.targetKey, ds.lastSafeT, candT);
+        }
+      } else {
+        ds.lastSafeT = candT;
+      }
+    } else if (candT <= 0.001) {
+      ds.lastSafeT = candT;
+    }
+
+    st.t = candT;
+    st.targetT = candT;
+    st.open = candT > 0.5;
+    updateCollisions();
+    updateDragTooltip(e.clientX, e.clientY, ds.targetKey, st.t);
+
+    const name = getTargetName(ds.targetKey);
+    const reading = formatJointReading(ds.targetKey, st.t);
+    const hitNote = activeCollisions.some(c => c.jointKey === ds.targetKey) ? ' · COLLISION' : '';
+    cc()?.setHint?.('Dragging ' + name + ': ' + reading + hitNote + ' · Release to stop here · Esc to exit Interact');
+  }
+
+  function onDragPointerUp(e) {
+    if (!dragState) return;
+    const ds = dragState;
+    const wasMoved = ds.moved;
+    const jk = ds.targetKey;
+    cancelActiveDrag();
+
+    if (!wasMoved) {
+      const opened = toggleJointOpen(jk);
+      setHoverHighlight(jk, e.clientX, e.clientY);
+      const name = getTargetName(jk);
+      cc()?.setHint?.((opened ? 'Opened ' : 'Closed ') + name + ' · Drag to position or click to ' + (opened ? 'close' : 'open') + ' · Esc to exit Interact');
+    } else {
+      const st = animState.get(jk);
+      const name = getTargetName(jk);
+      const reading = formatJointReading(jk, st ? st.t : 0);
+      setHoverHighlight(jk, e.clientX, e.clientY);
+      cc()?.setHint?.(name + ' at ' + reading + ' · Drag to adjust or click to ' + (st && st.t > 0.5 ? 'close' : 'open') + ' · Esc to exit Interact');
+    }
+  }
+
+  let windowDragWired = false;
+  function wireCanvasPointerEvents() {
+    if (!windowDragWired) {
+      windowDragWired = true;
+      window.addEventListener('pointerdown', onCanvasPointerDown, true);
+    }
+  }
+
   function handlePointerMove(e) {
     if (!active) return false;
+    if (dragState) return true;
     if (e.buttons !== 0) {
       clearHoverHighlight();
       return true;
@@ -465,17 +1348,27 @@
 
   function handlePointerUp(e) {
     if (!active) return false;
+    if (dragState) return true;
     const jk = pickJointAtEvent(e);
     if (jk) {
       const opened = toggleJointOpen(jk);
       setHoverHighlight(jk, e.clientX, e.clientY);
       const name = getTargetName(jk);
-      cc()?.setHint?.((opened ? 'Opened ' : 'Closed ') + name + ' · Click again to ' + (opened ? 'close' : 'open') + ' · Esc to exit Interact');
+      cc()?.setHint?.((opened ? 'Opened ' : 'Closed ') + name + ' · Drag to position or click to ' + (opened ? 'close' : 'open') + ' · Esc to exit Interact');
     }
     return true;
   }
 
   // ---- Banner & Button UI ----
+  function setStopAtContact(val) {
+    stopAtContact = !!val;
+    const btn = document.getElementById('ib-stop-contact');
+    if (btn) {
+      btn.classList.toggle('active', stopAtContact);
+      btn.setAttribute('aria-pressed', stopAtContact ? 'true' : 'false');
+    }
+  }
+
   function ensureViewportOverlay() {
     const wrap = document.getElementById('viewport-wrap');
     if (!wrap) return;
@@ -487,12 +1380,16 @@
         '<span class="ib-dot"></span>' +
         '<span class="ib-text">Interact Mode</span>' +
         '<span id="ib-count" class="ib-count">0 joints</span>' +
+        '<span id="ib-collision" class="ib-collision hidden" title=""></span>' +
+        '<button type="button" id="ib-stop-contact" class="ib-btn ib-toggle" aria-pressed="false" title="Stop at contact: halt doors and drawers when they collide with another part">Stop</button>' +
         '<button type="button" id="ib-open-all" class="ib-btn">Open All</button>' +
         '<button type="button" id="ib-close-all" class="ib-btn">Close All</button>' +
         '<button type="button" id="ib-autodetect" class="ib-btn">Auto-Detect</button>' +
         '<button type="button" id="ib-exit" class="ib-btn ib-exit">Exit</button>';
-      wrap.appendChild(bannerEl);
+      const modeBar = document.getElementById('cv-mode-bar');
+      (modeBar || wrap).appendChild(bannerEl);
       bannerEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+      bannerEl.querySelector('#ib-stop-contact').onclick = () => setStopAtContact(!stopAtContact);
       bannerEl.querySelector('#ib-open-all').onclick = () => openAll();
       bannerEl.querySelector('#ib-close-all').onclick = () => closeAll();
       bannerEl.querySelector('#ib-autodetect').onclick = () => autoDetectDoorsAndDrawers();
@@ -518,6 +1415,7 @@
     if (next === active) return;
     active = next;
     ensureViewportOverlay();
+    wireCanvasPointerEvents();
     const btn = document.getElementById('btn-interact');
     if (btn) {
       btn.classList.toggle('active', active);
@@ -528,14 +1426,17 @@
 
     if (active) {
       cc()?.clearSelection?.();
+      updateCollisions();
       const count = Object.keys(joints).length;
       if (count === 0) {
         cc()?.setHint?.('Interact Mode: No joints yet — click Auto-Detect above or add a Hinge/Drawer in the Inspector.');
       } else {
-        cc()?.setHint?.('Interact Mode: Click any hinged door or sliding drawer to open/close · Esc to exit.');
+        cc()?.setHint?.('Interact Mode: Drag any door or drawer by hand, or click to toggle open/close · Esc to exit.');
       }
     } else {
+      cancelActiveDrag();
       clearHoverHighlight();
+      clearCollisionHighlights();
       closeAll();
       cc()?.setHint?.('Exited Interact Mode — parts returned to CAD rest position.');
     }
@@ -647,7 +1548,7 @@
       const dir = (sceneBox && bbox && bbox.cy > sceneBox.cy + sceneBox.dy * 0.25) ? '+y' : '-y';
       const dist = defaultSlideDistanceMm(targetKey, dir);
       joints[targetKey] = { type: 'slide', dir, distanceMm: dist };
-      if (!animState.has(targetKey)) animState.set(targetKey, { open: false, t: 0, lastMs: performance.now() });
+      ensureAnimState(targetKey);
       grp.partIds.forEach(id => assignedPartIds.add(id));
       slidesAdded++;
     }
@@ -698,7 +1599,7 @@
       const bbox = computeCombinedBBox(members);
       const side = inferHingeSide(leaf.name, bbox, sceneBox);
       joints[targetKey] = { type: 'hinge', side, angleDeg: 95, flip: false };
-      if (!animState.has(targetKey)) animState.set(targetKey, { open: false, t: 0, lastMs: performance.now() });
+      ensureAnimState(targetKey);
       hingesAdded++;
     }
 
@@ -999,6 +1900,7 @@
       btn.dataset.interactWired = '1';
       btn.addEventListener('click', () => toggle());
     }
+    wireCanvasPointerEvents();
   }
 
   window.addEventListener('keydown', (e) => {
@@ -1026,9 +1928,14 @@
     autoDetectDoorsAndDrawers,
     toggleJointOpen,
     setJointOpen,
+    setJointProgress,
     openAll,
     closeAll,
     getJointProgress,
+    getCollisions: () => activeCollisions.map(c => ({ ...c })),
+    getStopAtContact: () => stopAtContact,
+    setStopAtContact,
+    updateCollisions,
     syncFromState,
     tick,
     applyAllTransforms,
