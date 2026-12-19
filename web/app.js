@@ -7409,45 +7409,62 @@ document.addEventListener('keydown', (e) => {
     hideHuds();
     refreshHighlights();
     setTool('select');
-  } else if (e.key === ' ') {
-    e.preventDefault();
-    setTool('select');
-  } else if (e.key.toLowerCase() === 'e') {
-    setTool('eraser');
-  } else if (e.key.toLowerCase() === 'l') {
-    setTool('line');
-  } else if (e.key.toLowerCase() === 'r') {
-    setTool(e.shiftKey ? 'rot_rect' : 'rect');
-  } else if (e.key.toLowerCase() === 'c') {
-    setTool(e.shiftKey ? 'polygon' : 'circle');
-  } else if (e.key.toLowerCase() === 'a') {
-    setTool('arc');
-  } else if (e.key.toLowerCase() === 'k') {
-    setTool('spline');
-  } else if (e.key.toLowerCase() === 'p') {
-    setTool('push_pull');
-  } else if (e.key.toLowerCase() === 'f') {
-    setTool(e.shiftKey ? 'follow_me' : 'offset');
-  } else if (e.key.toLowerCase() === 'g') {
-    setTool(e.shiftKey ? 'chamfer' : 'fillet');
-  } else if (e.key.toLowerCase() === 'm') {
-    setTool('move');
-  } else if (e.key.toLowerCase() === 'q') {
-    setTool('rotate');
-  } else if (e.key.toLowerCase() === 's') {
-    setTool('scale');
-  } else if (e.key.toLowerCase() === 't') {
-    setTool('tape');
-  } else if (e.key.toLowerCase() === 'd') {
-    setTool('dim');
-  } else if (e.key.toLowerCase() === 'b') {
-    setTool('paint');
-  } else if (e.key.toLowerCase() === 'x') {
-    setTool('section');
-  } else if (e.key.toLowerCase() === 'h') {
-    snapView('home');
-  } else if (e.key.toLowerCase() === 'z' && e.shiftKey) {
-    fitView();
+  } else if (window.ChipCADHotkeys) {
+    // CC-69: consult the user's active hotkey registry (Settings > Hotkeys)
+    const hk = window.ChipCADHotkeys;
+    const combo = hk.comboFromEvent(e);
+    const action = combo ? hk.actionForCombo(combo) : null;
+    if (action) {
+      if (combo === 'space') e.preventDefault();
+      if (action === 'view_home') snapView('home');
+      else if (action === 'view_fit') fitView();
+      else setTool(action);
+    } else if (e.key === '?' && !hk.actionForCombo('?')) {
+      e.preventDefault();
+      if (hk.isHelpOpen()) hk.closeHelp(); else hk.openHelp();
+    }
+  } else {
+    // Fallback: built-in defaults if hotkeys.js failed to load
+    if (e.key === ' ') {
+      e.preventDefault();
+      setTool('select');
+    } else if (e.key.toLowerCase() === 'e') {
+      setTool('eraser');
+    } else if (e.key.toLowerCase() === 'l') {
+      setTool('line');
+    } else if (e.key.toLowerCase() === 'r') {
+      setTool(e.shiftKey ? 'rot_rect' : 'rect');
+    } else if (e.key.toLowerCase() === 'c') {
+      setTool(e.shiftKey ? 'polygon' : 'circle');
+    } else if (e.key.toLowerCase() === 'a') {
+      setTool('arc');
+    } else if (e.key.toLowerCase() === 'k') {
+      setTool('spline');
+    } else if (e.key.toLowerCase() === 'p') {
+      setTool('push_pull');
+    } else if (e.key.toLowerCase() === 'f') {
+      setTool(e.shiftKey ? 'follow_me' : 'offset');
+    } else if (e.key.toLowerCase() === 'g') {
+      setTool(e.shiftKey ? 'chamfer' : 'fillet');
+    } else if (e.key.toLowerCase() === 'm') {
+      setTool('move');
+    } else if (e.key.toLowerCase() === 'q') {
+      setTool('rotate');
+    } else if (e.key.toLowerCase() === 's') {
+      setTool('scale');
+    } else if (e.key.toLowerCase() === 't') {
+      setTool('tape');
+    } else if (e.key.toLowerCase() === 'd') {
+      setTool('dim');
+    } else if (e.key.toLowerCase() === 'b') {
+      setTool('paint');
+    } else if (e.key.toLowerCase() === 'x') {
+      setTool('section');
+    } else if (e.key.toLowerCase() === 'h') {
+      snapView('home');
+    } else if (e.key.toLowerCase() === 'z' && e.shiftKey) {
+      fitView();
+    }
   }
 });
 

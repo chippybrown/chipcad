@@ -230,14 +230,14 @@ export function renderToolbar() {
       const row = document.createElement('div');
       row.className = 'cad-dd-item' + (t.id === currentTool ? ' active' : '');
       row.dataset.tool = t.id;
-      row.title = t.desc;
+      row.title = tip(t); // CC-69: live shortcut label
 
       const mainBtn = document.createElement('button');
       mainBtn.className = 'cad-dd-main';
       mainBtn.innerHTML = `
         <span class="cad-dd-ico">${iconSvg(t.id, 18)}</span>
         <span class="cad-dd-text">
-          <span class="cad-dd-name">${t.name}${t.key ? ` <kbd class="cad-kbd">${t.key}</kbd>` : ''}</span>
+          <span class="cad-dd-name">${t.name}${toolKey(t) ? ` <kbd class="cad-kbd">${toolKey(t)}</kbd>` : ''}</span>
           <span class="cad-dd-desc">${t.desc}</span>
         </span>
       `;
@@ -298,7 +298,7 @@ export function renderToolbar() {
     const btn = document.createElement('button');
     btn.className = 'cad-pin-tool' + (tid === currentTool ? ' active' : '');
     btn.dataset.tool = tid;
-    btn.title = `${t.name}${t.key ? ' (' + t.key + ')' : ''} — ${t.desc}`;
+    btn.title = tip(t);
     btn.innerHTML = `<span class="cad-ico">${iconSvg(tid, 17)}</span><span class="cad-pin-lbl">${t.name.split(' ')[0]}</span>`;
     btn.onclick = () => {
       closeAllGroupDropdowns();
@@ -310,6 +310,11 @@ export function renderToolbar() {
 
 export function initToolbar() {
   renderToolbar();
+  window.addEventListener('chipcad-hotkeys-changed', () => {
+    renderToolbar();
+    renderLeftDock();
+    renderTopRibbon();
+  });
   initV015bUi();
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.cad-group-wrap')) closeAllGroupDropdowns();
@@ -389,8 +394,16 @@ export const CONTEXT_ACTIONS = {
 
 const PARTS_COLLAPSE_KEY = 'chipcad_parts_collapsed_v015b';
 
+// CC-69: shortcut labels come from the live hotkey registry when available
+function toolKey(t) {
+  const hk = window.ChipCADHotkeys;
+  if (hk && typeof hk.labelFor === 'function') return hk.labelFor(t.id) || '';
+  return t.key || '';
+}
+
 function tip(t) {
-  return t.name + (t.key ? ' (' + t.key + ')' : '') + ' — ' + t.desc;
+  const k = toolKey(t);
+  return t.name + (k ? ' (' + k + ')' : '') + ' — ' + t.desc;
 }
 
 function closeFlyouts(except) {
@@ -430,7 +443,7 @@ function makeToolButton(tid, cls, size, variants, shortLabel) {
       vb.dataset.tool = vid;
       vb.dataset.cat = iconCategory(vid);
       vb.title = tip(vt);
-      vb.innerHTML = iconSvg(vid, 18) + '<span>' + vt.name + '</span>' + (vt.key ? '<kbd class="cad-kbd">' + vt.key + '</kbd>' : '');
+      vb.innerHTML = iconSvg(vid, 18) + '<span>' + vt.name + '</span>' + (toolKey(vt) ? '<kbd class="cad-kbd">' + toolKey(vt) + '</kbd>' : '');
       vb.addEventListener('click', (e) => {
         e.stopPropagation();
         closeFlyouts();

@@ -1663,3 +1663,51 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .history-btn.hist-off { 
 .hist-divider.active { color: #b45309; }
 .hist-divider.active span { background: #f59e0b; }
 .hist-hint { font-size: 10.5px; color: #94a3b8; margin-top: 4px; }
+
+/* ==== CC-69: Settings tabs + Hotkeys editor ==== */
+.settings-popover.hk-wide { width: 372px; max-width: calc(100vw - 16px); }
+.sp-tabs { display: flex; gap: 4px; background: var(--panel-alt, #f8fafc); border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
+.sp-tab { flex: 1; border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 700; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.sp-tab.active { background: var(--panel); color: var(--accent); box-shadow: 0 1px 3px rgba(15,23,42,0.15); }
+.sp-pane { display: flex; flex-direction: column; gap: 10px; }
+.sp-pane.hidden, .hk-note.hidden, .hk-help-modal.hidden { display: none; }
+.hk-presets-label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.hk-presets { display: flex; flex-direction: column; gap: 5px; }
+.hk-preset-btn { text-align: left; border: 1px solid var(--border); background: var(--panel-alt); color: var(--text); border-radius: 7px; padding: 6px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.hk-preset-btn:hover { border-color: var(--accent); }
+.hk-preset-btn.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); color: var(--accent); }
+.hk-preset-state { font-size: 11px; color: var(--muted); margin-top: -4px; }
+.hk-search { width: 100%; border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 7px; padding: 6px 8px; font-size: 12px; }
+.hk-search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.hk-note { font-size: 11.5px; line-height: 1.35; padding: 6px 8px; border-radius: 7px; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+.hk-note.warn { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+.hk-cols-head { display: grid; grid-template-columns: 1fr 84px 64px; gap: 6px; font-size: 10.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; padding: 0 4px; }
+.hk-cols-head span:not(:first-child) { text-align: center; }
+.hk-list { max-height: min(46vh, 420px); overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
+.hk-group-title { font-size: 10.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding: 6px 4px 3px; }
+.hk-row { display: grid; grid-template-columns: 1fr 84px 64px; gap: 6px; align-items: center; padding: 2px 4px; border-radius: 6px; }
+.hk-row:hover { background: var(--panel-alt); }
+.hk-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hk-keys { display: contents; }
+.hk-pill { justify-self: stretch; min-height: 24px; border: 1px solid var(--border); background: var(--panel); border-radius: 6px; cursor: pointer; padding: 2px 4px; font-size: 11px; color: var(--text); }
+.hk-pill:hover { border-color: var(--accent); }
+.hk-pill kbd { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; font-weight: 700; }
+.hk-pill.empty { color: var(--muted); border-style: dashed; }
+.hk-pill.alias { font-size: 10.5px; }
+.hk-pill.capturing { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 700; box-shadow: 0 0 0 2px var(--accent-soft); animation: hkPulse 1s ease-in-out infinite; }
+.hk-pill-spacer { display: block; }
+@keyframes hkPulse { 50% { opacity: .6; } }
+.hk-empty { font-size: 12px; color: var(--muted); padding: 10px 6px; text-align: center; }
+.hk-hint { font-size: 10.5px; color: var(--muted); }
+.hk-hint kbd, .hk-help-foot kbd, .hk-help-keys kbd { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 10.5px; padding: 0 4px; border-radius: 4px; background: var(--panel-alt); border: 1px solid var(--border); color: var(--text); }
+.hk-actions { display: flex; gap: 6px; }
+.hk-actions .chip-btn { flex: 1; }
+.hk-help-modal { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.35); z-index: 500; display: flex; align-items: center; justify-content: center; }
+.hk-help-card { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 50px rgba(15,23,42,.3); width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; padding: 14px 16px; }
+.hk-help-head { display: flex; justify-content: space-between; align-items: center; font-size: 15px; font-weight: 800; }
+.hk-help-close { border: 0; background: transparent; font-size: 20px; color: var(--muted); cursor: pointer; }
+.hk-help-sub { font-size: 11.5px; color: var(--muted); margin: 2px 0 8px; }
+.hk-help-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 16px; overflow-y: auto; overflow-x: hidden; }
+.hk-help-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 2px 0; }
+.hk-help-keys { white-space: nowrap; }
+.hk-help-foot { font-size: 11px; color: var(--muted); margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
