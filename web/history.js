@@ -24,8 +24,8 @@
 
   function baseLabel(part) {
     const k = part.base?.kind;
-    if (k === 'box') return 'Base Box ' + fmt(part.base.width) + ' × ' + fmt(part.base.depth) + ' × ' + fmt(part.base.height) + ' ' + units();
-    if (k === 'cylinder') return 'Base Cylinder ⌀' + fmt(part.base.diameter) + ' × ' + fmt(part.base.height) + ' ' + units();
+    if (k === 'box') return 'Base Box ' + fmt(part.base.width) + ' × ' + fmt(part.base.depth) + ' × ' + fmt(part.base.height);
+    if (k === 'cylinder') return 'Base Cylinder ⌀' + fmt(part.base.diameter) + ' × ' + fmt(part.base.height);
     if (k === 'sketch_extrude') return 'Base Sketch Extrude';
     if (k === 'mesh') return 'Base Mesh';
     return 'Base Solid' + (part.base?.source_name ? ' (' + part.base.source_name + ')' : '');
@@ -34,7 +34,7 @@
   function stepLabel(st) {
     const u = units();
     switch (st.kind) {
-      case 'push_pull': return 'Push/Pull (' + normalLabel(st.normal) + ') ' + fmt(st.distance) + ' ' + u;
+      case 'push_pull': return 'Push/Pull (' + normalLabel(st.normal) + ') ' + fmt(st.distance);
       case 'sketch_extrude': {
         const lbl = st.is_cut ? (st.through ? 'Sketch Cut (Thru)' : 'Sketch Cut') : 'Sketch Join';
         return lbl + (st.shape?.kind ? ' (' + st.shape.kind + ')' : '');
@@ -43,12 +43,12 @@
         return Math.abs(st.rotate_angle_deg || 0) > 0.01
           ? 'Rotate ' + (st.rotate_angle_deg || 0).toFixed(1) + '°'
           : 'Move [' + fmt(st.dx) + ', ' + fmt(st.dy) + ', ' + fmt(st.dz) + ']';
-      case 'cut_hole': return 'Round Hole ⌀' + fmt(st.diameter) + ' ' + u;
+      case 'cut_hole': return 'Round Hole ⌀' + fmt(st.diameter);
       case 'cut_pocket': return 'Rect Pocket (' + normalLabel(st.normal) + ')';
-      case 'fillet': return 'Fillet R' + fmt(st.radius) + ' ' + u;
-      case 'chamfer': return 'Chamfer ' + fmt(st.distance) + ' ' + u;
-      case 'shell': return 'Shell ' + fmt(st.thickness) + ' ' + u;
-      case 'hole_wizard': return ('Hole ' + (st.hole_type ? '(' + st.hole_type + ') ' : '') + (st.diameter != null ? '⌀' + fmt(st.diameter) + ' ' + u : '')).trim();
+      case 'fillet': return 'Fillet R' + fmt(st.radius);
+      case 'chamfer': return 'Chamfer ' + fmt(st.distance);
+      case 'shell': return 'Shell ' + fmt(st.thickness);
+      case 'hole_wizard': return ('Hole ' + (st.hole_type ? '(' + st.hole_type + ') ' : '') + (st.diameter != null ? '⌀' + fmt(st.diameter) : '')).trim();
       case 'draft': return ('Draft ' + (st.angle_deg != null ? st.angle_deg.toFixed(1) + '°' : '')).trim();
       case 'direct_face_edit': return 'Face Edit';
       case 'mirror': return 'Mirror';
