@@ -2347,6 +2347,7 @@ function commitOffsetSplitLoop(src, newPts, distMm) {
   renderFaceSplitLoops();
   rebuildSnapCache();
   refreshHighlights();
+  if (window.ChipCADInteract) window.ChipCADInteract.applyAllTransforms();
   clearGroup(sketchGroup);
   clearGroup(toolPreviewGroup);
   setDragReadout(null);
@@ -5918,6 +5919,7 @@ function animate() {
   updatePushPullGizmo();
   updateNavWidget();
   updateDimensionOverlays();
+  if (window.ChipCADInteract) window.ChipCADInteract.tick();
   renderer.render(scene, camera);
 }
 animate();
@@ -6243,6 +6245,7 @@ window.addEventListener('keydown', (e) => {
 
 // ---- Pointer Move Handler for All Tools ----
 renderer.domElement.addEventListener('pointermove', (e) => {
+  if (window.ChipCADInteract && window.ChipCADInteract.handlePointerMove(e)) return;
   if (typeof handleV013PointerMove === 'function' && handleV013PointerMove(e)) return;
   if (e.buttons !== 0 || ppDrag) return;
 
@@ -6783,6 +6786,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   pointerDownXY = null;
   if (ppSuppressNextClick) { ppSuppressNextClick = false; return; }
   if (distPx >= 5) return;
+
+  if (window.ChipCADInteract && window.ChipCADInteract.handlePointerUp(e)) return;
 
   if (await cc70HandleCanvasClickAway(e)) return;
   if (ppDrag) return;
@@ -7899,6 +7904,7 @@ let hier = { parents: {}, assemblies: [], collapsed: {}, hidden: {} };
 let hierLoadedFrom = null; // signature of last loaded meta to avoid re-parsing every applyState
 let hierDragKey = null;
 let hierGroupSel = new Set();
+let hierSelectedAsmKey = null;
 
 const pk = (id) => 'p:' + id;
 const ak = (id) => 'a:' + id;
@@ -8050,6 +8056,7 @@ function hierDeleteAssembly(key) {
   for (const c of hierChildren(key)) { if (up) hier.parents[c] = up; else delete hier.parents[c]; const ca = hierAsm(c); if (ca) ca.parentId = up; }
   delete hier.parents[key]; delete hier.collapsed[key]; delete hier.hidden[key];
   hier.assemblies = hier.assemblies.filter(x => x !== a);
+  if (hierSelectedAsmKey === key) hierSelectedAsmKey = null;
   hierSave(); renderPartsList(); rebuildScene();
 }
 async function hierSetVisibleMany(ids, visible) {
@@ -8098,6 +8105,7 @@ async function hierShowAll() {
 function hierSelectGroup(key) {
   const ids = hierSubtreePartIds(key);
   hierGroupSel = new Set(ids);
+  hierSelectedAsmKey = isAsmKey(key) ? key : null;
   if (ids.length) selectedPartId = ids[0];
   renderPartsList(); renderInspector(); rebuildScene();
   showToast('Selected ' + ids.length + ' part' + (ids.length === 1 ? '' : 's') + ' in ' + hierName(key));
@@ -8216,7 +8224,7 @@ function hierAsmRow(key) {
   const kids = hierChildren(key);
   const depth = hierDepth(key);
   const row = document.createElement('div');
-  row.className = 'part-row asm-row' + (hierNodeShown(key) ? '' : ' hidden-part') + (depth ? ' hier-child' : '');
+  row.className = 'part-row asm-row' + (hierSelectedAsmKey === key ? ' selected' : '') + (hierNodeShown(key) ? '' : ' hidden-part') + (depth ? ' hier-child' : '');
   row.dataset.key = key; row.dataset.asmId = a.id; row.dataset.depth = String(depth);
   row.style.paddingLeft = (4 + depth * 14) + 'px';
   const chev = document.createElement('span');
@@ -8278,13 +8286,14 @@ function hierAfterRender() {
     const e = document.createElement('div'); e.className = 'parts-empty'; e.textContent = 'No parts yet';
     partsListEl.insertBefore(e, partsListEl.lastChild);
   }
+  if (window.ChipCADInteract) window.ChipCADInteract.decoratePartsTree(partsListEl);
 }
 
 function openTreeContextMenu(x, y, key) {
   closePartContextMenu();
   if (key === null) {
     const menu = document.createElement('div'); menu.className = 'ctx-menu tree-ctx-menu';
-    for (const [label, fn] of [['New Assembly', () => hierNewAssembly(null)], ['Show All', () => hierShowAll()]]) {
+    for (const [label, fn] of [['New Assembly', () => hierNewAssembly(null)], ['Auto-Detect Doors & Drawers', () => window.ChipCADInteract?.autoDetectDoorsAndDrawers()], ['Show All', () => hierShowAll()]]) {
       const b = document.createElement('button'); b.textContent = label; b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); }; menu.appendChild(b);
     }
     document.body.appendChild(menu); menu.style.left = x + 'px'; menu.style.top = y + 'px'; ctxMenuEl = menu;
@@ -8307,6 +8316,8 @@ function openTreeContextMenu(x, y, key) {
   addItem('Isolate', () => hierIsolate(key));
   addItem('Show All', () => hierShowAll());
   addItem('Select All in Group', () => hierSelectGroup(key));
+  addItem('Motion / Joint…', () => window.ChipCADInteract?.focusMotionForKey(key));
+  addItem('Auto-Detect Doors & Drawers', () => window.ChipCADInteract?.autoDetectDoorsAndDrawers());
   addItem('Rename', () => {
     if (part) {
       selectedPartId = part.id; renderPartsList();
@@ -8406,6 +8417,7 @@ function renderPartsList() {
     };
 
     row.onclick = () => {
+      hierSelectedAsmKey = null;
       selectedPartId = part.id;
       renderPartsList();
       renderInspector();
@@ -8736,7 +8748,8 @@ function renderInspector() {
   const part = appState?.parts.find(p => p.id === selectedPartId);
   if (window.ChipCADHistory) window.ChipCADHistory.onSelectionMaybeChanged();
   if (!part) {
-    inspectorEl.innerHTML = '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div>';
+    inspectorEl.innerHTML = '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div><div id="insp-motion-root"></div>';
+    if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
     return;
   }
 
@@ -8897,6 +8910,8 @@ function renderInspector() {
       ${stepsHtml}
     </div>
 
+    <div id="insp-motion-root"></div>
+
     <div class="insp-section">
       <div class="insp-title"><span>Measurements</span></div>
       <div class="stat-row"><span>Size (W × D × H)</span><span>${fmtLen(dx)} × ${fmtLen(dy)} × ${fmtLen(dz)} ${u}</span></div>
@@ -8955,6 +8970,7 @@ function renderInspector() {
   });
 
   if (window.ChipCADHistory) window.ChipCADHistory.wire(part);
+  if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
 
   document.getElementById('btn-toggle-history').onclick = () => {
     apiCall(`/api/parts/${part.id}/freeze`, { method: 'POST', body: { history_enabled: !part.history_enabled } });
@@ -9011,6 +9027,7 @@ function applyState(state, focusPartId = null) {
     upToLinks = appState.scene_meta.upToLinks.map(l => ({ ...l }));
   }
   hierLoadFromState();
+  if (window.ChipCADInteract) window.ChipCADInteract.syncFromState();
   if (focusPartId) {
     selectedPartId = focusPartId;
   } else if (!selectedPartId || !appState.parts.some(p => p.id === selectedPartId)) {
@@ -12610,6 +12627,21 @@ window.ChipCAD = {
   scene,
   camera,
   controls,
+  renderer,
+  getPartMeshes: () => partMeshes,
+  getSelectedAsmKey: () => hierSelectedAsmKey,
+  setSelectedAsmKey: (k) => { hierSelectedAsmKey = k; },
+  getHierarchy: () => ({ hier, pk, ak, isAsmKey, hierAsm, hierPartOf, hierName, hierSubtreePartIds, hierParent, hierSave, hierNewAssembly, hierSetParent, hierSelectGroup }),
+  renderPartsList: () => renderPartsList(),
+  fromDisplay: (v) => fromDisplay(v),
+  fmtLenNum: (mm) => fmtLen(mm),
+  clearSelection: () => { selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null; hideHuds(); refreshHighlights(); },
+  saveSceneMeta: (patch) => {
+    const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
+    Object.assign(cur, patch || {});
+    if (appState) appState.scene_meta = cur;
+    return fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) }).catch(() => {});
+  },
   getState: () => appState,
   getActiveTool: () => activeTool,
   getSelectedPartId: () => selectedPartId,

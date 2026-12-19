@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChipCAD v0.1.31</title>
+  <title>ChipCAD v0.1.32</title>
   <!-- v0.1.7: apply saved theme before first paint (no white flash when Dark / Slate Blue is saved) -->
   <script>
     (function () {
@@ -18,11 +18,11 @@
       document.documentElement.setAttribute('data-theme-pref', pref);
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=0.1.30" />
+  <link rel="stylesheet" href="/style.css?v=0.1.32" />
 </head>
 <body>
   <header class="toolbar">
-    <div class="brand" title="ChipCAD v0.1.31">
+    <div class="brand" title="ChipCAD v0.1.32">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
         <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
         <path d="M3 7l9 5 9-5"/>
@@ -82,6 +82,20 @@
 
     <!-- Grouped Dropdown CAD Toolset Bar (v0.1.4) -->
     <div id="cad-group-bar" class="cad-group-bar"></div>
+
+    <div class="tb-sep"></div>
+
+    <div class="tb-group">
+      <button id="btn-interact" class="tb-btn interact-btn" title="Interact Mode: click hinged doors &amp; sliding drawers to open/close in 3D" aria-pressed="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"/>
+          <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"/>
+          <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"/>
+          <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>
+        </svg>
+        <span>Interact</span>
+      </button>
+    </div>
 
     <div class="tb-sep"></div>
 
@@ -183,7 +197,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
         </svg>
-        <span id="ver-btn-label">v0.1.31</span>
+        <span id="ver-btn-label">v0.1.32</span>
       </button>
     </div>
   </header>
@@ -405,9 +419,10 @@
     <span id="vcb-pill" class="vcb-pill hidden"></span>
   </footer>
 
-  <script src="/inference.js?v=0.1.30"></script>
-  <script src="/history.js?v=0.1.30"></script>
-  <script src="/hotkeys.js?v=0.1.30"></script>
-  <script type="module" src="/app.js?v=0.1.30"></script>
+  <script src="/inference.js?v=0.1.32"></script>
+  <script src="/history.js?v=0.1.32"></script>
+  <script src="/hotkeys.js?v=0.1.32"></script>
+  <script src="/interact.js?v=0.1.32"></script>
+  <script type="module" src="/app.js?v=0.1.32"></script>
 </body>
 </html>
