@@ -48,7 +48,8 @@
         const dv = Number(st.distance) || 0;
         const txt = fmt(dv);
         const signed = dv > 0 && !txt.startsWith('+') && !txt.startsWith('-') ? '+' + txt : txt;
-        return 'Push/Pull (' + normalLabel(st.normal) + ') ' + signed + (units() === 'in' ? '"' : ' mm');
+        // ChipCAD.fmtLen already appends the unit (" or  mm).
+        return 'Push/Pull (' + normalLabel(st.normal) + ') ' + signed;
       }
       case 'sketch_extrude': {
         // CC-109: a primitive converted to Merge/Cut from History Edit is labelled as that primitive.
