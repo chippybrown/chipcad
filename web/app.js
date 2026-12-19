@@ -4040,7 +4040,7 @@ function ppStickyHint(drag) {
   const st = ppWheelStepInfo(null).label;
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : '') +
-    ' — Roll wheel ±' + st + ' (Shift ±' + fine + ') · hover a face/edge/point to snap Up To · Enter/Apply commits · Esc cancels';
+    ' — Wheel ±' + st + ' (Shift ±' + fine + ') · Click away to apply · Esc cancels';
 }
 
 function ppUpdateFromArrowDrag(e) {
@@ -4078,6 +4078,8 @@ function ppUpdateFromArrowDrag(e) {
 function ppUpdateFromHover(e) {
   const drag = ppDrag;
   if (!drag || drag.draggingArrow) return;
+  // Once the user has dialed a wheel distance, keep it locked so moving the mouse to click away applies that exact value
+  if (Math.abs(drag.wheelDeltaMm || 0) >= 0.01) return;
   const ref = ppFindUpToRef(e, drag);
   if (ref) {
     const d = ppUpToDistance(drag, ref);
@@ -4106,23 +4108,23 @@ async function ppCommitDrag(drag) {
   controls.enabled = true;
   clearPpPreview();
   ppClearUpToVisual();
-  if (Math.abs(drag.deltaMm) < 0.05) {
+  if (Math.abs(drag.deltaMm) < 0.01 && !(drag.isSketch && ppThroughInput.checked)) {
     applyLiveMeshStretch(drag.stretch, drag.normal, 0);
     selectedFace = null;
     hideHuds();
     refreshHighlights();
-    return;
+    return true;
   }
   if (drag.isSketch) {
     await commitSketchExtrude(drag.sketch, drag.deltaMm, drag.ctrlNew, ppThroughInput.checked);
-    return;
+    return true;
   }
   if (drag.ctrlNew) {
     const faceSk = extractFaceRectSketch(drag.partId, drag.faceIndex, drag.face);
     if (faceSk) {
       await commitSketchExtrude(faceSk, drag.deltaMm, true, false);
       selectedFace = null;
-      return;
+      return true;
     }
   }
   const resolvedLink = drag.upToRef ? upToResolveTargetFace(drag, drag.upToRef) : null;
@@ -4152,9 +4154,11 @@ async function ppCommitDrag(drag) {
       }
       await propagateUpToLinks(drag.partId, drag.face.normal);
     }
+    return true;
   } else {
     applyLiveMeshStretch(drag.stretch, drag.normal, 0);
     refreshHighlights();
+    return false;
   }
 }
 
@@ -4218,32 +4222,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
       return;
     }
   }
-  if (ppDrag && ppDrag.sticky && !ppDrag.draggingArrow) {
-    const ref = ppFindUpToRef(e, ppDrag);
-    if (ref) {
-      const d = ppUpToDistance(ppDrag, ref);
-      if (Number.isFinite(d)) {
-        ppDrag.deltaMm = Math.round(d * 1e6) / 1e6;
-        ppDrag.upTo = 'Up to ' + ref.kind;
-        ppDrag.upToRef = ref;
-      }
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
-      const drag = ppDrag;
-      ppCommitDrag(drag);
-      return;
-    }
-    if (Math.abs(ppDrag.deltaMm) >= 0.05) {
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
-      const drag = ppDrag;
-      ppCommitDrag(drag);
-      return;
-    }
-    ppCancelDrag(false);
-  }
+  // Click-away auto-apply and Up To commit are handled on clean pointerup (< 5px) so orbit drags never auto-apply Push/Pull
 }, true);
 
 window.addEventListener('pointermove', (e) => {
@@ -4291,7 +4270,7 @@ window.addEventListener('wheel', (e) => {
   ppApplyDeltaToPreview(ppDrag, e, null);
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   const coarse = ppWheelStepInfo({ ctrlKey: true }).label;
-  statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(ppDrag.deltaMm) + ' ' + prefs.units + ' (Wheel ±' + step.label + ' · Shift ±' + fine + ' · Ctrl ±' + coarse + ' · Enter/Apply commits · Esc cancels)';
+  statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(ppDrag.deltaMm) + ' ' + prefs.units + ' (Wheel ±' + step.label + ' · Click away to apply · Shift ±' + fine + ' · Ctrl ±' + coarse + ' · Esc cancels)';
 }, { passive: false, capture: true });
 
 window.addEventListener('keydown', (e) => {
@@ -4423,7 +4402,7 @@ function finalizeSketch(sk) {
   // (no extra click needed; wheel must not zoom the camera).
   const skTgt = getActivePpTarget();
   if (skTgt && skTgt.isSketch) ppStartWheelMode(skTgt, null);
-  statusHintEl.textContent = 'Roll the mouse wheel to Push/Pull this profile (or drag the Green/Red arrow, or type distance + Enter).';
+  else statusHintEl.textContent = 'Roll the mouse wheel to Push/Pull this profile (or drag the Green/Red arrow, or type distance + Enter).';
 }
 
 // ---- Move (M) State ----
@@ -6319,13 +6298,302 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   }
 });
 
+function selectSubEntityAtEvent(e) {
+  const eng = ensureInferenceEngine();
+  const sub = eng ? eng.pickSubEntity(e) : null;
+  if (!sub) {
+    if (!e.shiftKey) {
+      selectedFace = null;
+      selectedFaces = [];
+      selectedEdges = [];
+      selectedVertex = null;
+    }
+    clearActiveSketch();
+    hideHuds();
+    refreshHighlights();
+    return;
+  }
+
+  const now = performance.now();
+  const sameClick = lastSelectClick &&
+    (now - lastSelectClick.time) < 480 &&
+    Math.hypot(e.clientX - lastSelectClick.x, e.clientY - lastSelectClick.y) < 10 &&
+    lastSelectClick.partId === sub.partId;
+  const clickCount = sameClick ? Math.min(lastSelectClick.count + 1, 3) : 1;
+  lastSelectClick = { time: now, x: e.clientX, y: e.clientY, count: clickCount, partId: sub.partId, faceIndex: sub.faceIndex ?? null, edgeKey: sub.edgeKey ?? null };
+
+  clearActiveSketch();
+  selectedPartId = sub.partId;
+  hideHuds();
+
+  if (sub.kind === 'vertex' && clickCount < 3) {
+    // CC-66: corner selection
+    selectedVertex = { partId: sub.partId, point: sub.pos.clone(), key: sub.key || null };
+    selectedFace = null;
+    selectedFaces = [];
+    selectedEdges = [];
+  } else if (clickCount === 3) {
+    selectedVertex = null;
+    const part = appState?.parts.find(p => p.id === sub.partId);
+    selectedFaces = (part?.faces || []).map(f => ({ partId: sub.partId, faceIndex: f.index, face: f }));
+    selectedFace = selectedFaces[0] || null;
+    selectedEdges = eng ? eng.getPartEdges(sub.partId).map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone(), isSplitLoop: !!s.isSplitLoop, splitId: s.splitId || null })) : [];
+    showToast(`Selected whole part: ${part?.name || sub.partId} (${selectedFaces.length} faces, ${selectedEdges.length} edges)`);
+  } else if (sub.kind === 'edge') {
+    selectedVertex = null;
+    const edgeRec = { partId: sub.partId, edgeKey: sub.edgeKey, a: sub.a.clone(), b: sub.b.clone(), isSplitLoop: !!sub.isSplitLoop, splitId: sub.splitId || null };
+    // CC-66: Shift+click, Ctrl+click or Cmd/Meta+click toggles edges in/out of a multi-edge selection
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (additive) {
+      const hadEdgesOnly = selectedEdges.length > 0 && selectedFaces.length === 0;
+      if (!hadEdgesOnly) selectedEdges = [];
+      selectedFace = null;
+      selectedFaces = [];
+      const idx = selectedEdges.findIndex(x => x.partId === edgeRec.partId && x.edgeKey === edgeRec.edgeKey);
+      if (idx >= 0) selectedEdges.splice(idx, 1);
+      else selectedEdges.push(edgeRec);
+    } else {
+      selectedFace = null;
+      selectedFaces = [];
+      selectedEdges = [edgeRec];
+    }
+  } else if (sub.kind === 'face') {
+    selectedVertex = null;
+    const splitHit = pickSplitRegionOnFace(sub);
+    const faceRec = {
+      partId: sub.partId,
+      faceIndex: sub.faceIndex,
+      face: sub.face,
+      splitLoop: splitHit ? splitHit.loop : null,
+      splitRegion: splitHit ? splitHit.region : null,
+    };
+    if (clickCount === 2) {
+      selectedFace = faceRec;
+      selectedFaces = [faceRec];
+      const fEdges = eng ? eng.getFaceEdges(sub.partId, sub.faceIndex) : [];
+      selectedEdges = fEdges.map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone() }));
+      showToast(`Selected face + ${selectedEdges.length} bounding edges`);
+    } else if (e.shiftKey) {
+      const idx = selectedFaces.findIndex(x => x.partId === faceRec.partId && x.faceIndex === faceRec.faceIndex && x.splitRegion === faceRec.splitRegion);
+      if (idx >= 0) selectedFaces.splice(idx, 1);
+      else selectedFaces.push(faceRec);
+      selectedFace = selectedFaces[selectedFaces.length - 1] || null;
+    } else {
+      selectedEdges = [];
+      selectedFace = faceRec;
+      selectedFaces = [faceRec];
+    }
+  }
+
+  renderPartsList();
+  renderInspector();
+  refreshHighlights();
+
+}
+
+let cc70AutoApplying = false;
+// ==== Just Start Typing a Number (SketchUp / Fusion 360 style) across all 7 live-preview tools ====
+function cc70GetActiveLiveNumberInput() {
+  if (window.ChipCADShell?.isActive?.()) return document.getElementById('v-sh-t');
+  if (cc66Live) {
+    const hud = document.getElementById('cc66-live-hud');
+    if (hud && !hud.classList.contains('hidden')) return document.getElementById('cc66-live-val');
+  }
+  const fcHud = document.getElementById('hud-fillet');
+  if ((activeTool === 'fillet' || activeTool === 'chamfer') && fcHud && !fcHud.classList.contains('hidden')) {
+    return document.getElementById('fc-val');
+  }
+  if (ppDrag || (hudPushPull && !hudPushPull.classList.contains('hidden'))) {
+    return ppDistInput;
+  }
+  return null;
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (dimEditRec && dimEditRec.editing) return;
+  const isEditing = (el) => !!(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable));
+  if (isEditing(e.target) || isEditing(document.activeElement)) return;
+  if (!/^[0-9.\-]$/.test(e.key)) return;
+  const inp = cc70GetActiveLiveNumberInput();
+  if (!inp) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  inp.focus();
+  inp.value = e.key;
+  if (inp.setSelectionRange) {
+    try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch {}
+  }
+  inp.dispatchEvent(new Event('input', { bubbles: true }));
+}, true);
+
+async function cc70HandleCanvasClickAway(e) {
+  if (cc70AutoApplying) return true;
+
+  // 1. Shell (v014.js live 3D shell preview)
+  if (window.ChipCADShell?.isActive?.()) {
+    const st = window.ChipCADShell.getState?.();
+    cc70AutoApplying = true;
+    try {
+      if (st && Number.isFinite(st.thicknessMm) && st.thicknessMm > 0.05) {
+        const ok = await window.ChipCADShell.commit();
+        if (!ok) return true;
+      } else {
+        window.ChipCADShell.cancel();
+      }
+      if (activeTool !== 'select') setTool('select');
+      selectSubEntityAtEvent(e);
+      window.ChipCAD?.updateContextBar?.();
+      return true;
+    } finally {
+      cc70AutoApplying = false;
+    }
+  }
+
+  // 2. Offset / Hole / Draft live preview (cc66Live)
+  if (cc66Live) {
+    if (cc66Live.kind === 'hole') {
+      const hit = pickFaceAtEvent(e);
+      if (hit && hit.partId === cc66Live.partId && hit.faceIndex === cc66Live.faceIndex && hit.point) {
+        cc66Live.center = hit.point.clone();
+        cc66RenderLive();
+        return true;
+      }
+    }
+    cc70AutoApplying = true;
+    try {
+      let shouldCommit = false;
+      if (cc66Live.kind === 'offset') {
+        shouldCommit = Number.isFinite(cc66Live.distMm) && Math.abs(cc66Live.distMm) > 0.01 && !!cc66Live.previewPts;
+      } else if (cc66Live.kind === 'hole') {
+        shouldCommit = Number.isFinite(cc66Live.diaMm) && cc66Live.diaMm > 0.01;
+      } else if (cc66Live.kind === 'draft') {
+        shouldCommit = Number.isFinite(cc66Live.angle) && Math.abs(cc66Live.angle) > 0.01;
+      }
+      if (shouldCommit) {
+        const ok = await cc66ApplyLive();
+        if (!ok) return true;
+      } else {
+        cc66CancelLive();
+      }
+      if (activeTool !== 'select') setTool('select');
+      selectSubEntityAtEvent(e);
+      window.ChipCAD?.updateContextBar?.();
+      return true;
+    } finally {
+      cc70AutoApplying = false;
+    }
+  }
+
+  // 3. Fillet / Chamfer live preview
+  // Ctrl+click / Shift+click / Cmd+click on an edge adds/removes edges; plain unmodified click away auto-applies!
+  const fcHudEl = document.getElementById('hud-fillet');
+  if ((activeTool === 'fillet' || activeTool === 'chamfer') && fcHudEl && !fcHudEl.classList.contains('hidden')) {
+    const hasEdges = fcState.allEdges || fcState.edges.length > 0;
+    const additive = !!(e.ctrlKey || e.shiftKey || e.metaKey);
+    if (additive || !hasEdges) {
+      const ed = pickPartEdgeAtEvent(e);
+      if (ed) {
+        // Ctrl/Shift/Cmd+click toggles edges in selection; or first-edge pick when no edges selected yet
+        return false;
+      }
+    }
+    cc70AutoApplying = true;
+    try {
+      const valMm = parseLenMm(document.getElementById('fc-val')?.value || '');
+      if (hasEdges && Number.isFinite(valMm) && valMm > 0.01) {
+        const ok = await applyFilletOrChamfer();
+        if (!ok) return true;
+      }
+      setTool('select');
+      selectSubEntityAtEvent(e);
+      window.ChipCAD?.updateContextBar?.();
+      return true;
+    } finally {
+      cc70AutoApplying = false;
+    }
+  }
+
+  // 4. Push/Pull (active sticky wheel/Up To drag OR open Push/Pull HUD)
+  if (ppDrag) {
+    if (ppDrag.draggingArrow) return true;
+    if (ppDrag.sticky) {
+      // Up To mode: if Up To preview is active or user hasn't dialed a wheel distance and clicked a reference, snap Up To
+      const upToActive = !!ppDrag.upTo || Math.abs(ppDrag.wheelDeltaMm || 0) < 0.01;
+      if (upToActive) {
+        const ref = ppDrag.upToRef || ppFindUpToRef(e, ppDrag);
+        if (ref) {
+          const d = ppUpToDistance(ppDrag, ref);
+          if (Number.isFinite(d)) {
+            ppDrag.deltaMm = Math.round(d * 1e6) / 1e6;
+            ppDrag.upTo = 'Up to ' + ref.kind;
+            ppDrag.upToRef = ref;
+          }
+          cc70AutoApplying = true;
+          try {
+            await ppCommitDrag(ppDrag);
+          } finally {
+            cc70AutoApplying = false;
+          }
+          return true;
+        }
+      }
+      cc70AutoApplying = true;
+      try {
+        const drag = ppDrag;
+        const hasVal = Math.abs(drag.deltaMm || 0) >= 0.01 || (drag.isSketch && ppThroughInput.checked);
+        if (hasVal) {
+          const ok = await ppCommitDrag(drag);
+          if (!ok) return true;
+        } else {
+          ppCancelDrag(true);
+        }
+        if (activeTool !== 'select') setTool('select');
+        selectSubEntityAtEvent(e);
+        window.ChipCAD?.updateContextBar?.();
+        return true;
+      } finally {
+        cc70AutoApplying = false;
+      }
+    }
+    return true;
+  }
+
+  if (activeTool === 'push_pull' && hudPushPull && !hudPushPull.classList.contains('hidden')) {
+    cc70AutoApplying = true;
+    try {
+      const distMm = parseLenMm(ppDistInput.value);
+      const hasVal = (Number.isFinite(distMm) && Math.abs(distMm) >= 0.01) || (activeSketch && ppThroughInput.checked);
+      if (hasVal) {
+        const ok = await applyPushPull();
+        if (!ok) return true;
+      } else {
+        selectedFace = null;
+        clearActiveSketch();
+        hideHuds();
+        refreshHighlights();
+      }
+      if (activeTool !== 'select') setTool('select');
+      selectSubEntityAtEvent(e);
+      window.ChipCAD?.updateContextBar?.();
+      return true;
+    } finally {
+      cc70AutoApplying = false;
+    }
+  }
+
+  return false;
+}
+
 renderer.domElement.addEventListener('pointerup', async (e) => {
   if (e.button !== 0 || !pointerDownXY) return;
   const distPx = Math.hypot(e.clientX - pointerDownXY.x, e.clientY - pointerDownXY.y);
   pointerDownXY = null;
   if (ppSuppressNextClick) { ppSuppressNextClick = false; return; }
-  if (ppDrag) return; // CC-61: sticky Push/Pull in progress — ignore selection clicks
-  if (distPx > 5) return;
+  if (distPx >= 5) return;
+
+  if (await cc70HandleCanvasClickAway(e)) return;
+  if (ppDrag) return;
 
   if (typeof handleV013PointerUp === 'function' && await handleV013PointerUp(e)) return;
 
@@ -6550,95 +6818,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   }
 
   if (activeTool === 'select') {
-    const eng = ensureInferenceEngine();
-    const sub = eng ? eng.pickSubEntity(e) : null;
-    if (!sub) {
-      if (!e.shiftKey) {
-        selectedFace = null;
-        selectedFaces = [];
-        selectedEdges = [];
-        selectedVertex = null;
-      }
-      clearActiveSketch();
-      hideHuds();
-      refreshHighlights();
-      return;
-    }
-
-    const now = performance.now();
-    const sameClick = lastSelectClick &&
-      (now - lastSelectClick.time) < 480 &&
-      Math.hypot(e.clientX - lastSelectClick.x, e.clientY - lastSelectClick.y) < 10 &&
-      lastSelectClick.partId === sub.partId;
-    const clickCount = sameClick ? Math.min(lastSelectClick.count + 1, 3) : 1;
-    lastSelectClick = { time: now, x: e.clientX, y: e.clientY, count: clickCount, partId: sub.partId, faceIndex: sub.faceIndex ?? null, edgeKey: sub.edgeKey ?? null };
-
-    clearActiveSketch();
-    selectedPartId = sub.partId;
-    hideHuds();
-
-    if (sub.kind === 'vertex' && clickCount < 3) {
-      // CC-66: corner selection
-      selectedVertex = { partId: sub.partId, point: sub.pos.clone(), key: sub.key || null };
-      selectedFace = null;
-      selectedFaces = [];
-      selectedEdges = [];
-    } else if (clickCount === 3) {
-      selectedVertex = null;
-      const part = appState?.parts.find(p => p.id === sub.partId);
-      selectedFaces = (part?.faces || []).map(f => ({ partId: sub.partId, faceIndex: f.index, face: f }));
-      selectedFace = selectedFaces[0] || null;
-      selectedEdges = eng ? eng.getPartEdges(sub.partId).map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone(), isSplitLoop: !!s.isSplitLoop, splitId: s.splitId || null })) : [];
-      showToast(`Selected whole part: ${part?.name || sub.partId} (${selectedFaces.length} faces, ${selectedEdges.length} edges)`);
-    } else if (sub.kind === 'edge') {
-      selectedVertex = null;
-      const edgeRec = { partId: sub.partId, edgeKey: sub.edgeKey, a: sub.a.clone(), b: sub.b.clone(), isSplitLoop: !!sub.isSplitLoop, splitId: sub.splitId || null };
-      // CC-66: Shift+click, Ctrl+click or Cmd/Meta+click toggles edges in/out of a multi-edge selection
-      const additive = e.shiftKey || e.ctrlKey || e.metaKey;
-      if (additive) {
-        const hadEdgesOnly = selectedEdges.length > 0 && selectedFaces.length === 0;
-        if (!hadEdgesOnly) selectedEdges = [];
-        selectedFace = null;
-        selectedFaces = [];
-        const idx = selectedEdges.findIndex(x => x.partId === edgeRec.partId && x.edgeKey === edgeRec.edgeKey);
-        if (idx >= 0) selectedEdges.splice(idx, 1);
-        else selectedEdges.push(edgeRec);
-      } else {
-        selectedFace = null;
-        selectedFaces = [];
-        selectedEdges = [edgeRec];
-      }
-    } else if (sub.kind === 'face') {
-      selectedVertex = null;
-      const splitHit = pickSplitRegionOnFace(sub);
-      const faceRec = {
-        partId: sub.partId,
-        faceIndex: sub.faceIndex,
-        face: sub.face,
-        splitLoop: splitHit ? splitHit.loop : null,
-        splitRegion: splitHit ? splitHit.region : null,
-      };
-      if (clickCount === 2) {
-        selectedFace = faceRec;
-        selectedFaces = [faceRec];
-        const fEdges = eng ? eng.getFaceEdges(sub.partId, sub.faceIndex) : [];
-        selectedEdges = fEdges.map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone() }));
-        showToast(`Selected face + ${selectedEdges.length} bounding edges`);
-      } else if (e.shiftKey) {
-        const idx = selectedFaces.findIndex(x => x.partId === faceRec.partId && x.faceIndex === faceRec.faceIndex && x.splitRegion === faceRec.splitRegion);
-        if (idx >= 0) selectedFaces.splice(idx, 1);
-        else selectedFaces.push(faceRec);
-        selectedFace = selectedFaces[selectedFaces.length - 1] || null;
-      } else {
-        selectedEdges = [];
-        selectedFace = faceRec;
-        selectedFaces = [faceRec];
-      }
-    }
-
-    renderPartsList();
-    renderInspector();
-    refreshHighlights();
+    selectSubEntityAtEvent(e);
     return;
   }
 
@@ -6798,6 +6978,11 @@ document.querySelectorAll('[data-ppmode]').forEach(btn => {
   btn.onclick = () => { ppMode = btn.dataset.ppmode; syncPpModeUi(); };
 });
 
+ppDistInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); applyPushPull(); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ppCancelDrag(true); setTool('select'); }
+});
+
 ppDistInput.addEventListener('input', () => {
   if (!ppDrag) return;
   const d = parseLenMm(ppDistInput.value);
@@ -6825,15 +7010,15 @@ async function applyPushPull() {
   const activeDrag = ppDrag;
   if (activeSketch) {
     if (!ppThroughInput.checked && (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4)) {
-      showToast('Enter a non-zero distance', true); return;
+      showToast('Enter a non-zero distance', true); return false;
     }
     if (ppDrag) { ppDrag = null; controls.enabled = true; clearPpPreview(); ppClearUpToVisual(); }
     await commitSketchExtrude(activeSketch, Number.isFinite(distMm) ? distMm : -10, ppMode === 'new', ppThroughInput.checked);
-    return;
+    return true;
   }
-  if (!selectedFace) return;
+  if (!selectedFace) return false;
   if (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4) {
-    showToast('Enter a non-zero distance', true); return;
+    showToast('Enter a non-zero distance', true); return false;
   }
   const faceSel = selectedFace;
   if (ppDrag) {
@@ -6870,7 +7055,9 @@ async function applyPushPull() {
       }
       await propagateUpToLinks(faceSel.partId, faceSel.face.normal);
     }
+    return true;
   }
+  return false;
 }
 
 // ---- Rebuild 3D Scene from State ----
@@ -8493,7 +8680,13 @@ function setTool(tool) {
   } else if (tool === 'circle') {
     statusHintEl.textContent = 'Circle (C): Click the center on ground or any face, roll the mouse wheel to size (Shift = ultra-fine, Alt = coarse) or type a radius, then click or Enter to confirm.';
   } else if (tool === 'push_pull') {
-    statusHintEl.textContent = 'Push / Pull (P): Click any face, then roll mouse wheel to push/pull, hover another face to snap Up To, or drag an arrow.';
+    if (selectedFace && selectedFace.face && selectedFace.face.normal) {
+      openPushPullHud(selectedFace);
+      const tgt = getActivePpTarget();
+      if (tgt) ppStartWheelMode(tgt, null);
+    } else {
+      statusHintEl.textContent = 'Push / Pull (P): Click any face, then roll mouse wheel to push/pull, hover another face to snap Up To, or drag an arrow.';
+    }
   } else if (tool === 'move') {
     statusHintEl.textContent = 'Move (M): Click base point on a part, drag to snap (Arrow keys lock X/Y/Z, Ctrl = Copy).';
   } else if (tool === 'rotate') {
@@ -9891,10 +10084,10 @@ document.getElementById('fc-clear')?.addEventListener('click', () => {
 });
 async function applyFilletOrChamfer() {
   const pid = fcState.partId || selectedPartId || appState?.parts?.[0]?.id;
-  if (!pid) { showToast('Select a part or click edge(s) first', true); return; }
+  if (!pid) { showToast('Select a part or click edge(s) first', true); return false; }
   const valMm = parseLenMm(document.getElementById('fc-val')?.value || '');
-  if (!Number.isFinite(valMm) || valMm <= 1e-3) { showToast('Enter a positive radius/distance', true); return; }
-  if (!fcState.allEdges && fcState.edges.length === 0) { showToast('Click one or more edges, or click All Edges', true); return; }
+  if (!Number.isFinite(valMm) || valMm <= 1e-3) { showToast('Enter a positive radius/distance', true); return false; }
+  if (!fcState.allEdges && fcState.edges.length === 0) { showToast('Click one or more edges, or click All Edges', true); return false; }
   const ep = fcState.mode === 'fillet' ? '/api/parts/' + pid + '/fillet' : '/api/parts/' + pid + '/chamfer';
   const body = fcState.mode === 'fillet'
     ? { edge_points: fcState.edges.map(e => e.mid), all_edges: fcState.allEdges, radius: valMm }
@@ -9925,6 +10118,7 @@ async function applyFilletOrChamfer() {
     clearHighlights();
     syncFilletHudUi(); renderFilletChamferOverlay();
     refreshHighlights();
+    return true;
   } else if (errText) {
     const friendly = fcFriendlyError(errText, valMm);
     if (friendly) {
@@ -9935,7 +10129,9 @@ async function applyFilletOrChamfer() {
     } else {
       showToast(errText, true);
     }
+    return false;
   }
+  return false;
 }
 document.getElementById('fc-apply')?.addEventListener('click', applyFilletOrChamfer);
 document.getElementById('fc-val')?.addEventListener('input', () => {
@@ -11285,7 +11481,7 @@ function cc66EnsureLiveHud() {
     '<input id="cc66-live-val" type="text" inputmode="decimal" class="hud-input" />',
     '<button id="cc66-live-apply" class="btn-primary">Apply</button>',
     '</div>',
-    '<div class="hud-row" style="font-size:11px;opacity:.8;"><span id="cc66-live-hint">Roll the mouse wheel to adjust · Enter applies · Esc cancels</span></div>',
+    '<div class="hud-row" style="font-size:11px;opacity:.8;"><span id="cc66-live-hint">Wheel adjusts · Click away to apply · Esc cancels</span></div>',
   ].join('');
   (document.querySelector('.viewport-wrap') || document.body).appendChild(hud);
   hud.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -11318,12 +11514,18 @@ function cc66ShowLiveHud(title, label) {
   document.getElementById('cc66-live-title').textContent = title;
   document.getElementById('cc66-live-lbl').textContent = label;
   document.getElementById('cc66-live-extra').style.display = 'none';
+  const hintEl = document.getElementById('cc66-live-hint');
+  if (hintEl) {
+    hintEl.textContent = (cc66Live && cc66Live.kind === 'hole')
+      ? 'Wheel adjusts · Click face to move · Click away to apply · Esc cancels'
+      : 'Wheel adjusts · Click away to apply · Esc cancels';
+  }
   hud.classList.remove('hidden');
 }
 
 function cc66SyncLiveInput() {
   const inp = document.getElementById('cc66-live-val');
-  if (!inp || !cc66Live || document.activeElement === inp && inp.dataset.typing === '1') return;
+  if (!inp || !cc66Live || document.activeElement === inp) return;
   if (cc66Live.kind === 'offset') inp.value = (cc66Live.distMm >= 0 ? '+' : '-') + fmtLen(Math.abs(cc66Live.distMm));
   else if (cc66Live.kind === 'hole') inp.value = fmtLen(cc66Live.diaMm);
   else if (cc66Live.kind === 'draft') inp.value = cc66Live.angle.toFixed(1);
@@ -11413,13 +11615,13 @@ function cc66RenderLive() {
 
 async function cc66ApplyLive() {
   const L = cc66Live;
-  if (!L) return;
+  if (!L) return false;
   if (L.kind === 'offset') {
-    if (!L.previewPts) { showToast('Offset too large inward', true); return; }
+    if (!L.previewPts) { showToast('Offset too large inward', true); return false; }
     const src = L.src, pts = L.previewPts, d = L.distMm;
     cc66CancelLive();
     if (src.targetPartId != null && src.faceIndex != null) commitOffsetSplitLoop(src, pts, d);
-    return;
+    return true;
   }
   if (L.kind === 'hole') {
     const res = await apiCall('/api/parts/' + L.partId + '/hole-wizard', {
@@ -11430,12 +11632,12 @@ async function cc66ApplyLive() {
         cbore_dia: 0, cbore_depth: 0, csink_dia: 0, csink_angle: 0, thread_spec: null,
       },
     });
-    if (res) { showToast('Placed hole Ø ' + fmtLenUnit(L.diaMm)); cc66CancelLive(); }
-    return;
+    if (res) { showToast('Placed hole Ø ' + fmtLenUnit(L.diaMm)); cc66CancelLive(); return true; }
+    return false;
   }
   if (L.kind === 'draft') {
     const part = appState?.parts?.find(p => p.id === L.partId);
-    if (!part) return;
+    if (!part) return false;
     const face = (part.faces || []).find(f => f.index === L.faceIndex);
     const pts = face ? [face.centroid] : [L.centroid];
     const pull = Math.abs(L.normal.z) > 0.7 ? [1, 0, 0] : [0, 0, 1];
@@ -11443,8 +11645,10 @@ async function cc66ApplyLive() {
       method: 'POST',
       body: { face_points: pts, neutral_origin: part.bbox_min, pull_dir: pull, angle_deg: L.angle },
     });
-    if (res) { showToast('Draft ' + L.angle.toFixed(1) + '° applied'); cc66CancelLive(); }
+    if (res) { showToast('Draft ' + L.angle.toFixed(1) + '° applied'); cc66CancelLive(); return true; }
+    return false;
   }
+  return false;
 }
 
 function cc66FaceRecFromSelection() {
@@ -11578,14 +11782,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cc66CancelLive(); }
 }, true);
 
-// Hole preview: clicking another spot on the same face moves the hole center
-renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!cc66Live || cc66Live.kind !== 'hole' || e.button !== 0) return;
-  const hit = pickFaceAtEvent(e);
-  if (!hit || hit.partId !== cc66Live.partId || hit.faceIndex !== cc66Live.faceIndex || !hit.point) return;
-  cc66Live.center = hit.point.clone();
-  cc66RenderLive();
-});
+// Hole preview same-face repositioning & click-away auto-apply are handled in cc70HandleCanvasClickAway (< 5px click guard)
 
 // Any tool switch cancels a live preview
 {

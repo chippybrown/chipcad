@@ -259,12 +259,13 @@
         </div>
         <div class="hud-row">
           <label class="hud-label">Dist (<span class="u-lbl">mm</span>)</label>
-          <input id="pp-dist" type="number" step="any" value="0" class="hud-input" />
+          <input id="pp-dist" type="text" inputmode="decimal" step="any" value="0" class="hud-input" />
           <button id="pp-apply" class="btn-primary">Apply</button>
         </div>
         <div id="pp-through-row" class="hud-row hidden">
           <label class="check-label"><input id="pp-through" type="checkbox" /> Through all (cut)</label>
         </div>
+        <div class="hud-row" style="font-size:11px;opacity:.75;margin-top:2px;">Wheel adjusts · Click away to apply · Esc cancels</div>
       </div>
 
       <!-- Floating Paint Bucket Swatch Popover -->
@@ -335,6 +336,7 @@
           <span id="fc-hint-text"></span>
           <button id="fc-use-max" class="tb-btn chip-btn fc-use-max hidden">Use Max</button>
         </div>
+        <div class="hud-row" style="font-size:11px;opacity:.75;margin-top:2px;">Wheel adjusts · Ctrl/Shift+click adds edges · Click away to apply · Esc cancels</div>
       </div>
 
       <!-- Floating Follow Me / Sweep HUD -->

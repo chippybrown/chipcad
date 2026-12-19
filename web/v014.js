@@ -1151,13 +1151,13 @@ function openShellHud() {
     ? `<input type="hidden" id="v-sh-part" value="${escapeHtml(targetPart.id)}"/>`
     : `<div class="hud-row"><label class="hud-label">Part</label><select id="v-sh-part" class="v-in">${partOptionsHtml(targetPart.id)}</select></div>`;
 
-  bridge.setHint(`Shell (${targetPart.name}): Wall ${fmtShellThickness(initMm)} — Roll mouse wheel to adjust · Enter applies · Esc cancels`);
+  bridge.setHint(`Shell (${targetPart.name}): Wall ${fmtShellThickness(initMm)} — Wheel adjusts · Click away to apply · Esc cancels`);
   showHud(title, `
     ${partRowHtml}
     <div class="hud-row"><label class="hud-label">Wall Thick</label><input id="v-sh-t" class="v-in" value="${escapeHtml(fmtShellThickness(initMm))}"/></div>
     <div id="v-sh-warn" class="hud-warn hidden" style="color:#dc2626;font-size:11.5px;margin:2px 0 6px;line-height:1.3"></div>
     <label class="check-label"><input id="v-sh-open" type="checkbox" checked/> Open Top / Clicked Face</label>
-    <div style="font-size:11px;opacity:0.72;margin:4px 0 8px">Wheel adjusts thickness · Shift fine · Ctrl coarse</div>
+    <div style="font-size:11px;opacity:0.72;margin:4px 0 8px">Wheel adjusts · Click away to apply · Esc cancels</div>
     <div style="display:flex;gap:6px">
       <button id="v-sh-cancel" class="hud-btn" style="flex:1">Cancel</button>
       <button id="v-sh-go" class="hud-btn primary" style="flex:2">Apply Shell</button>
@@ -1167,25 +1167,33 @@ function openShellHud() {
     const openChk = document.getElementById('v-sh-open');
     const partEl = document.getElementById('v-sh-part');
 
+    let shellCommitting = false;
     const commitShell = async () => {
-      if (!shellState) return;
+      if (!shellState || shellCommitting) return false;
       const pid = shellState.partId;
       const t = shellState.thicknessMm;
       if (!Number.isFinite(t) || t <= 0.05) {
         bridge.showToast('Wall thickness must be greater than 0', true);
-        return;
+        return false;
       }
-      const openTop = !!shellState.openTop;
-      const face = openTop ? (shellState.openFace || getActiveFaceOrTop(pid)) : null;
-      const res = await bridge.apiCall(`/api/parts/${pid}/shell`, {
-        method: 'POST',
-        body: { open_face_points: face ? [face.point] : [], thickness: t },
-      });
-      if (res) {
-        clearShellPreview();
-        hideHud();
-        bridge.setTool('select');
-        bridge.showToast(`Shelled part to ${fmtShellThickness(t)} wall`);
+      shellCommitting = true;
+      try {
+        const openTop = !!shellState.openTop;
+        const face = openTop ? (shellState.openFace || getActiveFaceOrTop(pid)) : null;
+        const res = await bridge.apiCall(`/api/parts/${pid}/shell`, {
+          method: 'POST',
+          body: { open_face_points: face ? [face.point] : [], thickness: t },
+        });
+        if (res) {
+          clearShellPreview();
+          hideHud();
+          bridge.setTool('select');
+          bridge.showToast(`Shelled part to ${fmtShellThickness(t)} wall`);
+          return true;
+        }
+        return false;
+      } finally {
+        shellCommitting = false;
       }
     };
 
@@ -1229,7 +1237,7 @@ function openShellHud() {
       shellState.thicknessMm = next;
       if (tInput) tInput.value = fmtShellThickness(next);
       renderShellPreview();
-      bridge.setHint(`Shell: Wall ${fmtShellThickness(next)} (Wheel adjusts · Shift fine · Ctrl coarse · Enter applies · Esc cancels)`);
+      bridge.setHint(`Shell: Wall ${fmtShellThickness(next)} (Wheel adjusts · Click away to apply · Shift fine · Ctrl coarse · Esc cancels)`);
     };
 
     const onKeyDown = (e) => {
