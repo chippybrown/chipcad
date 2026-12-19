@@ -101,6 +101,16 @@
       };
     }
 
+    function perspectiveLerp(a, b, t) {
+      const za = -a.clone().applyMatrix4(camera.matrixWorldInverse).z;
+      const zb = -b.clone().applyMatrix4(camera.matrixWorldInverse).z;
+      if (!(za > 1e-6) || !(zb > 1e-6)) return a.clone().lerp(b, t);
+      const denom = (1 - t) / za + t / zb; // note: za/zb here are view depths magnitudes (signs consistent)
+      if (Math.abs(denom) < 1e-12) return a.clone().lerp(b, t);
+      const tw = (t / zb) / denom;
+      return a.clone().lerp(b, Math.max(0, Math.min(1, tw)));
+    }
+
     function pointToSegmentScreenDist(mx, my, a, b) {
       const sa = projectToScreen(a);
       const sb = projectToScreen(b);
@@ -933,7 +943,9 @@
       for (const seg of segments) {
         const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
         if (sd.dist < bestED) {
-          const hitPt = seg.a.clone().lerp(seg.b, sd.t);
+          // CC-66: screen-space t is not linear in world space under perspective; use
+          // perspective-correct interpolation so the depth test samples the actual point under the cursor.
+          const hitPt = perspectiveLerp(seg.a, seg.b, sd.t);
           if (camera.position.distanceTo(hitPt) > faceDist + Math.max(3.0, faceDist * 0.025)) continue;
           bestED = sd.dist;
           bestE = seg;
