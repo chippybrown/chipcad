@@ -3134,7 +3134,7 @@ mod tests {
         assert!(app.project.parts[0].steps.is_empty());
         app.undo().unwrap();
         assert!(app.project.parts[0].history_enabled);
-        assert_eq!(app.project.parts[0].steps.len(), 2);
+        assert_eq!(app.project.parts[0].steps.len(), 3); // CC-114: Push/Pull + pocket + hole
     }
 
     #[test]
