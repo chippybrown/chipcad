@@ -1277,6 +1277,64 @@ const fillLight = new THREE.DirectionalLight(0xe2e8f0, 0.45);
 fillLight.position.set(-240, 220, 160);
 scene.add(fillLight);
 
+// ---- v0.1.6 Theme / Appearance (Settings gear: Light, Dark, Slate Blue, System) ----
+const THEME_KEY = 'chipcad.theme';
+const THEME_CHOICES = ['light', 'dark', 'slate-blue', 'system'];
+const THEME_VIEWPORT = {
+  dark:         { bg: '#1c2028', minor: '#343b48', major: '#4a5363', dim: 0xe6e9ef, dimHot: 0x7dd3fc },
+  'slate-blue': { bg: '#182438', minor: '#33496b', major: '#4d6a94', dim: 0xe5eefb, dimHot: 0x60a5fa },
+};
+const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function getThemePref() {
+  try {
+    const p = localStorage.getItem(THEME_KEY) || 'light';
+    return THEME_CHOICES.includes(p) ? p : 'light';
+  } catch { return 'light'; }
+}
+function resolveTheme(pref) {
+  if (pref === 'system') return (themeMedia && themeMedia.matches) ? 'dark' : 'light';
+  return pref;
+}
+function syncThemeButtons() {
+  const pref = getThemePref();
+  document.querySelectorAll('#theme-picker .sp-theme-btn').forEach(b => {
+    const on = b.dataset.themeChoice === pref;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+}
+function applyTheme(pref, persist) {
+  if (!THEME_CHOICES.includes(pref)) pref = 'light';
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, pref); } catch (_) {}
+    if (prefs.bgThemeCustom) { prefs.bgThemeCustom = false; savePrefs(); } // picking a theme re-applies its viewport palette
+  }
+  const eff = resolveTheme(pref);
+  const root = document.documentElement;
+  root.setAttribute('data-theme', eff);
+  root.setAttribute('data-theme-pref', pref);
+  syncThemeButtons();
+  // gridHelper is declared later (const); skip viewport refresh if called before it exists
+  try { if (typeof gridHelper !== 'undefined' && gridHelper) applyBackgroundBrightness(); } catch (_) {}
+  window.dispatchEvent(new CustomEvent('chipcad-theme', { detail: { pref, theme: eff } }));
+}
+window.chipcadTheme = { get: getThemePref, set: (p) => applyTheme(p, true), resolved: () => resolveTheme(getThemePref()) };
+(function initThemePicker() {
+  document.querySelectorAll('#theme-picker .sp-theme-btn').forEach(b => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyTheme(b.dataset.themeChoice, true);
+    });
+  });
+  if (themeMedia) {
+    const onChange = () => { if (getThemePref() === 'system') applyTheme('system', false); };
+    if (themeMedia.addEventListener) themeMedia.addEventListener('change', onChange);
+    else if (themeMedia.addListener) themeMedia.addListener(onChange);
+  }
+  window.addEventListener('storage', (e) => { if (e.key === THEME_KEY) applyTheme(getThemePref(), false); });
+  syncThemeButtons();
+})();
+
 // ---- Viewport Background Brightness (Gear Settings slider) ----
 function lerpHex(a, b, t) {
   const c = new THREE.Color(a).lerp(new THREE.Color(b), t);
@@ -1323,6 +1381,26 @@ function applyBackgroundBrightness() {
   // dimensions: bright on dark backgrounds, crisp dark navy on light backgrounds
   if (v < 55) { DIM_COLOR = 0xe2e8f0; DIM_COLOR_HOT = 0x38bdf8; }
   else { DIM_COLOR = 0x1e3a8a; DIM_COLOR_HOT = 0x0284c7; }
+  // v0.1.6: Dark / Slate Blue themes use their own viewport + grid palette unless the user moved the slider
+  const themeEff = document.documentElement.getAttribute('data-theme') || 'light';
+  const tv = THEME_VIEWPORT[themeEff];
+  if (tv && !prefs.bgThemeCustom) {
+    if (wrap) wrap.style.background = tv.bg;
+    if (col) {
+      const mn = new THREE.Color(tv.minor), mj = new THREE.Color(tv.major);
+      const mask = gridHelper.userData.majorMask || [];
+      for (let i = 0; i < col.count; i += 2) {
+        const c = mask[i / 2] ? mj : mn;
+        col.setXYZ(i, c.r, c.g, c.b);
+        if (i + 1 < col.count) col.setXYZ(i + 1, c.r, c.g, c.b);
+      }
+      col.needsUpdate = true;
+    }
+    (Array.isArray(gm) ? gm : [gm]).forEach(m => { m.transparent = true; m.opacity = 0.7; m.needsUpdate = true; });
+    DIM_COLOR = tv.dim; DIM_COLOR_HOT = tv.dimHot;
+  } else if (tv && wrap) {
+    // user-chosen slider value still wins; nothing else to do
+  }
   const valEl = document.getElementById('bg-brightness-val');
   if (valEl) valEl.textContent = String(Math.round(v));
   const sl = document.getElementById('bg-brightness');
@@ -6149,6 +6227,7 @@ document.getElementById('toggle-edges').onclick = () => {
 };
 document.getElementById('bg-brightness')?.addEventListener('input', (e) => {
   prefs.bgBrightness = Number(e.target.value);
+  prefs.bgThemeCustom = true; // v0.1.6: slider overrides theme viewport palette
   applyBackgroundBrightness();
   savePrefs();
 });

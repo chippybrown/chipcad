@@ -3,12 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChipCAD v0.1.5</title>
-  <link rel="stylesheet" href="/style.css?v=0.1.5c" />
+  <title>ChipCAD v0.1.6</title>
+  <!-- v0.1.6: apply saved theme before first paint (no white flash when Dark / Slate Blue is saved) -->
+  <script>
+    (function () {
+      var pref = 'light';
+      try { pref = localStorage.getItem('chipcad.theme') || 'light'; } catch (e) {}
+      if (['light', 'dark', 'slate-blue', 'system'].indexOf(pref) < 0) pref = 'light';
+      var eff = pref;
+      if (pref === 'system') {
+        eff = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', eff);
+      document.documentElement.setAttribute('data-theme-pref', pref);
+    })();
+  </script>
+  <link rel="stylesheet" href="/style.css?v=0.1.6" />
 </head>
 <body>
   <header class="toolbar">
-    <div class="brand" title="ChipCAD v0.1.5">
+    <div class="brand" title="ChipCAD v0.1.6">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
         <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
         <path d="M3 7l9 5 9-5"/>
@@ -85,6 +99,18 @@
           <div class="sp-title">Settings</div>
 
           <div class="sp-row">
+            <span class="sp-label">Theme</span>
+          </div>
+          <div class="sp-theme-grid" id="theme-picker" role="radiogroup" aria-label="Theme">
+            <button type="button" class="sp-theme-btn" data-theme-choice="light" role="radio" title="Light: classic bright workspace"><span class="sp-theme-dot light"></span><span>Light</span></button>
+            <button type="button" class="sp-theme-btn" data-theme-choice="dark" role="radio" title="Dark: low-glare charcoal"><span class="sp-theme-dot dark"></span><span>Dark</span></button>
+            <button type="button" class="sp-theme-btn" data-theme-choice="slate-blue" role="radio" title="Slate Blue: cool blue low-glare"><span class="sp-theme-dot slate-blue"></span><span>Slate Blue</span></button>
+            <button type="button" class="sp-theme-btn" data-theme-choice="system" role="radio" title="System: follow Windows / macOS / Linux appearance"><span class="sp-theme-dot system"></span><span>System</span></button>
+          </div>
+
+          <div class="sp-sep"></div>
+
+          <div class="sp-row">
             <span class="sp-label">Units</span>
             <div class="seg-toggle">
               <button id="unit-mm" class="seg-btn" data-unit="mm">mm</button>
@@ -143,7 +169,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
         </svg>
-        <span id="ver-btn-label">v0.1.5</span>
+        <span id="ver-btn-label">v0.1.6</span>
       </button>
     </div>
   </header>
@@ -362,7 +388,7 @@
     <span id="vcb-pill" class="vcb-pill hidden"></span>
   </footer>
 
-  <script src="/inference.js?v=0.1.5c"></script>
-  <script type="module" src="/app.js?v=0.1.5c"></script>
+  <script src="/inference.js?v=0.1.6"></script>
+  <script type="module" src="/app.js?v=0.1.6"></script>
 </body>
 </html>

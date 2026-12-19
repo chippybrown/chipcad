@@ -1306,3 +1306,261 @@ body { display: flex; flex-direction: column; }
 }
 .cc-ctx-btn:hover { background: #f8fafc; border-color: #94a3b8; }
 .cc-ctx-btn.active { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.3); }
+
+/* ================= ChipCAD v0.1.6: Theme / Appearance (Settings gear) ================= */
+/* Light = default look above. Dark & Slate Blue override the palette via CSS variables
+   plus targeted overrides for the hardcoded light surfaces (docks, ribbon, menus, bars). */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #181a1f;
+  --panel: #22252d;
+  --panel-alt: #1e2128;
+  --border: #363b47;
+  --text: #e6e9ef;
+  --muted: #a3abbb;
+  --accent: #60a5fa;
+  --accent-soft: #2a3550;
+  --accent-hover: #93c5fd;
+  --danger: #f87171;
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  --th-surface: #22252d;
+  --th-surface-2: #2a2e38;
+  --th-hover: #2f3440;
+  --th-border: #3a404d;
+  --th-border-strong: #4b5363;
+  --th-input: #1b1e25;
+  --th-active-bg: #2a3550;
+  --th-active-border: #4f7cc4;
+  --th-active-text: #93c5fd;
+  --th-glass: rgba(34, 37, 45, 0.9);
+  --th-viewport: #1c2028;
+  --th-badge-bg: #1e2a44;
+  --th-badge-text: #bfdbfe;
+}
+html[data-theme="slate-blue"] {
+  color-scheme: dark;
+  --bg: #162032;
+  --panel: #1d2a40;
+  --panel-alt: #1a2639;
+  --border: #31435f;
+  --text: #e5eefb;
+  --muted: #a3b6d1;
+  --accent: #60a5fa;
+  --accent-soft: #253e66;
+  --accent-hover: #93c5fd;
+  --danger: #f87171;
+  --shadow: 0 10px 28px rgba(3, 10, 24, 0.6);
+  --th-surface: #1d2a40;
+  --th-surface-2: #253652;
+  --th-hover: #2b3d5c;
+  --th-border: #34496a;
+  --th-border-strong: #46608a;
+  --th-input: #16223a;
+  --th-active-bg: #25436f;
+  --th-active-border: #60a5fa;
+  --th-active-text: #bfdbfe;
+  --th-glass: rgba(29, 42, 64, 0.9);
+  --th-viewport: #182438;
+  --th-badge-bg: #1f3a63;
+  --th-badge-text: #cfe3ff;
+}
+
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .toolbar,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-left-dock {
+  background: var(--th-surface); border-color: var(--th-border);
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-top-ribbon {
+  background: var(--th-surface); border-bottom-color: var(--th-border);
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-pinned-bar { background: var(--bg); border-bottom-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-group { border-right-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-label { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-sep { background: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn { background: var(--th-surface-2); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn { border-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn:hover,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn:hover { background: var(--th-hover); border-color: var(--th-border-strong); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn.active,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn.active { background: #4a3a12; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn[data-cat="draw"].active,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn[data-cat="draw"].active { background: #123d30; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn[data-cat="transform"].active,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn[data-cat="transform"].active { background: #33265a; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn[data-cat="measure"].active,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn[data-cat="measure"].active { background: #0f3a45; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn[data-cat="cut"].active,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn[data-cat="cut"].active { background: #4a1a26; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-dock-btn[data-cat="select"].active,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn[data-cat="select"].active { background: #262a5c; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-variant-chev { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-variant-chev:hover { color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-parts-toggle { background: var(--th-surface-2); border-color: var(--th-border-strong); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-parts-toggle:hover { background: var(--th-hover); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-parts-toggle.collapsed { background: var(--th-active-bg); border-color: var(--th-active-border); color: var(--th-active-text); }
+
+/* Icon contrast: slate utility strokes and dark endpoint dots get lighter on dark themes */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) svg [stroke="#475569"] { stroke: #b6c0cf; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) svg [fill="#475569"] { fill: #b6c0cf; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) svg circle[fill="#1e293b"] { fill: #e2e8f0; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) svg [stroke="#4338ca"] { stroke: #818cf8; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) svg [fill="#4338ca"] { fill: #818cf8; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) svg [stroke="#7c3aed"] { stroke: #a78bfa; }
+
+/* Viewport */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .viewport-wrap { background: var(--th-viewport); }
+
+/* Buttons, chips, toggles */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .tb-btn.active,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .part-row.selected { border-color: var(--th-active-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .chip-btn.active { border-color: var(--th-active-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .tb-btn:hover:not(:disabled) { background: var(--th-hover); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .part-icon-btn:hover { background: rgba(255, 255, 255, 0.1); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .seg-btn.active { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-group-btn { color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-group-btn:hover,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-group-btn.open { background: var(--th-hover); border-color: var(--th-border-strong); color: var(--th-active-text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-group-btn.group-active { background: var(--th-active-bg); border-color: var(--th-active-border); color: var(--th-active-text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-pin-tool { background: var(--th-surface-2); border-color: var(--th-border); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-pin-tool:hover { background: var(--th-active-bg); border-color: var(--th-active-border); color: var(--th-active-text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-pin-tool.active { background: #2563eb; border-color: #1d4ed8; color: #ffffff; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ver-btn { background: var(--th-surface-2); border-color: var(--th-border-strong); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ver-btn:hover { background: var(--th-hover); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ver-btn.update-ready { background: #10b981; border-color: #059669; color: #ffffff; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .freeze-btn.frozen { background: #4a3a12; border-color: #b45309; color: #fde68a; }
+
+/* Inputs */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .dim-input,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .hud-input,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .name-input,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .step-params input[type="number"],
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-select,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .color-picker-inp,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-in {
+  background: var(--th-input); color: var(--text); border-color: var(--th-border-strong);
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .dim-input:focus,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .hud-input:focus,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .name-input:focus { background: var(--th-input); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-input,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .part-rename-input { background: var(--th-input); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) input::placeholder,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) textarea::placeholder { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) select option { background: var(--th-surface); color: var(--text); }
+
+/* Menus, dropdowns, flyouts, context menus, settings popover */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .home-menu,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dropdown-panel,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-flyout,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ctx-menu,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .tb-menu,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .settings-popover {
+  background: var(--th-surface); color: var(--text); border-color: var(--th-border-strong);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .home-menu-item { color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .home-menu-item:hover,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ctx-menu button:hover,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .tb-menu-item:hover { background: var(--th-active-bg); color: var(--th-active-text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-head { border-bottom-color: var(--th-border); color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-hint { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-item:hover,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-flyout-item:hover { background: var(--th-hover); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-item.active { background: var(--th-active-bg); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-flyout-item { color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-flyout-item.active { background: #4a3a12; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-main,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-name { color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-desc { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-ico { background: var(--th-surface-2); border-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-dd-item.active .cad-dd-ico { background: var(--th-surface-2); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-kbd,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .tb-menu-item kbd { background: var(--th-input); border-color: var(--th-border-strong); color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-pin-btn { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-pin-btn:hover { background: var(--th-hover); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-pin-btn.pinned { color: var(--th-active-text); background: var(--th-active-bg); border-color: var(--th-active-border); }
+
+/* Floating Face / Edge / Part action bar */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-context-bar {
+  background: var(--th-glass); border-color: var(--th-border-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-btn { background: var(--th-surface-2); border-color: var(--th-border); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-btn:hover { background: var(--th-hover); border-color: var(--th-border-strong); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-face { background: #1f3a63; color: #bfdbfe; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-edge { background: #4a3a12; color: #fcd34d; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-part { background: #33265a; color: #ddd6fe; }
+
+/* Navigation widget (ViewCube, Home, orbit arrows, XYZ triad) and HUD */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .nav-icon-btn,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-arrow,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-face {
+  background: var(--th-glass); border-color: var(--th-border-strong); color: var(--text);
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .nav-icon-btn:hover { background: var(--th-hover); border-color: var(--th-active-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-arrow:hover,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-face:hover { background: var(--th-active-bg); color: var(--th-active-text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .xyz-triad { background: var(--th-glass); border-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .float-hud { background: var(--th-glass); border-color: var(--th-active-border); color: var(--text); }
+
+/* Measure / dimension pills & placed dimension badges / callouts */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .live-dim-pill { background: var(--th-glass); color: var(--text); border-color: var(--th-border-strong); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .live-dim-pill:hover { background: var(--th-active-bg); color: var(--th-active-text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge { background: var(--th-surface-2); color: var(--text); border-color: #60a5fa; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge:hover { background: var(--th-active-bg); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .live-dim-pill.dim-hot,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge.dim-hot,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge:hover { background: var(--th-active-bg); color: #bae6fd; border-color: #38bdf8; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .live-dim-pill.editing,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge.editing { background: var(--th-input); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .linked-badge { background: var(--th-badge-bg); color: var(--th-badge-text); border-color: var(--th-active-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .make-unique-btn { background: var(--th-badge-bg); color: var(--th-badge-text); border-color: var(--th-active-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .make-unique-btn:hover { background: var(--th-active-bg); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .part-icon-btn.uniq { color: var(--th-active-text); }
+
+/* Materials / colors */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .mat-swatch-btn { background: var(--th-surface-2); color: var(--text); border-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .mat-swatch-btn:hover { background: var(--th-hover); border-color: var(--th-active-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .mat-swatch-btn.active { background: var(--th-active-bg); border-color: #60a5fa; color: var(--th-active-text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .color-swatch-btn { border-color: rgba(255, 255, 255, 0.22); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .paint-tip { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .part-swatch { border-color: rgba(255, 255, 255, 0.3); }
+
+/* v0.1.4 dialogs (drawings, BOM, assemblies, mates) */
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v014-modal-card { background: var(--th-surface); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v014-modal-head { background: var(--th-surface-2); border-bottom-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-muted,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-stat-grid span { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-list { background: var(--panel-alt); border-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-mate-card,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-stat-grid > div { background: var(--th-surface-2); border-color: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .mini-x { background: var(--th-hover); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .mini-x:hover { background: #ef4444; color: #fff; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-badge.ok { background: #123d2a; color: #86efac; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-badge.err { background: #4a1a1a; color: #fca5a5; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-bom-table th,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-bom-table td { border-color: var(--th-border-strong); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-bom-table th { background: var(--th-surface-2); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) [style*="color:#64748b"],
+html:is([data-theme="dark"], [data-theme="slate-blue"]) [style*="color: #64748b"],
+html:is([data-theme="dark"], [data-theme="slate-blue"]) [style*="color:#475569"] { color: var(--muted) !important; }
+
+/* Theme picker swatches inside the Settings gear */
+.sp-theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sp-theme-btn {
+  display: flex; align-items: center; gap: 7px;
+  padding: 6px 8px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--panel-alt);
+  color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+  text-align: left;
+}
+.sp-theme-btn:hover { border-color: var(--accent); }
+.sp-theme-btn.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.sp-theme-dot {
+  width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
+  border: 1px solid rgba(127, 127, 127, 0.55);
+}
+.sp-theme-dot.light { background: linear-gradient(135deg, #ffffff 0 50%, #e2e8f0 50%); }
+.sp-theme-dot.dark { background: linear-gradient(135deg, #22252d 0 50%, #181a1f 50%); }
+.sp-theme-dot.slate-blue { background: linear-gradient(135deg, #253652 0 50%, #162032 50%); }
+.sp-theme-dot.system { background: linear-gradient(135deg, #ffffff 0 50%, #22252d 50%); }
