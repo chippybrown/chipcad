@@ -43,7 +43,13 @@
 
   function stepLabel(st) {
     switch (st.kind) {
-      case 'push_pull': return 'Push/Pull (' + normalLabel(st.normal) + ') ' + fmt(st.distance);
+      case 'push_pull': {
+        // CC-114: show the face and the signed distance with units, e.g. Push/Pull (Top) +0.5"
+        const dv = Number(st.distance) || 0;
+        const txt = fmt(dv);
+        const signed = dv > 0 && !txt.startsWith('+') && !txt.startsWith('-') ? '+' + txt : txt;
+        return 'Push/Pull (' + normalLabel(st.normal) + ') ' + signed + (units() === 'in' ? '"' : ' mm');
+      }
       case 'sketch_extrude': {
         // CC-109: a primitive converted to Merge/Cut from History Edit is labelled as that primitive.
         const rec = state()?.scene_meta?.histPrimOps?.[st.id];

@@ -1123,9 +1123,10 @@ impl AppState {
         self.push_undo();
         let history_enabled = self.project.parts[idx].history_enabled;
         if history_enabled {
-            // Clean Box/Cylinder direct dimension update on PushPull when no dependent steps exist,
-            // plus consecutive same-face PushPull merging to avoid stacked history clutter.
-            if let PartOp::PushPull { face_point, normal, distance, .. } = &op {
+            // CC-114: every committed Push/Pull is recorded as its own History step (box, cylinder,
+            // and general solids alike) so it shows in History, replays on rebuild, and can be
+            // rolled back / undone. Only the minimum-size guards for pristine Box/Cylinder bases remain.
+            if let PartOp::PushPull { normal, distance, .. } = &op {
                 let d = *distance;
                 if d.abs() < 1e-6 {
                     self.undo_stack.pop();
@@ -1134,128 +1135,35 @@ impl AppState {
                 let n = normalize3(*normal).unwrap_or([0.0, 0.0, 1.0]);
 
                 if self.project.parts[idx].steps.is_empty() {
-                    match &mut self.project.parts[idx].base {
-                        PartBase::Box { width, depth, height, origin } => {
-                            let mut handled = false;
-                            if n[0].abs() > 0.999 {
-                                let nw = *width + d;
-                                if nw < 0.5 {
-                                    self.undo_stack.pop();
-                                    return Err("Box width cannot shrink below 0.5 mm".into());
-                                }
-                                if n[0] < 0.0 {
-                                    origin[0] -= d;
-                                }
-                                *width = nw;
-                                handled = true;
+                    match &self.project.parts[idx].base {
+                        PartBase::Box { width, depth, height, .. } => {
+                            let (cur, name, axis) = if n[0].abs() > 0.999 {
+                                (*width, "Box width", true)
                             } else if n[1].abs() > 0.999 {
-                                let nd = *depth + d;
-                                if nd < 0.5 {
-                                    self.undo_stack.pop();
-                                    return Err("Box depth cannot shrink below 0.5 mm".into());
-                                }
-                                if n[1] < 0.0 {
-                                    origin[1] -= d;
-                                }
-                                *depth = nd;
-                                handled = true;
+                                (*depth, "Box depth", true)
                             } else if n[2].abs() > 0.999 {
-                                let nh = *height + d;
-                                if nh < 0.5 {
-                                    self.undo_stack.pop();
-                                    return Err("Box height cannot shrink below 0.5 mm".into());
-                                }
-                                if n[2] < 0.0 {
-                                    origin[2] -= d;
-                                }
-                                *height = nh;
-                                handled = true;
-                            }
-                            if handled {
-                                if let Err(e) = self.rebuild_part(part_id) {
-                                    self.undo().ok();
-                                    return Err(e);
-                                }
-                                return Ok(());
+                                (*height, "Box height", true)
+                            } else {
+                                (0.0, "", false)
+                            };
+                            if axis && cur + d < 0.5 {
+                                self.undo_stack.pop();
+                                return Err(format!("{name} cannot shrink below 0.5 mm"));
                             }
                         }
-                        PartBase::Cylinder { diameter, height, origin } => {
+                        PartBase::Cylinder { diameter, height, .. } => {
                             if n[2].abs() > 0.999 {
-                                let nh = *height + d;
-                                if nh < 0.5 {
+                                if *height + d < 0.5 {
                                     self.undo_stack.pop();
                                     return Err("Cylinder height cannot shrink below 0.5 mm".into());
                                 }
-                                if n[2] < 0.0 {
-                                    origin[2] -= d;
-                                }
-                                *height = nh;
-                                if let Err(e) = self.rebuild_part(part_id) {
-                                    self.undo().ok();
-                                    return Err(e);
-                                }
-                                return Ok(());
-                            } else if n[2].abs() < 0.05 {
-                                // Radial Push/Pull on the curved cylindrical side wall
-                                let nd = *diameter + 2.0 * d;
-                                if nd < 1.0 {
-                                    self.undo_stack.pop();
-                                    return Err("Cylinder diameter cannot shrink below 1.0 mm".into());
-                                }
-                                *diameter = nd;
-                                if let Err(e) = self.rebuild_part(part_id) {
-                                    self.undo().ok();
-                                    return Err(e);
-                                }
-                                return Ok(());
+                            } else if n[2].abs() < 0.05 && *diameter + 2.0 * d < 1.0 {
+                                self.undo_stack.pop();
+                                return Err("Cylinder diameter cannot shrink below 1.0 mm".into());
                             }
                         }
                         _ => {}
                     }
-                }
-
-                // Merge consecutive PushPull steps on the same face plane
-                let mut merged_action: Option<Option<f64>> = None;
-                if let Some(PartOp::PushPull {
-                    face_point: prev_pt,
-                    normal: prev_n,
-                    distance: prev_d,
-                    ..
-                }) = self.project.parts[idx].steps.last()
-                {
-                    let pn = normalize3(*prev_n).unwrap_or([0.0, 0.0, 1.0]);
-                    if dot3(n, pn) > 0.999 {
-                        let expected_plane = dot3(*prev_pt, pn) + *prev_d;
-                        let cur_plane = dot3(*face_point, pn);
-                        if (cur_plane - expected_plane).abs() < 0.25 {
-                            let next_d = *prev_d + d;
-                            if next_d.abs() < 1e-4 {
-                                merged_action = Some(None); // remove step
-                            } else {
-                                merged_action = Some(Some(next_d));
-                            }
-                        }
-                    }
-                }
-
-                if let Some(action) = merged_action {
-                    match action {
-                        None => {
-                            self.project.parts[idx].steps.pop();
-                        }
-                        Some(next_d) => {
-                            if let Some(PartOp::PushPull { distance: prev_d, .. }) =
-                                self.project.parts[idx].steps.last_mut()
-                            {
-                                *prev_d = next_d;
-                            }
-                        }
-                    }
-                    if let Err(e) = self.rebuild_part(part_id) {
-                        self.undo().ok();
-                        return Err(e);
-                    }
-                    return Ok(());
                 }
             }
 
@@ -3153,7 +3061,7 @@ mod tests {
         )
         .unwrap();
         assert!(approx(app.state_dto().parts[0].volume, 216_000.0));
-        assert_eq!(app.project.parts[0].steps.len(), 0);
+        assert_eq!(app.project.parts[0].steps.len(), 1); // CC-114: Push/Pull is a History step
 
         // Cut rectangular pocket 40 x 20 x 10 on top face -> 208,000 mm^3
         let top_face2 = app.state_dto().parts[0]
@@ -3230,7 +3138,7 @@ mod tests {
     }
 
     #[test]
-    fn box_push_pull_five_times_has_zero_steps() {
+    fn box_push_pull_five_times_records_five_steps() {
         let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone();
 
@@ -3246,16 +3154,23 @@ mod tests {
             let op_id = app.project.alloc_id("op");
             app.apply_op(&box_id, PartOp::PushPull { id: op_id, face_point: pt, normal: n, distance: d }).unwrap();
         }
-        assert_eq!(app.project.parts[0].steps.len(), 0);
+        // CC-114: each Push/Pull is its own History step; the base box stays as created.
+        assert_eq!(app.project.parts[0].steps.len(), 5);
         // Expected volume = 115 * 50 * 40 = 230,000
         assert!(approx(app.state_dto().parts[0].volume, 230_000.0));
+        let dto = app.state_dto().parts[0].clone();
+        assert!(approx(dto.bbox_max[0] - dto.bbox_min[0], 115.0));
+        assert!(approx(dto.bbox_max[1] - dto.bbox_min[1], 50.0));
+        assert!(approx(dto.bbox_max[2] - dto.bbox_min[2], 40.0));
+        assert!(approx(dto.bbox_min[0], -5.0));
+        assert!(approx(dto.bbox_min[2], -5.0));
         match app.project.parts[0].base {
             PartBase::Box { width, depth, height, origin } => {
-                assert!(approx(width, 115.0));
-                assert!(approx(depth, 50.0));
-                assert!(approx(height, 40.0));
-                assert!(approx(origin[0], -5.0));
-                assert!(approx(origin[2], -5.0));
+                assert!(approx(width, 100.0));
+                assert!(approx(depth, 60.0));
+                assert!(approx(height, 20.0));
+                assert!(approx(origin[0], 0.0));
+                assert!(approx(origin[2], 0.0));
             }
             _ => panic!("Expected Box base"),
         }
@@ -3753,7 +3668,7 @@ mod tests {
             distance: -5.0,
         }).unwrap();
         let d = dto_of(&app, &cid);
-        assert_eq!(d.steps.len(), 0);
+        assert_eq!(d.steps.len(), 3); // CC-114: Push/Pull steps are recorded
         let exp_vol = std::f64::consts::PI * 35.0 * 35.0 * 120.0;
         assert!((d.volume - exp_vol).abs() < 20.0, "vol={} exp={}", d.volume, exp_vol);
     }

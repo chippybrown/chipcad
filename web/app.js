@@ -7383,7 +7383,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   }
   if (!hit.face.normal) {
     const part = appState?.parts.find(p => p.id === hit.partId);
-    if (activeTool === 'push_pull' && part && part.base && part.base.kind === 'cylinder' && (!part.steps || part.steps.length === 0)) {
+    if (activeTool === 'push_pull' && part && part.base && part.base.kind === 'cylinder' && (!part.steps || part.steps.every(st => st.kind === 'push_pull'))) {
       const ox = part.base.origin[0], oy = part.base.origin[1];
       let rx = hit.point.x - ox, ry = hit.point.y - oy;
       const rLen = Math.hypot(rx, ry);
@@ -7396,7 +7396,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
         hitPoint: [hit.point.x, hit.point.y, hit.point.z],
         isRadialCylinder: true,
         cylOrigin: [ox, oy, part.base.origin[2]],
-        cylRadius: (part.base.diameter || 20) * 0.5,
+        // CC-114: current radius from the picked point (Push/Pull steps may have changed the diameter).
+        cylRadius: rLen > 1e-4 ? rLen : (part.base.diameter || 20) * 0.5,
       };
       selectedFaces = [selectedFace];
       selectedEdges = [];
