@@ -3262,3 +3262,57 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc112-tree-btn:hover { 
   border: 1px solid rgba(59, 130, 246, 0.35);
 }
 .cc125-multi-summary b { display: block; margin-bottom: 2px; }
+/* ---- CC-118: compact Size summary row + floating dimensions pop-out editor ---- */
+.insp-section.insp-dims-compact { margin-bottom: 10px; }
+.insp-dims-summary {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; height: 32px; padding: 0 8px 0 10px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel-alt, var(--panel)); color: var(--text);
+  font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+  transition: border-color .12s, background .12s, box-shadow .12s;
+}
+.insp-dims-summary:hover { border-color: var(--accent); background: var(--panel); }
+.insp-dims-summary:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18); }
+.insp-dims-summary.open { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14); }
+.insp-dims-sum-label {
+  flex: none; font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--muted);
+}
+.insp-dims-sum-value {
+  flex: 1 1 auto; min-width: 0; font-weight: 600; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+.insp-dims-sum-edit { flex: none; font-size: 13px; color: var(--muted); line-height: 1; }
+.insp-dims-summary:hover .insp-dims-sum-edit, .insp-dims-summary.open .insp-dims-sum-edit { color: var(--accent); }
+
+.insp-dims-popover {
+  position: fixed; z-index: 10050;
+  width: 292px; max-width: calc(100vw - 16px);
+  padding: 8px 10px 8px;
+  border-radius: 9px; border: 1px solid var(--border);
+  background: var(--panel, #fff); color: var(--text);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.10);
+  font-size: 12px;
+  animation: inspMatPop .12s ease-out;
+}
+.dims-pop-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 7px;
+}
+.dims-pop-title {
+  font-size: 11px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--muted);
+}
+.dims-pop-close {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: 17px; line-height: 1; width: 22px; height: 22px; border-radius: 5px;
+  cursor: pointer; padding: 0;
+}
+.dims-pop-close:hover { background: var(--panel-alt, rgba(100,116,139,.15)); color: var(--text); }
+.dims-pop-foot { margin-top: 7px; font-size: 10.5px; color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-dims-popover {
+  background: var(--th-surface, var(--panel)); border-color: var(--th-border-strong, var(--border));
+  box-shadow: 0 14px 36px rgba(0,0,0,0.6);
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-dims-summary { background: var(--th-surface-alt, var(--panel-alt, var(--panel))); }

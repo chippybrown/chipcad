@@ -9555,6 +9555,7 @@ function wireMaterialPicker(part) {
 
 function renderInspector() {
   if (typeof matPicker !== 'undefined' && matPicker.pop) closeMaterialPicker(true);
+  dimsPopoverSyncBeforeRender();
   const prevActive = document.activeElement;
   let restoreInspSel = null;
   if (prevActive && inspectorEl && inspectorEl.contains(prevActive) && prevActive.tagName === 'INPUT') {
@@ -9568,6 +9569,7 @@ function renderInspector() {
   const cc125Multi = (hierGroupSel && hierGroupSel.size > 1)
     ? [...hierGroupSel].map(id => appState?.parts.find(p => p.id === id)).filter(Boolean) : [];
   if (!part) {
+    closeDimsPopover();
     inspectorEl.innerHTML = '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div><div id="insp-motion-root"></div>';
     if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
     return;
@@ -9584,34 +9586,20 @@ function renderInspector() {
     const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     cc125SummaryHtml = `<div class="cc125-multi-summary"><b>${cc125Multi.length} parts selected</b>${cc125Multi.map(p => esc(p.name)).join(', ')}<br><span style="opacity:.75">Shown together in the viewport and Parts tree. Shift/Ctrl + box adds to the selection.</span></div>`;
   }
-  if (part.base.kind === 'box') {
+  if (part.base.kind === 'box' || part.base.kind === 'cylinder') {
+    // CC-118: compact single-line size summary; the full dimension inputs live in a floating pop-out editor
+    const isCyl = part.base.kind === 'cylinder';
+    const sizeTxt = isCyl
+      ? `\u00d8 ${fmtLenUnit(part.base.diameter)} \u00d7 ${fmtLenUnit(part.base.height)}`
+      : `${fmtLenUnit(part.base.width)} \u00d7 ${fmtLenUnit(part.base.depth)} \u00d7 ${fmtLenUnit(part.base.height)}`;
+    const kindLbl = isCyl ? 'Cylinder dimensions' : 'Box dimensions';
     baseHtml = `
-      <div class="insp-section">
-        <div class="insp-title"><span>Box Dimensions (${u})</span></div>
-        <div class="dim-grid cols-3">
-          <div class="dim-field"><label>Width (X)</label><input class="dim-input" data-dim="width" type="number" step="any" value="${fmtLen(part.base.width)}"/></div>
-          <div class="dim-field"><label>Depth (Y)</label><input class="dim-input" data-dim="depth" type="number" step="any" value="${fmtLen(part.base.depth)}"/></div>
-          <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="number" step="any" value="${fmtLen(part.base.height)}"/></div>
-        </div>
-        <div class="dim-grid cols-3" style="margin-top:6px">
-          <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="number" step="any" value="${fmtLen(part.base.origin[0])}"/></div>
-          <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="number" step="any" value="${fmtLen(part.base.origin[1])}"/></div>
-          <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
-        </div>
-      </div>`;
-  } else if (part.base.kind === 'cylinder') {
-    baseHtml = `
-      <div class="insp-section">
-        <div class="insp-title"><span>Cylinder Dimensions (${u})</span></div>
-        <div class="dim-grid">
-          <div class="dim-field"><label>Diameter</label><input class="dim-input" data-dim="diameter" type="number" step="any" value="${fmtLen(part.base.diameter)}"/></div>
-          <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="number" step="any" value="${fmtLen(part.base.height)}"/></div>
-        </div>
-        <div class="dim-grid cols-3" style="margin-top:6px">
-          <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="number" step="any" value="${fmtLen(part.base.origin[0])}"/></div>
-          <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="number" step="any" value="${fmtLen(part.base.origin[1])}"/></div>
-          <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
-        </div>
+      <div class="insp-section insp-dims-compact" id="insp-dims-section">
+        <button type="button" id="insp-dims-summary" class="insp-dims-summary" aria-haspopup="dialog" aria-expanded="${dimsPopover.pop ? 'true' : 'false'}" title="${kindLbl} (${u}) \u2014 click to edit size and origin">
+          <span class="insp-dims-sum-label">Size</span>
+          <span class="insp-dims-sum-value" id="insp-dims-sum-value">${sizeTxt}</span>
+          <span class="insp-dims-sum-edit" aria-hidden="true">\u270e</span>
+        </button>
       </div>`;
   } else if (part.base.kind === 'sketch_extrude') {
     baseHtml = `
@@ -9761,24 +9749,7 @@ function renderInspector() {
   });
   wireMaterialPicker(part);
 
-  const commitBase = () => {
-    const getVal = (k) => fromDisplay(parseFloat(inspectorEl.querySelector(`[data-dim="${k}"]`)?.value));
-    if (part.base.kind === 'box') {
-      const width = getVal('width'), depth = getVal('depth'), height = getVal('height');
-      const ox = getVal('ox'), oy = getVal('oy'), oz = getVal('oz');
-      if ([width, depth, height, ox, oy, oz].some(Number.isNaN)) return;
-      apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { base: { kind: 'box', width, depth, height, origin: [ox, oy, oz] } } });
-    } else if (part.base.kind === 'cylinder') {
-      const diameter = getVal('diameter'), height = getVal('height');
-      const ox = getVal('ox'), oy = getVal('oy'), oz = getVal('oz');
-      if ([diameter, height, ox, oy, oz].some(Number.isNaN)) return;
-      apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { base: { kind: 'cylinder', diameter, height, origin: [ox, oy, oz] } } });
-    }
-  };
-  inspectorEl.querySelectorAll('[data-dim]').forEach(inp => {
-    inp.addEventListener('change', commitBase);
-    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commitBase(); } });
-  });
+  wireDimsSummary(part);
 
   inspectorEl.querySelectorAll('.step-inp').forEach(inp => {
     inp.addEventListener('change', () => {
@@ -9804,6 +9775,209 @@ function renderInspector() {
     const nextInp = inspectorEl.querySelector(restoreInspSel);
     if (nextInp && !nextInp.disabled) nextInp.focus({ preventScroll: true });
   }
+  dimsPopoverSyncAfterRender(part);
+}
+
+// ---- CC-118: compact sidebar Size summary + floating dimensions pop-out editor ----
+var dimsPopover = { pop: null, partId: null, kind: null, focusSel: null, focusRange: null };
+
+function dimsFieldsHtml(part) {
+  if (part.base.kind === 'box') {
+    return `
+      <div class="dim-grid cols-3">
+        <div class="dim-field"><label>Width (X)</label><input class="dim-input" data-dim="width" type="number" step="any" value="${fmtLen(part.base.width)}"/></div>
+        <div class="dim-field"><label>Depth (Y)</label><input class="dim-input" data-dim="depth" type="number" step="any" value="${fmtLen(part.base.depth)}"/></div>
+        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="number" step="any" value="${fmtLen(part.base.height)}"/></div>
+      </div>
+      <div class="dim-grid cols-3" style="margin-top:8px">
+        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="number" step="any" value="${fmtLen(part.base.origin[0])}"/></div>
+        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="number" step="any" value="${fmtLen(part.base.origin[1])}"/></div>
+        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
+      </div>`;
+  }
+  return `
+      <div class="dim-grid">
+        <div class="dim-field"><label>Diameter</label><input class="dim-input" data-dim="diameter" type="number" step="any" value="${fmtLen(part.base.diameter)}"/></div>
+        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="number" step="any" value="${fmtLen(part.base.height)}"/></div>
+      </div>
+      <div class="dim-grid cols-3" style="margin-top:8px">
+        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="number" step="any" value="${fmtLen(part.base.origin[0])}"/></div>
+        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="number" step="any" value="${fmtLen(part.base.origin[1])}"/></div>
+        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
+      </div>`;
+}
+
+function dimsPopoverValues(part) {
+  if (part.base.kind === 'box') return { width: part.base.width, depth: part.base.depth, height: part.base.height, ox: part.base.origin[0], oy: part.base.origin[1], oz: part.base.origin[2] };
+  return { diameter: part.base.diameter, height: part.base.height, ox: part.base.origin[0], oy: part.base.origin[1], oz: part.base.origin[2] };
+}
+
+function makeDimsCommit(partId) {
+  return () => {
+    const dimRoot = dimsPopover.pop || inspectorEl;
+    const cur = appState.parts.find(p => p.id === partId);
+    if (!cur) return;
+    const getVal = (k) => fromDisplay(parseFloat(dimRoot.querySelector(`[data-dim="${k}"]`)?.value));
+    const ox = getVal('ox'), oy = getVal('oy'), oz = getVal('oz');
+    if (cur.base.kind === 'box') {
+      const width = getVal('width'), depth = getVal('depth'), height = getVal('height');
+      if ([width, depth, height, ox, oy, oz].some(Number.isNaN)) return;
+      apiCall(`/api/parts/${cur.id}`, { method: 'PATCH', body: { base: { kind: 'box', width, depth, height, origin: [ox, oy, oz] } } });
+    } else if (cur.base.kind === 'cylinder') {
+      const diameter = getVal('diameter'), height = getVal('height');
+      if ([diameter, height, ox, oy, oz].some(Number.isNaN)) return;
+      apiCall(`/api/parts/${cur.id}`, { method: 'PATCH', body: { base: { kind: 'cylinder', diameter, height, origin: [ox, oy, oz] } } });
+    }
+  };
+}
+
+function wireDimsPopoverInputs(pop) {
+  const commit = makeDimsCommit(dimsPopover.partId);
+  pop.querySelectorAll('[data-dim]').forEach(inp => {
+    inp.addEventListener('change', commit);
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+    });
+  });
+}
+
+function closeDimsPopover(refocus = false) {
+  if (!dimsPopover.pop) return;
+  dimsPopover.pop.remove();
+  dimsPopover.pop = null;
+  dimsPopover.partId = null;
+  dimsPopover.kind = null;
+  document.removeEventListener('pointerdown', dimsPopoverOutside, true);
+  document.removeEventListener('keydown', dimsPopoverKey, true);
+  window.removeEventListener('resize', dimsPopoverReposition);
+  const trig = document.getElementById('insp-dims-summary');
+  if (trig) {
+    trig.setAttribute('aria-expanded', 'false');
+    trig.classList.remove('open');
+    if (refocus) trig.focus({ preventScroll: true });
+  }
+}
+
+function dimsPopoverOutside(e) {
+  const pop = dimsPopover.pop;
+  if (!pop) return;
+  if (pop.contains(e.target)) return;
+  if (e.target.closest && e.target.closest('#insp-dims-summary')) return; // the trigger toggles itself
+  closeDimsPopover();
+}
+
+function dimsPopoverKey(e) {
+  if (e.key === 'Escape' && dimsPopover.pop) {
+    e.preventDefault(); e.stopPropagation();
+    closeDimsPopover(true);
+  }
+}
+
+function dimsPopoverReposition() {
+  const pop = dimsPopover.pop;
+  if (!pop) return;
+  const trig = document.getElementById('insp-dims-summary');
+  if (!trig) { closeDimsPopover(); return; }
+  const sb = document.querySelector('.sidebar');
+  const sr = (sb || trig).getBoundingClientRect();
+  const tr = trig.getBoundingClientRect();
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  let left = sr.right + 8;
+  if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - pw - 8);
+  let top = tr.top - 6;
+  if (top + ph > window.innerHeight - 8) top = window.innerHeight - ph - 8;
+  if (top < 8) top = 8;
+  pop.style.left = Math.round(left) + 'px';
+  pop.style.top = Math.round(top) + 'px';
+}
+
+function fillDimsPopover(part, keepFocused) {
+  const pop = dimsPopover.pop;
+  if (!pop) return;
+  const isCyl = part.base.kind === 'cylinder';
+  const rebuild = dimsPopover.kind !== part.base.kind || dimsPopover.partId !== part.id || !pop.querySelector('[data-dim]');
+  pop.querySelector('.dims-pop-title').textContent = `${isCyl ? 'Cylinder' : 'Box'} Dimensions (${prefs.units})`;
+  pop.dataset.partId = String(part.id);
+  dimsPopover.kind = part.base.kind;
+  dimsPopover.partId = part.id;
+  if (rebuild) {
+    pop.querySelector('.dims-pop-body').innerHTML = dimsFieldsHtml(part);
+    wireDimsPopoverInputs(pop);
+  } else {
+    const vals = dimsPopoverValues(part);
+    pop.querySelectorAll('[data-dim]').forEach(inp => {
+      if (keepFocused && document.activeElement === inp) return; // don't clobber what the user is typing
+      const v = vals[inp.dataset.dim];
+      if (v !== undefined) inp.value = fmtLen(v);
+    });
+  }
+}
+
+function openDimsPopover(part) {
+  if (dimsPopover.pop) { closeDimsPopover(); return; }
+  const pop = document.createElement('div');
+  pop.id = 'insp-dims-popover';
+  pop.className = 'insp-dims-popover';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Edit dimensions');
+  pop.innerHTML = `<div class="dims-pop-head"><span class="dims-pop-title"></span><button type="button" class="dims-pop-close" title="Close (Esc)" aria-label="Close">\u00d7</button></div>
+    <div class="dims-pop-body"></div>
+    <div class="dims-pop-foot">Type a value, then Enter or Tab to apply</div>`;
+  document.body.appendChild(pop);
+  dimsPopover.pop = pop;
+  dimsPopover.kind = null;
+  dimsPopover.partId = null;
+  fillDimsPopover(part, false);
+  pop.querySelector('.dims-pop-close').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeDimsPopover(true); });
+  const trig = document.getElementById('insp-dims-summary');
+  if (trig) { trig.setAttribute('aria-expanded', 'true'); trig.classList.add('open'); }
+  dimsPopoverReposition();
+  const first = pop.querySelector('[data-dim]');
+  if (first) { first.focus({ preventScroll: true }); try { first.select(); } catch (e) {} }
+  setTimeout(() => {
+    if (!dimsPopover.pop) return;
+    document.addEventListener('pointerdown', dimsPopoverOutside, true);
+    document.addEventListener('keydown', dimsPopoverKey, true);
+    window.addEventListener('resize', dimsPopoverReposition);
+  }, 0);
+}
+
+function wireDimsSummary(part) {
+  const trig = document.getElementById('insp-dims-summary');
+  if (!trig) return;
+  trig.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const cur = appState.parts.find(p => p.id === part.id) || part;
+    openDimsPopover(cur);
+  });
+}
+
+function dimsPopoverSyncBeforeRender() {
+  dimsPopover.focusSel = null;
+  const a = document.activeElement;
+  if (dimsPopover.pop && a && dimsPopover.pop.contains(a) && a.dataset?.dim) {
+    dimsPopover.focusSel = `[data-dim="${a.dataset.dim}"]`;
+    try { dimsPopover.focusRange = [a.selectionStart, a.selectionEnd]; } catch (e) { dimsPopover.focusRange = null; }
+  }
+}
+
+function dimsPopoverSyncAfterRender(part) {
+  if (!dimsPopover.pop) { dimsPopover.focusSel = null; return; }
+  if (!part || (part.base.kind !== 'box' && part.base.kind !== 'cylinder')) { closeDimsPopover(); dimsPopover.focusSel = null; return; }
+  fillDimsPopover(part, true);
+  dimsPopoverReposition();
+  const trig = document.getElementById('insp-dims-summary');
+  if (trig) { trig.setAttribute('aria-expanded', 'true'); trig.classList.add('open'); }
+  if (dimsPopover.focusSel) {
+    const inp = dimsPopover.pop.querySelector(dimsPopover.focusSel);
+    if (inp && document.activeElement !== inp) {
+      inp.focus({ preventScroll: true });
+      if (dimsPopover.focusRange && dimsPopover.focusRange[0] != null) {
+        try { inp.setSelectionRange(dimsPopover.focusRange[0], dimsPopover.focusRange[1]); } catch (e) {}
+      }
+    }
+  }
+  dimsPopover.focusSel = null;
 }
 
 function escapeHtml(s) {
