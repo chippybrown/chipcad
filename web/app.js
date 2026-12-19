@@ -1121,6 +1121,7 @@ const defaultPrefs = {
   showEdges: true,
   showAxes: true,
   showLiveDims: false,   // auto W/D/H dims OFF by default (v0.1.2)
+  precision: 'decimal',  // CC-91: 'decimal' | 'frac16' | 'frac32' | 'frac64'
   bgBrightness: 65,      // 0 = dark (#161920) … 50 = studio gray (#7c8694) … 100 = light (#eef2f6)
 };
 
@@ -1132,6 +1133,7 @@ function loadPrefs() {
     if (!raw) return { ...defaultPrefs };
     const p = { ...defaultPrefs, ...JSON.parse(raw) };
     if (migrated) p.showLiveDims = false; // carry over old prefs but reset live dims to OFF
+    try { p._savedRaw = JSON.parse(raw); } catch { p._savedRaw = {}; }
     return p;
   } catch {
     return { ...defaultPrefs };
@@ -1186,7 +1188,20 @@ function toDisplay(mm) {
 function fromDisplay(val) {
   return prefs.units === 'in' ? val * MM_PER_IN : val;
 }
+// CC-91: fractional-inch display (Precision setting). Returns e.g. 12-3/8 or 3/8 or 12.
+function fmtInchFraction(inches, denom) {
+  const sign = inches < 0 ? '-' : '';
+  const total = Math.round(Math.abs(inches) * denom);
+  let whole = Math.floor(total / denom);
+  let num = total - whole * denom;
+  let den = denom;
+  while (num > 0 && num % 2 === 0 && den % 2 === 0) { num /= 2; den /= 2; }
+  if (num === 0) return sign + String(whole);
+  return sign + (whole ? whole + '-' : '') + num + '/' + den;
+}
 function fmtLen(mm, digits = null) {
+  const frac = { frac16: 16, frac32: 32, frac64: 64 }[prefs.precision];
+  if (frac && prefs.units === 'in' && digits == null) return fmtInchFraction(toDisplay(mm), frac);
   const d = digits ?? (prefs.units === 'in' ? 3 : 2);
   return Number(toDisplay(mm).toFixed(d)).toString();
 }
@@ -1477,25 +1492,100 @@ function resizeRenderer() {
 new ResizeObserver(resizeRenderer).observe(viewportEl);
 resizeRenderer();
 
-// ---- Mouse Mode handling + Zero-Jump Pivot-at-Cursor Orbit ----
-function isCustomOrbitEvent(e) {
-  if (e.button === 2) return true; // Right-drag always orbits around clicked point
-  if (e.button === 1) {
-    return prefs.mouseMode === 'sketchup' ? !e.shiftKey : e.shiftKey;
+// ---- CC-91: Mouse & Navigation Controls (CAD presets + per-button mapping) ----
+const NAV_SLOTS = ['left', 'middle', 'right', 'shiftMiddle', 'ctrlMiddle'];
+const NAV_ALLOWED = {
+  left: ['select', 'orbit', 'pan'],
+  middle: ['orbit', 'pan', 'zoom', 'none'],
+  right: ['context', 'orbit', 'pan', 'zoom'],
+  shiftMiddle: ['pan', 'orbit', 'zoom', 'none'],
+  ctrlMiddle: ['pan', 'orbit', 'zoom', 'none'],
+};
+const NAV_PRESETS = {
+  fusion:     { left: 'select', middle: 'pan',   right: 'context', shiftMiddle: 'orbit', ctrlMiddle: 'zoom' },
+  sketchup:   { left: 'select', middle: 'orbit', right: 'context', shiftMiddle: 'pan',   ctrlMiddle: 'zoom' },
+  onshape:    { left: 'select', middle: 'pan',   right: 'orbit',   shiftMiddle: 'orbit', ctrlMiddle: 'pan' },
+  solidworks: { left: 'select', middle: 'orbit', right: 'context', shiftMiddle: 'zoom',  ctrlMiddle: 'pan' },
+  blender:    { left: 'select', middle: 'orbit', right: 'context', shiftMiddle: 'pan',   ctrlMiddle: 'zoom' },
+  freecad:    { left: 'select', middle: 'pan',   right: 'orbit',   shiftMiddle: 'orbit', ctrlMiddle: 'zoom' },
+};
+const NAV_PRESET_LABELS = {
+  fusion: 'Fusion 360', sketchup: 'SketchUp', onshape: 'Onshape', solidworks: 'SolidWorks',
+  blender: 'Blender', freecad: 'FreeCAD', custom: 'Custom',
+};
+// ChipCAD's classic feel (left-drag pan, right-drag orbit, Shift+Left orbit). Kept for anyone who
+// never saved a SketchUp / Fusion mouse choice, so their mouse keeps working exactly as before.
+const NAV_LEGACY_CLASSIC = { left: 'pan', middle: 'orbit', right: 'orbit', shiftMiddle: 'pan', ctrlMiddle: 'orbit' };
+// Earlier releases saved mouseMode 'sketchup' | 'fusion'.
+function migrateLegacyMouseMode(mode) {
+  return mode === 'fusion'
+    ? { ...NAV_PRESETS.fusion, right: 'orbit' }   // old Fusion mode kept right-drag orbit
+    : { ...NAV_PRESETS.sketchup, right: 'orbit' }; // old SketchUp mode kept right-drag orbit
+}
+function navMapMatchesPreset(map, presetId) {
+  const p = NAV_PRESETS[presetId];
+  return !!p && NAV_SLOTS.every(s => p[s] === map[s]);
+}
+function detectNavPreset(map) {
+  for (const id of Object.keys(NAV_PRESETS)) if (navMapMatchesPreset(map, id)) return id;
+  return 'custom';
+}
+function sanitizeNavMap(m, fallback) {
+  const out = { ...fallback };
+  if (m && typeof m === 'object') {
+    for (const s of NAV_SLOTS) if (NAV_ALLOWED[s].includes(m[s])) out[s] = m[s];
   }
-  if (e.button === 0 && e.shiftKey) return true;
-  return false;
+  return out;
+}
+function normalizeNavPrefs(p) {
+  if (p.navMap && typeof p.navMap === 'object') {
+    p.navMap = sanitizeNavMap(p.navMap, NAV_LEGACY_CLASSIC);
+    p.navPreset = (p.navPreset && (p.navPreset === 'custom' || NAV_PRESETS[p.navPreset]) && (p.navPreset === 'custom' || navMapMatchesPreset(p.navMap, p.navPreset)))
+      ? p.navPreset : detectNavPreset(p.navMap);
+  } else if (p._savedRaw && (p._savedRaw.mouseMode === 'sketchup' || p._savedRaw.mouseMode === 'fusion')) {
+    // Upgrade of a saved SketchUp / Fusion mouse choice -> matching CAD preset (middle button identical)
+    // Keep ChipCAD's classic left-drag Pan / right-drag Orbit / Shift+Left orbit so nothing breaks;
+    // the middle-button behaviour is exactly the saved SketchUp / Fusion choice.
+    p.navMap = { ...migrateLegacyMouseMode(p._savedRaw.mouseMode), left: 'pan' };
+    p.navPreset = 'custom';
+    p.navLegacyShiftLeftOrbit = true; // keep the old Shift + Left-drag orbit for upgraded users
+  } else {
+    p.navMap = { ...NAV_LEGACY_CLASSIC };
+    p.navPreset = 'custom';
+    p.navLegacyShiftLeftOrbit = true;
+  }
+  delete p._savedRaw;
+  p.invertScroll = !!p.invertScroll;
+  return p;
 }
 
-function applyMouseButtons(shiftHeld = false) {
-  if (prefs.mouseMode === 'sketchup') {
-    controls.mouseButtons.MIDDLE = shiftHeld ? THREE.MOUSE.PAN : null;
-  } else {
-    controls.mouseButtons.MIDDLE = shiftHeld ? null : THREE.MOUSE.PAN;
+function navActionForEvent(e) {
+  const m = prefs.navMap || NAV_LEGACY_CLASSIC;
+  if (e.button === 0) {
+    if (e.shiftKey && prefs.navLegacyShiftLeftOrbit && m.left === 'pan') return 'orbit';
+    return m.left; // select | orbit | pan
   }
-  controls.mouseButtons.LEFT = shiftHeld ? null : THREE.MOUSE.PAN;
+  if (e.button === 1) {
+    if (e.ctrlKey || e.metaKey) return m.ctrlMiddle;
+    if (e.shiftKey) return m.shiftMiddle;
+    return m.middle;
+  }
+  if (e.button === 2) return m.right; // context | orbit | pan | zoom
+  return null;
+}
+
+function isCustomOrbitEvent(e) {
+  return navActionForEvent(e) === 'orbit';
+}
+
+function applyMouseButtons() {
+  // All camera drags are handled by ChipCAD's own nav drag (orbit / pan / zoom) below.
+  controls.mouseButtons.LEFT = null;
+  controls.mouseButtons.MIDDLE = null;
   controls.mouseButtons.RIGHT = null;
 }
+
+prefs = normalizeNavPrefs(prefs); // CC-91: resolve CAD preset / per-button mapping (incl. legacy mouseMode)
 
 // Visual pivot dot shown while orbiting around a clicked point / object
 const pivotDotGeom = new THREE.SphereGeometry(1, 16, 12);
@@ -1540,11 +1630,46 @@ function getOrbitPivotForEvent(e) {
   return controls.target.clone();
 }
 
+// CC-91: screen-space pan identical to OrbitControls' pan (screenSpacePanning = true)
+function navPanByPixels(dx, dy) {
+  const el = renderer.domElement;
+  const h = el.clientHeight || 1;
+  let targetDistance = camera.position.distanceTo(controls.target);
+  targetDistance *= Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  camera.updateMatrixWorld();
+  const move = new THREE.Vector3();
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  move.addScaledVector(right, -(2 * dx * targetDistance / h));
+  move.addScaledVector(up, 2 * dy * targetDistance / h);
+  camera.position.add(move);
+  controls.target.add(move);
+}
+
+// CC-91: drag-zoom (drag up = zoom in, drag down = zoom out), centred on the view target
+function navZoomByPixels(dy) {
+  if (!dy) return;
+  const scale = Math.pow(0.95, Math.abs(dy) * 0.01 * 1.6);
+  const k = dy > 0 ? 1 / scale : scale;
+  const off = camera.position.clone().sub(controls.target);
+  const d = off.length() * k;
+  if (d < 0.5 || d > 60000) return;
+  camera.position.copy(controls.target).add(off.multiplyScalar(k));
+  controls.update();
+}
+
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (isCustomOrbitEvent(e)) {
+  const navAction = navActionForEvent(e);
+  if ((navAction === 'pan' || navAction === 'zoom') && controls.enabled !== false) {
+    camAnim = null;
+    customOrbit = { mode: navAction, pivot: null, lastX: e.clientX, lastY: e.clientY, pointerId: e.pointerId };
+    if (e.button === 1) e.preventDefault(); // no middle-click autoscroll
+    return;
+  }
+  if (navAction === 'orbit' && controls.enabled !== false) {
     camAnim = null;
     const pivot = getOrbitPivotForEvent(e);
-    customOrbit = { pivot, lastX: e.clientX, lastY: e.clientY, pointerId: e.pointerId };
+    customOrbit = { mode: 'orbit', pivot, lastX: e.clientX, lastY: e.clientY, pointerId: e.pointerId };
     orbitPivotDot.position.copy(pivot);
     const dist = camera.position.distanceTo(pivot);
     const r = Math.max(dist * 0.0042, 0.25);
@@ -1562,6 +1687,8 @@ window.addEventListener('pointermove', (e) => {
   customOrbit.lastX = e.clientX;
   customOrbit.lastY = e.clientY;
   if (dx === 0 && dy === 0) return;
+  if (customOrbit.mode === 'pan') { navPanByPixels(dx, dy); return; }
+  if (customOrbit.mode === 'zoom') { navZoomByPixels(dy); return; }
 
   const pivot = customOrbit.pivot;
   const yaw = -dx * 0.0065;
@@ -1604,9 +1731,6 @@ window.addEventListener('pointerup', (e) => {
   }
 });
 
-renderer.domElement.addEventListener('pointerdown', (e) => {
-  applyMouseButtons(e.shiftKey);
-}, true);
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ---- SketchUp-style zoom-to-cursor (pins exact 3D cursor point at same screen pixel) ----
@@ -1619,6 +1743,7 @@ renderer.domElement.addEventListener('wheel', (e) => {
   if (typeof isPpWheelActive === 'function' && isPpWheelActive()) return; // Push/Pull owns the wheel
   e.preventDefault();
   let notches = e.deltaY;
+  if (prefs.invertScroll) notches = -notches; // CC-91 Invert Scroll Zoom
   if (e.deltaMode === 1) notches *= 16;
   else if (e.deltaMode === 2) notches *= 100;
   const steps = Math.max(-4, Math.min(4, notches / 100)) || Math.sign(notches);
@@ -9053,19 +9178,17 @@ function syncPrefsUi() {
   document.getElementById('toggle-livedims')?.classList.toggle('active', !!prefs.showLiveDims);
   document.getElementById('unit-mm')?.classList.toggle('active', prefs.units === 'mm');
   document.getElementById('unit-in')?.classList.toggle('active', prefs.units === 'in');
-  document.getElementById('mouse-sketchup')?.classList.toggle('active', prefs.mouseMode === 'sketchup');
-  document.getElementById('mouse-fusion')?.classList.toggle('active', prefs.mouseMode === 'fusion');
+  syncNavUi();
+  window.cc91SyncUnitsUi?.();
 
   document.querySelectorAll('.u-lbl').forEach(el => { el.textContent = prefs.units; });
 
   gridHelper.visible = prefs.showGrid;
   applyBackgroundBrightness();
   originAxes.visible = prefs.showAxes !== false;
-  applyMouseButtons(false);
+  applyMouseButtons();
 
-  statusMouseEl.textContent = prefs.mouseMode === 'sketchup'
-    ? 'SketchUp mouse: Middle/Right-drag Orbit · Shift+Middle Pan · Scroll Zoom'
-    : 'Fusion mouse: Middle Pan · Shift+Middle or Right-drag Orbit · Scroll Zoom';
+  if (statusMouseEl) statusMouseEl.textContent = navStatusText();
 
   rebuildScene();
   renderPartsList();
@@ -9191,8 +9314,70 @@ document.getElementById('btn-clear-dims')?.addEventListener('click', () => {
 document.querySelectorAll('[data-unit]').forEach(btn => {
   btn.onclick = () => { prefs.units = btn.dataset.unit; savePrefs(); syncPrefsUi(); fcSyncUnits(); if (activeTool === 'fillet' || activeTool === 'chamfer') renderFilletChamferOverlay(); v014Ctrl?.onUnitsChanged?.(); };
 });
-document.querySelectorAll('[data-mouse]').forEach(btn => {
-  btn.onclick = () => { prefs.mouseMode = btn.dataset.mouse; savePrefs(); syncPrefsUi(); };
+// ---- CC-91: Navigation preset + per-button mapping wiring ----
+const NAV_ACTION_LABELS = { select: 'Select', orbit: 'Orbit', pan: 'Pan', zoom: 'Zoom', none: 'Disabled', context: 'Context Menu' };
+function navStatusText() {
+  const m = prefs.navMap || NAV_LEGACY_CLASSIC;
+  const L = (a) => NAV_ACTION_LABELS[a] || a;
+  return `${NAV_PRESET_LABELS[prefs.navPreset] || 'Custom'} mouse: Left ${L(m.left)} · Middle ${L(m.middle)} · Right ${m.right === 'context' ? 'Click' : 'Drag'} ${L(m.right)} · Shift+Middle ${L(m.shiftMiddle)} · Scroll Zoom`;
+}
+function syncNavUi() {
+  const m = prefs.navMap || NAV_LEGACY_CLASSIC;
+  const presetSel = document.getElementById('nav-preset');
+  if (presetSel) presetSel.value = prefs.navPreset || 'custom';
+  for (const slot of NAV_SLOTS) {
+    const sel = document.getElementById('nav-' + slot);
+    if (sel) sel.value = m[slot];
+  }
+  const inv = document.getElementById('nav-invert-scroll');
+  if (inv) inv.checked = !!prefs.invertScroll;
+  // live mouse diagram badges
+  const LBL = { select: 'Select', orbit: 'Orbit', pan: 'Pan', zoom: 'Zoom', none: 'Disabled', context: 'Context Menu' };
+  for (const slot of NAV_SLOTS) {
+    const b = document.getElementById('mb-' + slot);
+    if (b) b.textContent = LBL[m[slot]] || m[slot];
+  }
+  const w = document.getElementById('mb-wheel');
+  if (w) w.textContent = prefs.invertScroll ? 'Zoom (inverted)' : 'Zoom';
+  const dg = document.getElementById('nav-mouse-diagram');
+  if (dg) {
+    dg.querySelectorAll('[data-mb]').forEach(el => {
+      const a = m[el.dataset.mb];
+      el.setAttribute('data-act', a);
+      el.classList.toggle('mb-idle', a === 'select' || a === 'context' || a === 'none');
+    });
+  }
+}
+function persistNavPrefs() {
+  // Keep legacy mouseMode coherent for anything that still reads it
+  prefs.mouseMode = prefs.navMap.middle === 'pan' ? 'fusion' : 'sketchup';
+  savePrefs();
+  syncPrefsUi();
+}
+document.getElementById('nav-preset')?.addEventListener('change', (e) => {
+  const id = e.target.value;
+  if (NAV_PRESETS[id]) {
+    prefs.navMap = { ...NAV_PRESETS[id] };
+    prefs.navPreset = id;
+    prefs.navLegacyShiftLeftOrbit = false;
+  } else {
+    prefs.navPreset = 'custom';
+  }
+  persistNavPrefs();
+});
+document.querySelectorAll('[data-nav-slot]').forEach(sel => {
+  sel.addEventListener('change', () => {
+    const slot = sel.dataset.navSlot;
+    if (!NAV_ALLOWED[slot].includes(sel.value)) return;
+    prefs.navMap = { ...(prefs.navMap || NAV_LEGACY_CLASSIC), [slot]: sel.value };
+    if (slot === 'left') prefs.navLegacyShiftLeftOrbit = false;
+    prefs.navPreset = 'custom'; // any manual button change -> Custom
+    persistNavPrefs();
+  });
+});
+document.getElementById('nav-invert-scroll')?.addEventListener('change', (e) => {
+  prefs.invertScroll = !!e.target.checked;
+  savePrefs();
 });
 
 // ---- Home Button: Quick Click = Go Home · Long-Press or Right-Click = Options Menu ----
@@ -9731,7 +9916,7 @@ document.addEventListener('keydown', (e) => {
     pop.classList.toggle('hidden');
   };
   window.addEventListener('pointerdown', (e) => {
-    if (!pop.classList.contains('hidden') && !e.target.closest('.settings-wrap')) {
+    if (!pop.classList.contains('hidden') && !e.target.closest('.settings-wrap') && !pop.contains(e.target)) {
       pop.classList.add('hidden');
     }
   });
@@ -13590,3 +13775,184 @@ window.ChipCADDocHost = {
   },
   applyState: (st) => applyState(st),
 };
+import('./sheets.js?v=0.1.37').catch(err => console.error('Failed to load sheets.js:', err));
+
+// ---- CC-91: Tabbed Settings modal (left category tabs, search across tabs, factory reset) ----
+(function initTabbedSettings() {
+  const pop = document.getElementById('settings-popover');
+  if (!pop) return;
+  // Move the modal to <body> so no toolbar stacking context can put the backdrop above it
+  if (pop.parentElement !== document.body) document.body.appendChild(pop);
+  const sideTabs = Array.from(pop.querySelectorAll('[data-sp-side]'));
+  const panes = Array.from(pop.querySelectorAll('[data-sp-pane]'));
+  const search = document.getElementById('sp-search');
+  const emptyMsg = document.getElementById('sp-search-empty');
+  let activeTab = 'units';
+
+  // Backdrop behind the modal
+  let backdrop = document.getElementById('settings-backdrop');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'settings-backdrop';
+    backdrop.className = 'settings-backdrop hidden';
+    document.body.appendChild(backdrop);
+  }
+  const syncBackdrop = () => backdrop.classList.toggle('hidden', pop.classList.contains('hidden'));
+  new MutationObserver(syncBackdrop).observe(pop, { attributes: true, attributeFilter: ['class'] });
+  backdrop.addEventListener('pointerdown', (e) => { e.stopPropagation(); closeSettings(); });
+  function closeSettings() {
+    pop.classList.add('hidden');
+    hideResetConfirm();
+    syncBackdrop();
+  }
+  document.getElementById('sp-close')?.addEventListener('click', (e) => { e.stopPropagation(); closeSettings(); });
+  document.getElementById('sp-done')?.addEventListener('click', (e) => { e.stopPropagation(); closeSettings(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !pop.classList.contains('hidden')) closeSettings();
+  });
+
+  function hotkeyTabClick(name) {
+    const t = pop.querySelector('.sp-tab[data-sp-tab="' + name + '"]');
+    if (t) t.click();
+  }
+
+  function applySearch() {
+    const q = (search?.value || '').trim().toLowerCase();
+    let any = false;
+    for (const pane of panes) {
+      let paneMatch = false;
+      for (const cat of pane.querySelectorAll('.sp-cat-group')) {
+        let catMatch = false;
+        for (const item of cat.querySelectorAll('[data-sp-item]')) {
+          const kw = ((item.dataset.spKw || '') + ' ' + item.textContent + ' ' + (cat.querySelector('.sp-cat-head')?.textContent || '')).toLowerCase();
+          const m = !q || kw.includes(q);
+          item.classList.toggle('sp-filtered-out', !m);
+          if (m) catMatch = true;
+        }
+        cat.classList.toggle('sp-filtered-out', !catMatch);
+        if (catMatch) paneMatch = true;
+      }
+      if (q) {
+        pane.classList.toggle('hidden', !paneMatch);
+        pane.classList.toggle('sp-search-hit', paneMatch);
+      } else {
+        pane.classList.remove('sp-search-hit');
+        pane.classList.toggle('hidden', pane.dataset.spPane !== activeTab);
+      }
+      if (paneMatch) any = true;
+    }
+    pop.classList.toggle('sp-searching', !!q);
+    if (emptyMsg) emptyMsg.classList.toggle('hidden', !q || any);
+  }
+
+  function setSideTab(name) {
+    activeTab = name;
+    sideTabs.forEach(b => {
+      const on = b.dataset.spSide === name;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    hotkeyTabClick(name === 'hotkeys' ? 'hotkeys' : 'general');
+    const hk = document.getElementById('hk-panel');
+    if (hk && name !== 'hotkeys') hk.classList.add('hidden');
+    if (search && search.value) { search.value = ''; }
+    applySearch();
+  }
+  sideTabs.forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); setSideTab(b.dataset.spSide); }));
+
+  // Search across all tabs (runs after sheets.js filter so it wins)
+  if (search) {
+    search.addEventListener('input', () => {
+      if (search.value.trim() && activeTab === 'hotkeys') setSideTabKeepSearch();
+      setTimeout(applySearch, 0);
+    });
+  }
+  function setSideTabKeepSearch() {
+    activeTab = 'units';
+    sideTabs.forEach(b => b.classList.toggle('active', false));
+    hotkeyTabClick('general');
+  }
+
+  // Every time Settings opens (gear or File -> Settings) start on Units
+  function onOpen() {
+    if (pop.classList.contains('hidden')) return;
+    if (search) search.value = '';
+    setSideTab('units');
+    hideResetConfirm();
+    syncBackdrop();
+  }
+  document.getElementById('btn-settings')?.addEventListener('click', () => setTimeout(onOpen, 0));
+  document.querySelector('[data-file-action="settings"]')?.addEventListener('click', () => setTimeout(onOpen, 0));
+
+  // Units: precision + live example
+  const precSel = document.getElementById('unit-precision');
+  precSel?.addEventListener('change', () => {
+    prefs.precision = ['decimal', 'frac16', 'frac32', 'frac64'].includes(precSel.value) ? precSel.value : 'decimal';
+    savePrefs();
+    syncPrefsUi();
+  });
+  window.cc91SyncUnitsUi = function () {
+    if (precSel) precSel.value = prefs.precision || 'decimal';
+    const ex = document.getElementById('unit-example');
+    if (ex) ex.textContent = fmtLenUnit(314.325);
+    document.querySelectorAll('[data-tile-dmode]').forEach(t => t.classList.toggle('active', t.dataset.tileDmode === prefs.displayMode));
+    document.querySelectorAll('[data-bg]').forEach(t => t.classList.toggle('active', Number(t.dataset.bg) === Number(prefs.bgBrightness)));
+  };
+
+  // Display tiles
+  document.querySelectorAll('[data-tile-dmode]').forEach(t => t.addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.querySelector(t.dataset.tileDmode === 'materials' ? '#mode-materials' : '#mode-colors')?.click();
+    window.cc91SyncUnitsUi();
+  }));
+  document.querySelectorAll('[data-bg]').forEach(t => t.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const sl = document.getElementById('bg-brightness');
+    if (!sl) return;
+    sl.value = t.dataset.bg;
+    sl.dispatchEvent(new Event('input', { bubbles: true }));
+    sl.dispatchEvent(new Event('change', { bubbles: true }));
+    window.cc91SyncUnitsUi();
+  }));
+  document.getElementById('bg-brightness')?.addEventListener('input', () => window.cc91SyncUnitsUi());
+  document.querySelectorAll('[data-dmode]').forEach(b => b.addEventListener('click', () => setTimeout(() => window.cc91SyncUnitsUi(), 0)));
+
+  // Factory reset with inline confirmation
+  const resetBtn = document.getElementById('sp-reset-defaults');
+  const confirmEl = document.getElementById('sp-reset-confirm');
+  function hideResetConfirm() {
+    confirmEl?.classList.add('hidden');
+    resetBtn?.classList.remove('hidden');
+  }
+  resetBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    resetBtn.classList.add('hidden');
+    confirmEl?.classList.remove('hidden');
+  });
+  document.getElementById('sp-reset-no')?.addEventListener('click', (e) => { e.stopPropagation(); hideResetConfirm(); });
+  document.getElementById('sp-reset-yes')?.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    prefs = normalizeNavPrefs({ ...defaultPrefs });
+    savePrefs();
+    applyTheme('light', true);
+    syncPrefsUi();
+    document.getElementById('hk-reset')?.click();
+    document.getElementById('btn-reset-toolbar')?.click();
+    try {
+      const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reset: true }) });
+      if (r.ok) {
+        const data = await r.json();
+        const inp = document.getElementById('projects-dir-input');
+        if (inp && data.projects_dir) inp.value = data.projects_dir;
+        const note = document.getElementById('projects-dir-note');
+        if (note && data.is_default) note.textContent = 'Default location (Documents/ChipCAD). Save and Open use this folder.';
+      }
+    } catch (_) {}
+    window.cc91SyncUnitsUi();
+    hideResetConfirm();
+    showToast('Settings reset to factory defaults');
+  });
+
+  setSideTab('units');
+  window.cc91SyncUnitsUi();
+})();

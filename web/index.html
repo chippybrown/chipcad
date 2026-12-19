@@ -122,14 +122,137 @@
           </svg>
         </button>
         <div id="settings-popover" class="settings-popover hidden">
-          <div class="sp-title">Settings</div>
-          <div class="sp-search-wrap">
-            <input type="search" id="sp-search" class="sp-search" placeholder="Search settings…" autocomplete="off" aria-label="Search settings" />
+          <div class="sp-head-row">
+            <div class="sp-title">Settings</div>
+            <button type="button" id="sp-close" class="sp-close" aria-label="Close settings" title="Close">&times;</button>
           </div>
-          <div id="sp-search-empty" class="sp-search-empty hidden">No matching settings.</div>
-
+          <div class="sp-search-wrap">
+            <input type="search" id="sp-search" class="sp-search" placeholder="Search all settings…" autocomplete="off" aria-label="Search settings" />
+          </div>
+          <div class="sp-body">
+            <nav class="sp-side" role="tablist" aria-label="Settings categories">
+              <button type="button" class="sp-side-tab" data-sp-side="units" role="tab"><svg class="sp-side-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18v10H3z"/><path d="M7 7v4M11 7v3M15 7v4M19 7v3"/></svg><span>Units</span></button>
+              <button type="button" class="sp-side-tab" data-sp-side="navigation" role="tab"><svg class="sp-side-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="5"/><path d="M12 2.5v7M7 9.5h10"/></svg><span>Mouse &amp; Navigation</span></button>
+              <button type="button" class="sp-side-tab" data-sp-side="display" role="tab"><svg class="sp-side-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Display &amp; Viewport</span></button>
+              <button type="button" class="sp-side-tab" data-sp-side="files" role="tab"><svg class="sp-side-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files &amp; Projects</span></button>
+              <button type="button" class="sp-side-tab" data-sp-side="hotkeys" role="tab"><svg class="sp-side-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg><span>Hotkeys</span></button>
+            </nav>
+            <div class="sp-panes">
+              <div id="sp-search-empty" class="sp-search-empty hidden">No matching settings.</div>
+              <section class="sp-tabpane" data-sp-pane="units">
+          <div class="sp-cat-group" data-sp-cat="units">
+            <div class="sp-cat-head">Units</div>
+            <div class="sp-item" data-sp-item data-sp-kw="units mm in inches millimeters metric imperial">
+              <div class="sp-row">
+                <span class="sp-label">Units</span>
+                <div class="seg-toggle">
+                  <button id="unit-mm" class="seg-btn" data-unit="mm">mm</button>
+                  <button id="unit-in" class="seg-btn" data-unit="in">in</button>
+                </div>
+              </div>
+              <div class="sp-help">Choose whether sizes are shown and typed in millimetres or inches.</div>
+            </div>
+            <div class="sp-item" data-sp-item data-sp-kw="precision decimals fractional fraction format display accuracy 1/16 1/32">
+              <div class="sp-row">
+                <span class="sp-label">Precision</span>
+                <select class="sp-select" id="unit-precision" aria-label="Precision">
+                  <option value="decimal">Decimal</option>
+                  <option value="frac16">Fractions to 1/16&quot;</option>
+                  <option value="frac32">Fractions to 1/32&quot;</option>
+                  <option value="frac64">Fractions to 1/64&quot;</option>
+                </select>
+              </div>
+              <div class="sp-help">How lengths are written. Fractions only apply to inches; millimetres always stay decimal.</div>
+            </div>
+            <div class="sp-item sp-example" data-sp-item data-sp-kw="example format preview sample">
+              <div class="sp-row"><span class="sp-label">Example</span><span id="unit-example" class="sp-example-val">314.33 mm</span></div>
+              <div class="sp-help">A 314.325 mm (12.375&quot;) board shown the way your dimensions will read.</div>
+            </div>
+          </div>
+              </section>
+              <section class="sp-tabpane hidden" data-sp-pane="navigation">
+          <div class="sp-cat-group" data-sp-cat="navigation">
+            <div class="sp-cat-head">Mouse &amp; Navigation</div>
+            <div class="sp-item sp-nav-item" data-sp-item data-sp-kw="navigation preset mouse controls middle mouse orbit pan sketchup fusion onshape solidworks blender freecad custom cad style">
+              <div class="sp-row">
+                <span class="sp-label">Navigation Preset</span>
+                <select class="sp-select" id="nav-preset" aria-label="Navigation Preset">
+                  <option value="fusion">Fusion 360</option>
+                  <option value="sketchup">SketchUp</option>
+                  <option value="onshape">Onshape</option>
+                  <option value="solidworks">SolidWorks</option>
+                  <option value="blender">Blender</option>
+                  <option value="freecad">FreeCAD</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+              <div class="sp-help">Pick the CAD program you are used to. The buttons below fill in to match.</div>
+              <div class="sp-mouse-diagram" id="nav-mouse-diagram" aria-live="polite">
+                <svg class="sp-mouse-svg" viewBox="0 0 120 170" width="84" height="118" aria-hidden="true">
+                  <rect x="14" y="6" width="92" height="158" rx="44" fill="var(--panel)" stroke="currentColor" stroke-width="3"/>
+                  <path d="M60 6 V70" stroke="currentColor" stroke-width="2.5"/>
+                  <path d="M14 70 H106" stroke="currentColor" stroke-width="2.5"/>
+                  <rect class="mb mb-left" data-mb="left" x="18" y="10" width="40" height="57" rx="18"/>
+                  <rect class="mb mb-right" data-mb="right" x="62" y="10" width="40" height="57" rx="18"/>
+                  <rect class="mb mb-middle" data-mb="middle" x="52" y="18" width="16" height="34" rx="8"/>
+                </svg>
+                <div class="sp-mouse-badges">
+                  <div class="sp-mb-badge"><span class="sp-mb-dot left"></span><span class="sp-mb-name">Left drag</span><span class="sp-mb-act" id="mb-left">Pan</span></div>
+                  <div class="sp-mb-badge"><span class="sp-mb-dot middle"></span><span class="sp-mb-name">Middle drag</span><span class="sp-mb-act" id="mb-middle">Orbit</span></div>
+                  <div class="sp-mb-badge"><span class="sp-mb-dot right"></span><span class="sp-mb-name">Right drag</span><span class="sp-mb-act" id="mb-right">Orbit</span></div>
+                  <div class="sp-mb-badge"><span class="sp-mb-dot middle"></span><span class="sp-mb-name">Shift + Middle</span><span class="sp-mb-act" id="mb-shiftMiddle">Pan</span></div>
+                  <div class="sp-mb-badge"><span class="sp-mb-dot middle"></span><span class="sp-mb-name">Ctrl + Middle</span><span class="sp-mb-act" id="mb-ctrlMiddle">Orbit</span></div>
+                  <div class="sp-mb-badge"><span class="sp-mb-dot wheel"></span><span class="sp-mb-name">Scroll wheel</span><span class="sp-mb-act" id="mb-wheel">Zoom</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="sp-item sp-nav-item" data-sp-item data-sp-kw="left drag mouse button select box select orbit pan">
+              <div class="sp-row">
+                <span class="sp-label">Left Drag</span>
+                <select class="sp-select sp-nav-select" id="nav-left" data-nav-slot="left" aria-label="Left Drag"><option value="select">Select / Box Select</option><option value="orbit">Orbit</option><option value="pan">Pan</option></select>
+              </div>
+              <div class="sp-help">What dragging with the left button does. Select keeps clicks for picking and leaves the view still.</div>
+            </div>
+            <div class="sp-item sp-nav-item" data-sp-item data-sp-kw="middle drag mouse button orbit pan zoom disabled wheel">
+              <div class="sp-row">
+                <span class="sp-label">Middle Drag</span>
+                <select class="sp-select sp-nav-select" id="nav-middle" data-nav-slot="middle" aria-label="Middle Drag"><option value="orbit">Orbit</option><option value="pan">Pan</option><option value="zoom">Zoom</option><option value="none">Disabled</option></select>
+              </div>
+              <div class="sp-help">What dragging with the scroll-wheel button does.</div>
+            </div>
+            <div class="sp-item sp-nav-item" data-sp-item data-sp-kw="right drag mouse button context menu orbit pan zoom right click">
+              <div class="sp-row">
+                <span class="sp-label">Right Drag</span>
+                <select class="sp-select sp-nav-select" id="nav-right" data-nav-slot="right" aria-label="Right Drag"><option value="context">Context Menu</option><option value="orbit">Orbit</option><option value="pan">Pan</option><option value="zoom">Zoom</option></select>
+              </div>
+              <div class="sp-help">What dragging with the right button does. A short right-click always opens the menu.</div>
+            </div>
+            <div class="sp-item sp-nav-item" data-sp-item data-sp-kw="shift middle drag mouse orbit pan zoom disabled">
+              <div class="sp-row">
+                <span class="sp-label">Shift + Middle Drag</span>
+                <select class="sp-select sp-nav-select" id="nav-shiftMiddle" data-nav-slot="shiftMiddle" aria-label="Shift + Middle Drag"><option value="pan">Pan</option><option value="orbit">Orbit</option><option value="zoom">Zoom</option><option value="none">Disabled</option></select>
+              </div>
+              <div class="sp-help">What the middle button does while you hold Shift.</div>
+            </div>
+            <div class="sp-item sp-nav-item" data-sp-item data-sp-kw="ctrl control middle drag mouse orbit pan zoom disabled">
+              <div class="sp-row">
+                <span class="sp-label">Ctrl + Middle Drag</span>
+                <select class="sp-select sp-nav-select" id="nav-ctrlMiddle" data-nav-slot="ctrlMiddle" aria-label="Ctrl + Middle Drag"><option value="pan">Pan</option><option value="orbit">Orbit</option><option value="zoom">Zoom</option><option value="none">Disabled</option></select>
+              </div>
+              <div class="sp-help">What the middle button does while you hold Ctrl.</div>
+            </div>
+            <div class="sp-item sp-nav-item" data-sp-item data-sp-kw="invert scroll zoom wheel direction reverse">
+              <label class="sp-row sp-check-row">
+                <span class="sp-label">Invert Scroll Zoom</span>
+                <input type="checkbox" id="nav-invert-scroll" aria-label="Invert Scroll Zoom" />
+              </label>
+              <div class="sp-help">Turn on if scrolling feels backwards to you: scroll up to zoom out instead of in.</div>
+            </div>
+                      </div>
+              </section>
+              <section class="sp-tabpane hidden" data-sp-pane="display">
           <div class="sp-cat-group" data-sp-cat="display">
-            <div class="sp-cat-head">Display &amp; Theme</div>
+            <div class="sp-cat-head">Display &amp; Viewport</div>
             <div class="sp-item" data-sp-item data-sp-kw="theme light dark slate blue system appearance color mode">
               <div class="sp-row"><span class="sp-label">Theme</span></div>
               <div class="sp-theme-grid" id="theme-picker" role="radiogroup" aria-label="Theme">
@@ -138,6 +261,7 @@
                 <button type="button" class="sp-theme-btn" data-theme-choice="slate-blue" role="radio" title="Slate Blue: cool blue low-glare"><span class="sp-theme-dot slate-blue"></span><span>Slate Blue</span></button>
                 <button type="button" class="sp-theme-btn" data-theme-choice="system" role="radio" title="System: follow Windows / macOS / Linux appearance"><span class="sp-theme-dot system"></span><span>System</span></button>
               </div>
+              <div class="sp-help">The colours of menus, panels and windows. System follows your computer.</div>
             </div>
             <div class="sp-item" data-sp-item data-sp-kw="view mode colors materials wood shading appearance">
               <div class="sp-row">
@@ -147,6 +271,11 @@
                   <button id="mode-materials" class="seg-btn" data-dmode="materials">Materials</button>
                 </div>
               </div>
+              <div class="sp-view-tiles" id="sp-view-tiles">
+                <button type="button" class="sp-tile" data-tile-dmode="colors"><span class="sp-tile-prev colors"><i style="background:#4f86c6"></i><i style="background:#e07a5f"></i><i style="background:#5fa777"></i></span><span>Colors</span></button>
+                <button type="button" class="sp-tile" data-tile-dmode="materials"><span class="sp-tile-prev materials"><i class="wood"></i><i class="ply"></i><i class="metal"></i></span><span>Materials</span></button>
+              </div>
+              <div class="sp-help">Colors shows each part's plain colour. Materials shows wood, plywood and metal textures.</div>
             </div>
             <div class="sp-item" data-sp-item data-sp-kw="display grid edges origin axes live dims dimensions visibility">
               <div class="sp-chips">
@@ -155,6 +284,7 @@
                 <button id="toggle-axes" class="tb-btn chip-btn">Origin Axes</button>
                 <button id="toggle-livedims" class="tb-btn chip-btn">Live Dims</button>
               </div>
+              <div class="sp-help">Show or hide the floor grid, part edge lines, the coloured origin axes, and automatic size labels.</div>
             </div>
             <div class="sp-item" data-sp-item data-sp-kw="viewport background brightness darkness contrast canvas">
               <div class="sp-row sp-bg-row">
@@ -166,33 +296,19 @@
                 <input id="bg-brightness" type="range" min="0" max="100" step="1" value="65" aria-label="Viewport background darkness">
                 <span class="sp-bg-end">Light</span>
               </div>
+              <div class="sp-bg-tiles" id="sp-bg-tiles">
+                <button type="button" class="sp-tile" data-bg="12"><span class="sp-tile-prev" style="background:#1d2129"></span><span>Dark</span></button>
+                <button type="button" class="sp-tile" data-bg="45"><span class="sp-tile-prev" style="background:#6f7886"></span><span>Dim</span></button>
+                <button type="button" class="sp-tile" data-bg="65"><span class="sp-tile-prev" style="background:#9aa3af"></span><span>Studio</span></button>
+                <button type="button" class="sp-tile" data-bg="95"><span class="sp-tile-prev" style="background:#e6eaef"></span><span>Light</span></button>
+              </div>
+              <div class="sp-help">Slide or pick a swatch to make the 3D background darker or lighter.</div>
             </div>
           </div>
-
-          <div class="sp-cat-group" data-sp-cat="units">
-            <div class="sp-cat-head">Units &amp; Controls</div>
-            <div class="sp-item" data-sp-item data-sp-kw="units mm in inches millimeters metric imperial">
-              <div class="sp-row">
-                <span class="sp-label">Units</span>
-                <div class="seg-toggle">
-                  <button id="unit-mm" class="seg-btn" data-unit="mm">mm</button>
-                  <button id="unit-in" class="seg-btn" data-unit="in">in</button>
-                </div>
-              </div>
-            </div>
-            <div class="sp-item" data-sp-item data-sp-kw="middle mouse orbit pan sketchup fusion navigation controls">
-              <div class="sp-row">
-                <span class="sp-label">Middle Mouse</span>
-                <div class="seg-toggle">
-                  <button id="mouse-sketchup" class="seg-btn" data-mouse="sketchup">SketchUp</button>
-                  <button id="mouse-fusion" class="seg-btn" data-mouse="fusion">Fusion</button>
-                </div>
-              </div>
-            </div>
-          </div>
-
+              </section>
+              <section class="sp-tabpane hidden" data-sp-pane="files">
           <div class="sp-cat-group" data-sp-cat="projects">
-            <div class="sp-cat-head">Projects Folder</div>
+            <div class="sp-cat-head">Files &amp; Projects</div>
             <div class="sp-item" data-sp-item data-sp-kw="projects folder directory save open path documents chipcad default">
               <div class="sp-projects" id="sp-projects">
                 <input id="projects-dir-input" class="sp-path-input" type="text" spellcheck="false" autocomplete="off" aria-label="Projects Folder path" placeholder="Documents/ChipCAD" />
@@ -202,10 +318,10 @@
                   <button type="button" id="btn-projects-save" class="tb-btn chip-btn sp-primary" title="Save the Projects Folder">Save Settings</button>
                 </div>
                 <div id="projects-dir-note" class="sp-projects-note">Saved projects go here. Default: Documents/ChipCAD</div>
+                <div class="sp-help">Where Save and Open look for your ChipCAD projects. Click Save Settings after changing it.</div>
               </div>
             </div>
           </div>
-
           <div class="sp-cat-group" data-sp-cat="general">
             <div class="sp-cat-head">General &amp; Workspace</div>
             <div class="sp-item" data-sp-item data-sp-kw="clear guides dims dimensions reset pinned toolbar">
@@ -216,8 +332,18 @@
               <div class="sp-row" style="margin-top:6px">
                 <button id="btn-reset-toolbar" class="tb-btn chip-btn" style="flex:1">Reset Pinned Toolbar</button>
               </div>
+              <div class="sp-help">Quick clean-up: remove all guides or placed dimensions, or put the pinned toolbar back to its starting set.</div>
             </div>
           </div>
+              </section>
+            </div>
+          </div>
+          <div class="sp-footer">
+            <button type="button" id="sp-reset-defaults" class="tb-btn chip-btn sp-reset-btn">Reset to Factory Defaults</button>
+            <span id="sp-reset-confirm" class="sp-reset-confirm hidden">Reset all settings? <button type="button" id="sp-reset-yes" class="tb-btn chip-btn sp-danger">Yes, reset</button> <button type="button" id="sp-reset-no" class="tb-btn chip-btn">Cancel</button></span>
+            <button type="button" id="sp-done" class="tb-btn chip-btn sp-primary sp-done">Done</button>
+          </div>
+
         </div>
       </div>
 

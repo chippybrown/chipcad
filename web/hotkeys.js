@@ -431,14 +431,32 @@ function buildUi() {
   tabs.setAttribute('role', 'tablist');
   tabs.innerHTML = '<button type="button" class="sp-tab active" data-sp-tab="general" role="tab">General</button>'
     + '<button type="button" class="sp-tab" data-sp-tab="hotkeys" role="tab" id="sp-tab-hotkeys">Hotkeys</button>';
-  const title = pop.querySelector('.sp-title');
-  title.after(tabs);
+  const headRow = pop.querySelector('.sp-head-row') || pop.querySelector('.sp-title');
+  headRow.after(tabs);
 
   const general = document.createElement('div');
   general.className = 'sp-pane';
   general.id = 'sp-pane-general';
-  while (tabs.nextSibling) general.appendChild(tabs.nextSibling);
-  pop.appendChild(general);
+  const body = pop.querySelector('.sp-body');
+  const footer = pop.querySelector('.sp-footer');
+  if (body) {
+    // CC-91: tabbed Settings modal - keep header, search, side tabs and footer in place
+    // side tabs stay visible on every tab: lift them out of the General pane
+    const side = body.querySelector('.sp-side');
+    const panesEl = body.querySelector('.sp-panes');
+    if (side) body.before(side);
+    if (panesEl) general.appendChild(panesEl);
+    body.remove();
+    const row = document.createElement('div');
+    row.className = 'sp-body';
+    if (side) row.appendChild(side);
+    row.appendChild(general);
+    pop.insertBefore(row, footer || null);
+    pop._cc91Row = row;
+  } else {
+    while (tabs.nextSibling) general.appendChild(tabs.nextSibling);
+    pop.appendChild(general);
+  }
 
   const panel = document.createElement('div');
   panel.className = 'sp-pane hk-panel hidden';
@@ -456,7 +474,7 @@ function buildUi() {
     + '<div class="hk-hint">Click a key to rebind · <kbd>Esc</kbd> cancel · <kbd>Backspace</kbd> clear</div>'
     + '<div class="hk-actions"><button type="button" id="hk-reset" class="tb-btn chip-btn">Reset to Defaults</button>'
     + '<button type="button" id="hk-help-btn" class="tb-btn chip-btn" title="Show keyboard shortcuts (?)">Shortcuts Help (?)</button></div>';
-  pop.appendChild(panel);
+  if (pop._cc91Row) pop._cc91Row.appendChild(panel); else pop.appendChild(panel);
 
   ui = {
     pop, tabs, general, panel,
