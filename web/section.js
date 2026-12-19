@@ -769,6 +769,7 @@ function init(C) {
 
   window.ChipCADSection = {
     getState: capture,
+    isClipped,
     setEnabled,
     setAxis,
     setFlip,

@@ -927,19 +927,36 @@ if (!window.SketchUpInference) {
       if (!rect.width || !rect.height) return null;
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      const vTol = opts.vertexTol || 12;
-      const eTol = opts.edgeTol || 15;
+      const vTol = opts.vertexTol || 9;
+      const eTol = opts.edgeTol || 8;
 
       // Pre-check frontmost visible face world distance to ignore occluded back-side vertices/edges
       const fh = pickFaceAtEvent(e);
       const faceDist = (fh && fh.point) ? camera.position.distanceTo(fh.point) : Infinity;
+      const pm = typeof getPartMeshes === 'function' ? getPartMeshes() : null;
+      const secClip = window.ChipCADSection && window.ChipCADSection.isClipped;
+      const isPartVisible = (pid) => {
+        if (!pm || !pid) return true;
+        const entry = pm.get(pid);
+        return !!(entry && entry.mesh && entry.mesh.visible);
+      };
+      const maxBehindFor = (pid) => {
+        if (!Number.isFinite(faceDist)) return Infinity;
+        // Same part: tiny slack for edges on the front face without letting back faces of thin panels bleed through.
+        // Different part: only allow edges truly in front of or flush with the hit face (never occluded parts behind it).
+        return (fh && pid === fh.partId)
+          ? Math.max(0.8, faceDist * 0.002)
+          : Math.max(0.5, faceDist * 0.001);
+      };
 
       // 1. Vertex (highest priority, visible)
       let bestV = null, bestVD = vTol;
       for (const ep of endpoints) {
+        if (!isPartVisible(ep.partId)) continue;
+        if (secClip && secClip(ep.pos)) continue;
         const sc = projectToScreen(ep.pos);
         if (!sc) continue;
-        if (camera.position.distanceTo(ep.pos) > faceDist + Math.max(3.0, faceDist * 0.025)) continue;
+        if (camera.position.distanceTo(ep.pos) > faceDist + maxBehindFor(ep.partId)) continue;
         const d = Math.hypot(sc.x - mx, sc.y - my);
         if (d < bestVD) { bestVD = d; bestV = ep; }
       }
@@ -950,12 +967,14 @@ if (!window.SketchUpInference) {
       // 2. Edge (visible)
       let bestE = null, bestED = eTol;
       for (const seg of segments) {
+        if (!isPartVisible(seg.partId)) continue;
         const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
         if (sd.dist < bestED) {
           // CC-66: screen-space t is not linear in world space under perspective; use
           // perspective-correct interpolation so the depth test samples the actual point under the cursor.
           const hitPt = perspectiveLerp(seg.a, seg.b, sd.t);
-          if (camera.position.distanceTo(hitPt) > faceDist + Math.max(3.0, faceDist * 0.025)) continue;
+          if (secClip && secClip(hitPt)) continue;
+          if (camera.position.distanceTo(hitPt) > faceDist + maxBehindFor(seg.partId)) continue;
           bestED = sd.dist;
           bestE = seg;
         }
@@ -2140,14 +2159,151 @@ function snapView(kind) {
   }
 }
 
+let smartFitState = null; // { partKey, target: THREE.Vector3, dist: number }
+
 function fitView() {
-  if (isoState.active && isoBounds([...isoState.keep])) { isoZoomExtents(false); return; }
+  smartFitState = null;
+  if (isoState.active && isoBounds([...isoState.keep])) { isoZoomExtents(false); syncFitButtonTitle(); return; }
   const { box, center } = sceneBounds();
   const dir = camera.position.clone().sub(controls.target);
   if (dir.lengthSq() < 1e-4) dir.set(0.72, -0.78, 0.62);
   dir.normalize();
   const dist = fitDistanceForDirection(box, center, dir);
   animateCameraTo(center.clone().addScaledVector(dir, dist), center, new THREE.Vector3(0, 0, 1));
+  syncFitButtonTitle();
+}
+
+function getSmartFitSelectedPartIds() {
+  const isVis = (id) => {
+    const en = partMeshes.get(id);
+    return !!(en && en.mesh && en.mesh.visible);
+  };
+  if (hierGroupSel && hierGroupSel.size > 0) {
+    const vis = [...hierGroupSel].filter(isVis);
+    if (vis.length) return vis;
+  }
+  const cand =
+    (selectedPartId && isVis(selectedPartId) && selectedPartId) ||
+    (selectedFace?.partId && isVis(selectedFace.partId) && selectedFace.partId) ||
+    (selectedFaces?.[0]?.partId && isVis(selectedFaces[0].partId) && selectedFaces[0].partId) ||
+    (selectedEdges?.[0]?.partId && isVis(selectedEdges[0].partId) && selectedEdges[0].partId) ||
+    (selectedVertex?.partId && isVis(selectedVertex.partId) && selectedVertex.partId) ||
+    null;
+  return cand ? [cand] : [];
+}
+
+function fitCameraToBoundingBox(box, want = 0.60, focus = null) {
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  const minExt = Math.max(size.length() * 0.08, 1);
+  if (size.x < minExt) box.expandByVector(new THREE.Vector3((minExt - size.x) / 2, 0, 0));
+  if (size.y < minExt) box.expandByVector(new THREE.Vector3(0, (minExt - size.y) / 2, 0));
+  if (size.z < minExt) box.expandByVector(new THREE.Vector3(0, 0, (minExt - size.z) / 2));
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  if (focus) center.lerp(focus, 0.35);
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-4) dir.set(0.72, -0.78, 0.62);
+  dir.normalize();
+  const corners = [];
+  for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
+  const probe = camera.clone();
+  const coverage = (dist) => {
+    probe.position.copy(center).addScaledVector(dir, dist);
+    probe.up.set(0, 0, 1);
+    probe.lookAt(center);
+    probe.updateMatrixWorld(true);
+    probe.updateProjectionMatrix();
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const c of corners) {
+      const v = c.clone().project(probe);
+      minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x);
+      minY = Math.min(minY, v.y); maxY = Math.max(maxY, v.y);
+    }
+    return Math.max((maxX - minX) / 2, (maxY - minY) / 2);
+  };
+  let lo = 0.5, hi = Math.max(1000, camera.position.distanceTo(center) * 4, size.length() * 40);
+  for (let i = 0; i < 48; i++) {
+    const mid = (lo + hi) / 2;
+    if (coverage(mid) > want) lo = mid; else hi = mid;
+  }
+  const dist = Math.max((lo + hi) / 2, controls.minDistance + 0.1);
+  animateCameraTo(center.clone().addScaledVector(dir, dist), center, new THREE.Vector3(0, 0, 1));
+  return { center, dist };
+}
+
+function isSmartFitCurrentlyFramed(partKey, sizeLen) {
+  if (!smartFitState || smartFitState.partKey !== partKey) return false;
+  const curTarget = camAnim ? camAnim.toTarget : controls.target;
+  const curPos = camAnim ? camAnim.toPos : camera.position;
+  const curDist = curPos.distanceTo(curTarget);
+  const tgtTol = Math.max(10, sizeLen * 0.18);
+  const distRatio = curDist / Math.max(smartFitState.dist, 1e-3);
+  return curTarget.distanceTo(smartFitState.target) <= tgtTol && distRatio >= 0.75 && distRatio <= 1.30;
+}
+
+function smartFitView() {
+  const ids = getSmartFitSelectedPartIds();
+  if (!ids.length) {
+    fitView();
+    return;
+  }
+  const box = new THREE.Box3();
+  for (const id of ids) {
+    const en = partMeshes.get(id);
+    if (en && en.mesh) {
+      en.mesh.updateWorldMatrix(true, false);
+      box.expandByObject(en.mesh);
+    }
+  }
+  if (box.isEmpty()) {
+    fitView();
+    return;
+  }
+  const partKey = ids.slice().sort().join(',');
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  if (isSmartFitCurrentlyFramed(partKey, size.length())) {
+    fitView();
+    return;
+  }
+  const res = fitCameraToBoundingBox(box, 0.60);
+  smartFitState = { partKey, target: res.center.clone(), dist: res.dist };
+  syncFitButtonTitle();
+}
+
+function syncFitButtonTitle() {
+  const bf = document.getElementById('btn-fit');
+  if (!bf) return;
+  const hk = (window.ChipCADHotkeys && typeof window.ChipCADHotkeys.labelFor === 'function')
+    ? window.ChipCADHotkeys.labelFor('view_fit')
+    : 'Shift+Z';
+  const hkSuffix = hk ? ' (' + hk + ')' : '';
+  const ids = getSmartFitSelectedPartIds();
+  if (!ids.length) {
+    smartFitState = null;
+    bf.title = 'Zoom to Fit All' + hkSuffix;
+    return;
+  }
+  const partKey = ids.slice().sort().join(',');
+  if (smartFitState && smartFitState.partKey !== partKey) {
+    smartFitState = null;
+  }
+  if (ids.length === 1) {
+    const part = appState?.parts?.find(p => p.id === ids[0]);
+    const label = part?.name || ids[0];
+    if (smartFitState && smartFitState.partKey === partKey) {
+      bf.title = 'Zoom to Fit All' + hkSuffix + ' · Click to zoom back out from ' + label;
+    } else {
+      bf.title = 'Zoom to Selected (' + label + ')' + hkSuffix;
+    }
+  } else {
+    if (smartFitState && smartFitState.partKey === partKey) {
+      bf.title = 'Zoom to Fit All' + hkSuffix + ' · Click to zoom back out';
+    } else {
+      bf.title = 'Zoom to Selected (' + ids.length + ' parts)' + hkSuffix;
+    }
+  }
 }
 
 
@@ -6141,6 +6297,7 @@ function refreshHighlights() {
       if (ov) highlightGroup.add(ov);
     }
   }
+  if (typeof syncFitButtonTitle === 'function') syncFitButtonTitle();
 }
 
 // ---- Raycasting for Hover & Click ----
@@ -6153,10 +6310,12 @@ function pickFaceAtEvent(e) {
   pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointerNdc, camera);
-  const meshes = Array.from(partMeshes.values()).map(v => v.mesh);
+  const meshes = Array.from(partMeshes.values()).filter(v => v.mesh && v.mesh.visible).map(v => v.mesh);
   const hits = raycaster.intersectObjects(meshes, false);
   if (!hits.length) return null;
-  const hit = hits[0];
+  const secClip = window.ChipCADSection && window.ChipCADSection.isClipped;
+  const hit = secClip ? hits.find(h => !secClip(h.point)) : hits[0];
+  if (!hit) return null;
   const partId = hit.object.userData.partId;
   const entry = partMeshes.get(partId);
   if (!entry || hit.faceIndex == null) return null;
@@ -6633,14 +6792,20 @@ function selectSubEntityAtEvent(e) {
   const sub = eng ? eng.pickSubEntity(e) : null;
   if (!sub) {
     if (!e.shiftKey) {
+      selectedPartId = null;
+      hierGroupSel = new Set();
       selectedFace = null;
       selectedFaces = [];
       selectedEdges = [];
       selectedVertex = null;
+      smartFitState = null;
     }
     clearActiveSketch();
     hideHuds();
+    renderPartsList();
+    renderInspector();
     refreshHighlights();
+    syncFitButtonTitle();
     return;
   }
 
@@ -8726,6 +8891,7 @@ function hierInitHeaderButton() {
 }
 
 function renderPartsList() {
+  if (typeof syncFitButtonTitle === 'function') syncFitButtonTitle();
   if (!appState) return;
   partCountEl.textContent = String(appState.parts.length);
   partsListEl.innerHTML = '';
@@ -9700,7 +9866,7 @@ document.getElementById('vc-up')?.addEventListener('click', () => orbitStep(0, 4
 document.getElementById('vc-down')?.addEventListener('click', () => orbitStep(0, -45));
 document.getElementById('btn-zoom-in')?.addEventListener('click', () => zoomStep(0.75));
 document.getElementById('btn-zoom-out')?.addEventListener('click', () => zoomStep(1.33));
-document.getElementById('btn-fit').onclick = () => fitView();
+document.getElementById('btn-fit').onclick = () => smartFitView();
 
 // HUD buttons
 document.getElementById('pp-apply').onclick = applyPushPull;
@@ -10054,7 +10220,7 @@ document.addEventListener('keydown', (e) => {
     if (action) {
       if (combo === 'space') e.preventDefault();
       if (action === 'view_home') snapView('home');
-      else if (action === 'view_fit') fitView();
+      else if (action === 'view_fit') smartFitView();
       else setTool(action);
     } else if (e.key === '?' && !hk.actionForCombo('?')) {
       e.preventDefault();
@@ -13077,7 +13243,7 @@ window.ChipCAD = {
   renderPartsList: () => renderPartsList(),
   fromDisplay: (v) => fromDisplay(v),
   fmtLenNum: (mm) => fmtLen(mm),
-  clearSelection: () => { selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null; hideHuds(); refreshHighlights(); },
+  clearSelection: () => { selectedPartId = null; hierGroupSel = new Set(); selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null; smartFitState = null; hideHuds(); renderPartsList(); renderInspector(); refreshHighlights(); syncFitButtonTitle(); },
   saveSceneMeta: (patch) => {
     const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
     Object.assign(cur, patch || {});
@@ -13096,6 +13262,8 @@ window.ChipCAD = {
   getState: () => appState,
   getActiveTool: () => activeTool,
   getSelectedPartId: () => selectedPartId,
+  smartFitView,
+  syncFitButtonTitle,
   getSelectedFace: () => selectedFace,
   getPartMeshEntry: (id) => partMeshes.get(id) || null,
   getPrefs: () => prefs,

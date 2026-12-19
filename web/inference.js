@@ -918,19 +918,36 @@
       if (!rect.width || !rect.height) return null;
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      const vTol = opts.vertexTol || 12;
-      const eTol = opts.edgeTol || 15;
+      const vTol = opts.vertexTol || 9;
+      const eTol = opts.edgeTol || 8;
 
       // Pre-check frontmost visible face world distance to ignore occluded back-side vertices/edges
       const fh = pickFaceAtEvent(e);
       const faceDist = (fh && fh.point) ? camera.position.distanceTo(fh.point) : Infinity;
+      const pm = typeof getPartMeshes === 'function' ? getPartMeshes() : null;
+      const secClip = window.ChipCADSection && window.ChipCADSection.isClipped;
+      const isPartVisible = (pid) => {
+        if (!pm || !pid) return true;
+        const entry = pm.get(pid);
+        return !!(entry && entry.mesh && entry.mesh.visible);
+      };
+      const maxBehindFor = (pid) => {
+        if (!Number.isFinite(faceDist)) return Infinity;
+        // Same part: tiny slack for edges on the front face without letting back faces of thin panels bleed through.
+        // Different part: only allow edges truly in front of or flush with the hit face (never occluded parts behind it).
+        return (fh && pid === fh.partId)
+          ? Math.max(0.8, faceDist * 0.002)
+          : Math.max(0.5, faceDist * 0.001);
+      };
 
       // 1. Vertex (highest priority, visible)
       let bestV = null, bestVD = vTol;
       for (const ep of endpoints) {
+        if (!isPartVisible(ep.partId)) continue;
+        if (secClip && secClip(ep.pos)) continue;
         const sc = projectToScreen(ep.pos);
         if (!sc) continue;
-        if (camera.position.distanceTo(ep.pos) > faceDist + Math.max(3.0, faceDist * 0.025)) continue;
+        if (camera.position.distanceTo(ep.pos) > faceDist + maxBehindFor(ep.partId)) continue;
         const d = Math.hypot(sc.x - mx, sc.y - my);
         if (d < bestVD) { bestVD = d; bestV = ep; }
       }
@@ -941,12 +958,14 @@
       // 2. Edge (visible)
       let bestE = null, bestED = eTol;
       for (const seg of segments) {
+        if (!isPartVisible(seg.partId)) continue;
         const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
         if (sd.dist < bestED) {
           // CC-66: screen-space t is not linear in world space under perspective; use
           // perspective-correct interpolation so the depth test samples the actual point under the cursor.
           const hitPt = perspectiveLerp(seg.a, seg.b, sd.t);
-          if (camera.position.distanceTo(hitPt) > faceDist + Math.max(3.0, faceDist * 0.025)) continue;
+          if (secClip && secClip(hitPt)) continue;
+          if (camera.position.distanceTo(hitPt) > faceDist + maxBehindFor(seg.partId)) continue;
           bestED = sd.dist;
           bestE = seg;
         }

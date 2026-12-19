@@ -262,8 +262,12 @@ function hkSyncTitles() {
   const fit = hkLabelFor('view_fit');
   const bh = document.getElementById('btn-home');
   if (bh) bh.title = 'Click: Home view' + (home ? ' (' + home + ')' : '') + ' · Hold or right-click: Home options';
-  const bf = document.getElementById('btn-fit');
-  if (bf) bf.title = 'Fit All Parts in View' + (fit ? ' (' + fit + ')' : '');
+  if (window.ChipCAD && typeof window.ChipCAD.syncFitButtonTitle === 'function') {
+    window.ChipCAD.syncFitButtonTitle();
+  } else {
+    const bf = document.getElementById('btn-fit');
+    if (bf) bf.title = 'Zoom to Fit All' + (fit ? ' (' + fit + ')' : '');
+  }
   renderHelp();
 }
 window.addEventListener('chipcad-hotkeys-changed', hkSyncTitles);
@@ -537,6 +541,7 @@ function initHotkeys() {
 initHotkeys();
 
 window.ChipCADHotkeys = {
+  labelFor: hkLabelFor,
   keysFor: hkKeysFor,
   labelFor: hkLabelFor,
   preset: hkPreset,
