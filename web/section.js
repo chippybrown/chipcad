@@ -162,9 +162,16 @@ function init(C) {
     const meshes = C.getPartMeshes ? C.getPartMeshes() : null;
     if (meshes) {
       for (const entry of meshes.values()) {
-        if (!entry || !entry.mesh) continue;
+        if (!entry || !entry.mesh || !entry.mesh.visible) continue;
         entry.mesh.updateWorldMatrix(true, false);
         box.expandByObject(entry.mesh);
+      }
+      if (box.isEmpty()) {
+        for (const entry of meshes.values()) {
+          if (!entry || !entry.mesh) continue;
+          entry.mesh.updateWorldMatrix(true, false);
+          box.expandByObject(entry.mesh);
+        }
       }
     }
     if (box.isEmpty()) box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(100, 60, 20));
@@ -195,7 +202,7 @@ function init(C) {
     let mn = Infinity, mx = -Infinity;
     for (const c of boxCorners(box)) { const d = c.dot(n); if (d < mn) mn = d; if (d > mx) mx = d; }
     const span = Math.max(mx - mn, 1e-6);
-    const m = span * 0.02 + 0.01;
+    const m = Math.max(10, span * 0.02);
     return { mn: mn - m, mx: mx + m, rawMin: mn, rawMax: mx };
   }
   // Place anchor from slider fraction: t=0 -> fully uncut (plane at the far side along +cutNormal), t=1 -> fully past.
@@ -214,9 +221,540 @@ function init(C) {
     S.t = Math.max(0, Math.min(1, (r.mx - s) / (r.mx - r.mn)));
   }
 
+  // ---------------- Solid CAD Cross-Section Caps ----------------
+  const capGroup = new THREE.Group();
+  capGroup.name = 'ccSectionCaps';
+  capGroup.visible = false;
+  scene.add(capGroup);
+
+  let hatchTex = null;
+  function getHatchTexture() {
+    if (hatchTex) return hatchTex;
+    const size = 128;
+    const cv = document.createElement('canvas');
+    cv.width = size; cv.height = size;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.22)';
+    ctx.lineWidth = 2;
+    const step = 16;
+    ctx.beginPath();
+    for (let k = -size; k < size * 2; k += step) {
+      ctx.moveTo(k, 0);
+      ctx.lineTo(k + size, size);
+    }
+    ctx.stroke();
+    hatchTex = new THREE.CanvasTexture(cv);
+    hatchTex.wrapS = THREE.RepeatWrapping;
+    hatchTex.wrapT = THREE.RepeatWrapping;
+    hatchTex.anisotropy = 4;
+    if ('colorSpace' in hatchTex && THREE.SRGBColorSpace) hatchTex.colorSpace = THREE.SRGBColorSpace;
+    hatchTex.needsUpdate = true;
+    return hatchTex;
+  }
+
+  let capStats = { capCount: 0, capTriangles: 0, capOutlines: 0 };
+  let lastCapSig = '';
+
+  function clearCaps() {
+    while (capGroup.children.length) {
+      const c = capGroup.children.pop();
+      if (c.geometry) c.geometry.dispose();
+      if (c.material) {
+        if (Array.isArray(c.material)) c.material.forEach(mm => mm && mm.dispose());
+        else c.material.dispose();
+      }
+    }
+    capGroup.visible = false;
+    capStats = { capCount: 0, capTriangles: 0, capOutlines: 0 };
+    lastCapSig = '';
+  }
+
+  function polySignedArea2D(pts) {
+    let a = 0;
+    const n = pts.length;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      a += (pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1]);
+    }
+    return a * 0.5;
+  }
+
+  function pointInPoly2D(px, py, poly) {
+    let inside = false;
+    const n = poly.length;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const xi = poly[i][0], yi = poly[i][1];
+      const xj = poly[j][0], yj = poly[j][1];
+      if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  function simplifyLoop2D(pts) {
+    if (pts.length < 3) return [];
+    const dedup = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const prev = dedup.length ? dedup[dedup.length - 1] : pts[pts.length - 1];
+      const dx = p[0] - prev[0], dy = p[1] - prev[1];
+      if (dx * dx + dy * dy > 1e-8) dedup.push(p);
+    }
+    if (dedup.length < 3) return [];
+    const out = [];
+    const n = dedup.length;
+    for (let i = 0; i < n; i++) {
+      const a = dedup[(i - 1 + n) % n];
+      const b = dedup[i];
+      const c = dedup[(i + 1) % n];
+      const ux = b[0] - a[0], uy = b[1] - a[1];
+      const vx = c[0] - b[0], vy = c[1] - b[1];
+      const l1 = Math.hypot(ux, uy), l2 = Math.hypot(vx, vy);
+      if (l1 < 1e-5 || l2 < 1e-5) continue;
+      const cross = Math.abs(ux * vy - uy * vx);
+      if (cross > 1e-4 * l1 * l2) out.push(b);
+    }
+    return out.length >= 3 ? out : dedup;
+  }
+
+  // Slice one BufferGeometry (world space) with plane -> array of closed 2D loops in (u, v) basis.
+  function sliceMeshToLoops2D(mesh, u, v, nCut, planeOrigin, pNorm, pConst) {
+    const geom = mesh.geometry;
+    if (!geom || !geom.attributes || !geom.attributes.position) return [];
+    const pos = geom.attributes.position;
+    const idx = geom.index;
+    const vCount = pos.count;
+    const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(vCount / 3);
+    if (triCount <= 0) return [];
+
+    // World AABB quick-reject
+    if (!geom.boundingBox) geom.computeBoundingBox();
+    const bb = geom.boundingBox;
+    const m = mesh.matrixWorld.elements;
+    const nx = pNorm.x, ny = pNorm.y, nz = pNorm.z;
+    let minD = Infinity, maxD = -Infinity;
+    const xs = [bb.min.x, bb.max.x], ys = [bb.min.y, bb.max.y], zs = [bb.min.z, bb.max.z];
+    for (let ix = 0; ix < 2; ix++) for (let iy = 0; iy < 2; iy++) for (let iz = 0; iz < 2; iz++) {
+      const lx = xs[ix], ly = ys[iy], lz = zs[iz];
+      const wx = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+      const wy = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+      const wz = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+      const d = nx * wx + ny * wy + nz * wz + pConst;
+      if (d < minD) minD = d;
+      if (d > maxD) maxD = d;
+    }
+    if (minD > 1e-3 || maxD < -1e-3) return [];
+
+    // Symbolic perturbation (-1e-4 into kept side) avoids coplanar face degeneracies
+    const pC = pConst - 1e-4;
+    const wxArr = new Float64Array(vCount);
+    const wyArr = new Float64Array(vCount);
+    const wzArr = new Float64Array(vCount);
+    const dArr = new Float64Array(vCount);
+    const pArr = pos.array;
+    const stride = pos.itemSize || 3;
+    for (let i = 0; i < vCount; i++) {
+      const o = i * stride;
+      const lx = pArr[o], ly = pArr[o + 1], lz = pArr[o + 2];
+      const wx = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+      const wy = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+      const wz = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+      wxArr[i] = wx; wyArr[i] = wy; wzArr[i] = wz;
+      dArr[i] = nx * wx + ny * wy + nz * wz + pC;
+    }
+
+    const ox = planeOrigin.x, oy = planeOrigin.y, oz = planeOrigin.z;
+    const ux = u.x, uy = u.y, uz = u.z;
+    const vx = v.x, vy = v.y, vz = v.z;
+    const cx = nCut.x, cy = nCut.y, cz = nCut.z;
+    const iArr = idx ? idx.array : null;
+
+    // Collect oriented 2D segments: [ax, ay, bx, by]
+    const segs = [];
+    for (let t = 0; t < triCount; t++) {
+      const i0 = iArr ? iArr[t * 3] : t * 3;
+      const i1 = iArr ? iArr[t * 3 + 1] : t * 3 + 1;
+      const i2 = iArr ? iArr[t * 3 + 2] : t * 3 + 2;
+      const d0 = dArr[i0], d1 = dArr[i1], d2 = dArr[i2];
+      const s0 = d0 >= 0 ? 1 : 0;
+      const s1 = d1 >= 0 ? 1 : 0;
+      const s2 = d2 >= 0 ? 1 : 0;
+      if (s0 === s1 && s1 === s2) continue;
+
+      let pAx = 0, pAy = 0, pAz = 0, pBx = 0, pBy = 0, pBz = 0, got = 0;
+      if (s0 !== s1) {
+        const f = d0 / (d0 - d1);
+        pAx = wxArr[i0] + f * (wxArr[i1] - wxArr[i0]);
+        pAy = wyArr[i0] + f * (wyArr[i1] - wyArr[i0]);
+        pAz = wzArr[i0] + f * (wzArr[i1] - wzArr[i0]);
+        got = 1;
+      }
+      if (s1 !== s2) {
+        const f = d1 / (d1 - d2);
+        const px = wxArr[i1] + f * (wxArr[i2] - wxArr[i1]);
+        const py = wyArr[i1] + f * (wyArr[i2] - wyArr[i1]);
+        const pz = wzArr[i1] + f * (wzArr[i2] - wzArr[i1]);
+        if (got === 0) { pAx = px; pAy = py; pAz = pz; got = 1; }
+        else { pBx = px; pBy = py; pBz = pz; got = 2; }
+      }
+      if (got < 2 && s2 !== s0) {
+        const f = d2 / (d2 - d0);
+        pBx = wxArr[i2] + f * (wxArr[i0] - wxArr[i2]);
+        pBy = wyArr[i2] + f * (wyArr[i0] - wyArr[i2]);
+        pBz = wzArr[i2] + f * (wzArr[i0] - wzArr[i2]);
+        got = 2;
+      }
+      if (got < 2) continue;
+
+      const sdx = pBx - pAx, sdy = pBy - pAy, sdz = pBz - pAz;
+      if (sdx * sdx + sdy * sdy + sdz * sdz < 1e-10) continue;
+
+      // Orient segment so outer contours are CCW and holes are CW in (u, v)
+      const e1x = wxArr[i1] - wxArr[i0], e1y = wyArr[i1] - wyArr[i0], e1z = wzArr[i1] - wzArr[i0];
+      const e2x = wxArr[i2] - wxArr[i0], e2y = wyArr[i2] - wyArr[i0], e2z = wzArr[i2] - wzArr[i0];
+      const tnx = e1y * e2z - e1z * e2y;
+      const tny = e1z * e2x - e1x * e2z;
+      const tnz = e1x * e2y - e1y * e2x;
+      // (seg3 x nCut) . N_tri
+      const scx = sdy * cz - sdz * cy;
+      const scy = sdz * cx - sdx * cz;
+      const scz = sdx * cy - sdy * cx;
+      const dot = scx * tnx + scy * tny + scz * tnz;
+
+      const ax = (pAx - ox) * ux + (pAy - oy) * uy + (pAz - oz) * uz;
+      const ay = (pAx - ox) * vx + (pAy - oy) * vy + (pAz - oz) * vz;
+      const bx = (pBx - ox) * ux + (pBy - oy) * uy + (pBz - oz) * uz;
+      const by = (pBx - ox) * vx + (pBy - oy) * vy + (pBz - oz) * vz;
+      if (dot < 0) segs.push([bx, by, ax, ay]);
+      else segs.push([ax, ay, bx, by]);
+    }
+    if (!segs.length) return [];
+
+    // Stitch segments into closed 2D loops
+    const Q = 1000; // 0.001 mm snap grid
+    const keyOf = (x, y) => Math.round(x * Q) + ',' + Math.round(y * Q);
+    const startMap = new Map();
+    for (let i = 0; i < segs.length; i++) {
+      const k = keyOf(segs[i][0], segs[i][1]);
+      let arr = startMap.get(k);
+      if (!arr) { arr = []; startMap.set(k, arr); }
+      arr.push(i);
+    }
+
+    const used = new Uint8Array(segs.length);
+    const closedLoops = [];
+    const openChains = [];
+
+    for (let i = 0; i < segs.length; i++) {
+      if (used[i]) continue;
+      used[i] = 1;
+      const s = segs[i];
+      const chain = [[s[0], s[1]], [s[2], s[3]]];
+      const startKey = keyOf(s[0], s[1]);
+      let curX = s[2], curY = s[3];
+      let closed = false;
+      for (let guard = 0; guard < segs.length; guard++) {
+        const curKey = keyOf(curX, curY);
+        if (curKey === startKey && chain.length >= 3) {
+          chain.pop();
+          closed = true;
+          break;
+        }
+        const cand = startMap.get(curKey);
+        let nextIdx = -1;
+        if (cand) {
+          for (let j = 0; j < cand.length; j++) {
+            if (!used[cand[j]]) { nextIdx = cand[j]; break; }
+          }
+        }
+        if (nextIdx < 0) break;
+        used[nextIdx] = 1;
+        const ns = segs[nextIdx];
+        curX = ns[2]; curY = ns[3];
+        chain.push([curX, curY]);
+      }
+      if (closed) closedLoops.push(chain);
+      else openChains.push(chain);
+    }
+
+    // Fallback: stitch any open chains (e.g. non-manifold or mixed-winding meshes)
+    const maxSnapSq = 0.25 * 0.25;
+    let merged = true;
+    while (merged && openChains.length > 0) {
+      merged = false;
+      for (let a = 0; a < openChains.length; a++) {
+        const ca = openChains[a];
+        if (!ca) continue;
+        const tail = ca[ca.length - 1];
+        const head = ca[0];
+        const dxSelf = tail[0] - head[0], dySelf = tail[1] - head[1];
+        if (ca.length >= 3 && dxSelf * dxSelf + dySelf * dySelf <= maxSnapSq) {
+          ca.pop();
+          closedLoops.push(ca);
+          openChains[a] = null;
+          merged = true;
+          continue;
+        }
+        let bestB = -1, bestRev = false, bestD = maxSnapSq;
+        for (let b = 0; b < openChains.length; b++) {
+          if (b === a || !openChains[b]) continue;
+          const cb = openChains[b];
+          const b0 = cb[0], b1 = cb[cb.length - 1];
+          const d0 = (tail[0] - b0[0]) ** 2 + (tail[1] - b0[1]) ** 2;
+          if (d0 < bestD) { bestD = d0; bestB = b; bestRev = false; }
+          const d1 = (tail[0] - b1[0]) ** 2 + (tail[1] - b1[1]) ** 2;
+          if (d1 < bestD) { bestD = d1; bestB = b; bestRev = true; }
+        }
+        if (bestB >= 0) {
+          const cb = bestRev ? openChains[bestB].slice().reverse() : openChains[bestB];
+          for (let k = 1; k < cb.length; k++) ca.push(cb[k]);
+          openChains[bestB] = null;
+          merged = true;
+        }
+      }
+    }
+    for (const c of openChains) {
+      if (!c || c.length < 3) continue;
+      const d = (c[0][0] - c[c.length - 1][0]) ** 2 + (c[0][1] - c[c.length - 1][1]) ** 2;
+      if (d <= 1.0) { c.pop(); if (c.length >= 3) closedLoops.push(c); }
+    }
+
+    const valid = [];
+    for (const loop of closedLoops) {
+      const simp = simplifyLoop2D(loop);
+      if (simp.length >= 3 && Math.abs(polySignedArea2D(simp)) > 1e-4) valid.push(simp);
+    }
+    return valid;
+  }
+
+  function buildPartCap(mesh, partColor, u, v, nCut, planeOrigin, pNorm, pConst, isFaded, opacity) {
+    const loops = sliceMeshToLoops2D(mesh, u, v, nCut, planeOrigin, pNorm, pConst);
+    if (!loops.length) return null;
+
+    // Even-odd nesting hierarchy: even depth = outer contour (CCW), odd depth = hole (CW)
+    const meta = loops.map((pts, idx) => {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of pts) {
+        if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+        if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      }
+      const area = polySignedArea2D(pts);
+      return { idx, pts, area, absArea: Math.abs(area), minX, maxX, minY, maxY, depth: 0, parent: -1, holes: [] };
+    });
+
+    for (let i = 0; i < meta.length; i++) {
+      const p = meta[i].pts[0];
+      let bestParent = -1, bestArea = Infinity;
+      for (let j = 0; j < meta.length; j++) {
+        if (i === j || meta[j].absArea <= meta[i].absArea) continue;
+        if (p[0] < meta[j].minX || p[0] > meta[j].maxX || p[1] < meta[j].minY || p[1] > meta[j].maxY) continue;
+        if (pointInPoly2D(p[0], p[1], meta[j].pts)) {
+          meta[i].depth++;
+          if (meta[j].absArea < bestArea) { bestArea = meta[j].absArea; bestParent = j; }
+        }
+      }
+      meta[i].parent = bestParent;
+    }
+
+    const outers = [];
+    for (let i = 0; i < meta.length; i++) {
+      const m = meta[i];
+      if (m.depth % 2 === 0) {
+        if (m.area < 0) m.pts.reverse();
+        outers.push(m);
+      } else {
+        if (m.area > 0) m.pts.reverse();
+        if (m.parent >= 0) meta[m.parent].holes.push(m);
+      }
+    }
+
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+    const outlinePositions = [];
+    const hatchScale = 48; // 48 mm per 128px tile -> 6 mm line spacing
+    const capEps = -0.015; // sit flush inside the kept shell
+    const lineEps = 0.04;  // sit crisply proud of the cap face
+    const ox = planeOrigin.x, oy = planeOrigin.y, oz = planeOrigin.z;
+    const ux = u.x, uy = u.y, uz = u.z;
+    const vx = v.x, vy = v.y, vz = v.z;
+    const cx = nCut.x, cy = nCut.y, cz = nCut.z;
+
+    const emitOutline = (pts) => {
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const a = pts[i], b = pts[(i + 1) % n];
+        outlinePositions.push(
+          ox + ux * a[0] + vx * a[1] + cx * lineEps,
+          oy + uy * a[0] + vy * a[1] + cy * lineEps,
+          oz + uz * a[0] + vz * a[1] + cz * lineEps,
+          ox + ux * b[0] + vx * b[1] + cx * lineEps,
+          oy + uy * b[0] + vy * b[1] + cy * lineEps,
+          oz + uz * b[0] + vz * b[1] + cz * lineEps
+        );
+      }
+    };
+
+    let triTotal = 0;
+    for (const outer of outers) {
+      emitOutline(outer.pts);
+      const contourV2 = outer.pts.map(p => new THREE.Vector2(p[0], p[1]));
+      const holesV2 = outer.holes.map(h => {
+        emitOutline(h.pts);
+        return h.pts.map(p => new THREE.Vector2(p[0], p[1]));
+      });
+      const faces = THREE.ShapeUtils.triangulateShape(contourV2, holesV2);
+      if (!faces || !faces.length) continue;
+      const allPts = contourV2.slice();
+      for (const h of holesV2) for (const pt of h) allPts.push(pt);
+      for (let f = 0; f < faces.length; f++) {
+        let i0 = faces[f][0], i1 = faces[f][1], i2 = faces[f][2];
+        const a = allPts[i0], b = allPts[i1], c = allPts[i2];
+        if (!a || !b || !c) continue;
+        // Guarantee CCW in (u, v) so triangle faces +cutNormal
+        const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        const p0 = a, p1 = cross < 0 ? c : b, p2 = cross < 0 ? b : c;
+        for (const pt of [p0, p1, p2]) {
+          positions.push(
+            ox + ux * pt.x + vx * pt.y + cx * capEps,
+            oy + uy * pt.x + vy * pt.y + cy * capEps,
+            oz + uz * pt.x + vz * pt.y + cz * capEps
+          );
+          normals.push(cx, cy, cz);
+          uvs.push(pt.x / hatchScale, pt.y / hatchScale);
+        }
+        triTotal++;
+      }
+    }
+
+    if (!positions.length) return null;
+
+    const capGeom = new THREE.BufferGeometry();
+    capGeom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    capGeom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    capGeom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+
+    const capMat = new THREE.MeshStandardMaterial({
+      color: partColor,
+      map: getHatchTexture(),
+      roughness: 0.72,
+      metalness: 0.04,
+      side: THREE.FrontSide,
+      transparent: isFaded,
+      opacity: isFaded ? Math.min(0.85, opacity) : 1.0,
+      depthWrite: !isFaded,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      clippingPlanes: [],
+    });
+
+    const capMesh = new THREE.Mesh(capGeom, capMat);
+    capMesh.raycast = () => {};
+    capMesh.renderOrder = isFaded ? 20 : 10;
+    capMesh.userData.isSectionCap = true;
+
+    let outlineObj = null;
+    if (outlinePositions.length) {
+      const lineGeom = new THREE.BufferGeometry();
+      lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(outlinePositions, 3));
+      const lineMat = new THREE.LineBasicMaterial({
+        color: 0x0f172a,
+        transparent: isFaded,
+        opacity: isFaded ? Math.min(0.7, opacity) : 0.92,
+        clippingPlanes: [],
+      });
+      outlineObj = new THREE.LineSegments(lineGeom, lineMat);
+      outlineObj.raycast = () => {};
+      outlineObj.renderOrder = isFaded ? 21 : 11;
+      outlineObj.userData.isSectionCap = true;
+    }
+
+    return { capMesh, outlineObj, triTotal, segCount: outlinePositions.length / 6 };
+  }
+
+  function computeCapSignature() {
+    const pm = C.getPartMeshes ? C.getPartMeshes() : null;
+    let sig = plane.normal.x.toFixed(4) + ',' + plane.normal.y.toFixed(4) + ',' + plane.normal.z.toFixed(4) + ',' + plane.constant.toFixed(4);
+    if (!pm) return sig;
+    for (const [pid, entry] of pm.entries()) {
+      if (!entry || !entry.mesh) continue;
+      const mesh = entry.mesh;
+      if (!mesh.visible) continue;
+      mesh.updateWorldMatrix(true, false);
+      const m = mesh.material;
+      const mat = Array.isArray(m) ? m[0] : m;
+      const e = mesh.matrixWorld.elements;
+      sig += '|' + pid + ':' + (mesh.geometry ? mesh.geometry.uuid : '') + ':'
+        + e[0].toFixed(3) + ',' + e[5].toFixed(3) + ',' + e[10].toFixed(3) + ','
+        + e[12].toFixed(2) + ',' + e[13].toFixed(2) + ',' + e[14].toFixed(2) + ','
+        + e[1].toFixed(3) + ',' + e[4].toFixed(3) + ',' + e[8].toFixed(3) + ':'
+        + (mat && mat.color ? mat.color.getHexString() : '') + ':'
+        + (mat ? (mat.wireframe ? 'w' : 's') + (mat.transparent ? 't' : 'o') + (mat.opacity || 1).toFixed(2) : '');
+    }
+    return sig;
+  }
+
+  function updateCaps(force) {
+    if (!S.enabled) { clearCaps(); return; }
+    const sig = computeCapSignature();
+    if (!force && sig === lastCapSig) return;
+    clearCaps();
+    lastCapSig = sig;
+
+    const pm = C.getPartMeshes ? C.getPartMeshes() : null;
+    if (!pm || !pm.size) return;
+
+    const partsById = new Map();
+    try {
+      const st = C.getState && C.getState();
+      if (st && Array.isArray(st.parts)) for (const p of st.parts) partsById.set(p.id, p);
+    } catch (_) {}
+
+    const { u, v } = basisOf(cutNormal);
+    const planeOrigin = plane.normal.clone().multiplyScalar(-plane.constant);
+    let capCount = 0, capTriangles = 0, capOutlines = 0;
+
+    for (const [pid, entry] of pm.entries()) {
+      if (!entry || !entry.mesh || !entry.mesh.visible) continue;
+      const mesh = entry.mesh;
+      const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      if (!mat || mat.wireframe) continue;
+      const opacity = typeof mat.opacity === 'number' ? mat.opacity : 1;
+      if (mat.transparent && opacity < 0.05) continue;
+      const isFaded = !!(mat.transparent && opacity < 0.99);
+
+      // Derive solid cap color from part color, slightly darkened for CAD cut-face contrast
+      const col = new THREE.Color(0x94a3b8);
+      const pDef = partsById.get(pid);
+      if (mat.map && mat.color && mat.color.getHex() === 0xffffff && pDef && pDef.color) {
+        col.set(pDef.color);
+      } else if (mat.color) {
+        col.copy(mat.color);
+      }
+      const hsl = { h: 0, s: 0, l: 0 };
+      col.getHSL(hsl);
+      col.setHSL(hsl.h, Math.min(1, hsl.s * 1.08), Math.max(0.14, hsl.l * 0.86));
+
+      mesh.updateWorldMatrix(true, false);
+      const built = buildPartCap(mesh, col, u, v, cutNormal, planeOrigin, plane.normal, plane.constant, isFaded, opacity);
+      if (!built) continue;
+      capGroup.add(built.capMesh);
+      if (built.outlineObj) capGroup.add(built.outlineObj);
+      capCount++;
+      capTriangles += built.triTotal;
+      capOutlines += built.segCount;
+    }
+
+    capGroup.visible = capCount > 0;
+    capStats = { capCount, capTriangles, capOutlines };
+  }
+
   // ---------------- Apply clipping ----------------
   const patched = new Map(); // material -> { planes, side }
-  function inHelper(o) { for (let q = o; q; q = q.parent) if (q === helper) return true; return false; }
+  function inHelper(o) { for (let q = o; q; q = q.parent) if (q === helper || q === capGroup) return true; return false; }
   function eachMaterial(fn) {
     scene.traverse((o) => {
       if (!o.material || inHelper(o)) return;
@@ -224,29 +762,6 @@ function init(C) {
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) if (m) fn(m, o);
     });
-  }
-  function tintBackFaces(mat) {
-    if (mat.userData.ccSecTint) return;
-    mat.userData.ccSecTint = { prev: mat.onBeforeCompile, prevKey: mat.customProgramCacheKey };
-    const prev = mat.onBeforeCompile;
-    mat.onBeforeCompile = function (shader, rnd) {
-      if (typeof prev === 'function') prev.call(this, shader, rnd);
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <color_fragment>',
-        '#include <color_fragment>\n\tif ( ! gl_FrontFacing ) { diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.55, 0.27, 0.07 ), 0.55 ); }'
-      );
-    };
-    const prevKey = mat.customProgramCacheKey;
-    mat.customProgramCacheKey = function () { return (typeof prevKey === 'function' ? prevKey.call(this) : '') + '|ccSecBack'; };
-    mat.needsUpdate = true;
-  }
-  function untintBackFaces(mat) {
-    const t = mat.userData.ccSecTint;
-    if (!t) return;
-    mat.onBeforeCompile = t.prev;
-    mat.customProgramCacheKey = t.prevKey;
-    delete mat.userData.ccSecTint;
-    mat.needsUpdate = true;
   }
 
   function applyClipping() {
@@ -257,6 +772,10 @@ function init(C) {
     plane.normal.copy(cutNormal).negate();
     plane.constant = cutNormal.dot(S.anchor);
     const live = new Set();
+    const partMeshSet = new Set();
+    const pm = C.getPartMeshes ? C.getPartMeshes() : null;
+    if (pm) for (const en of pm.values()) if (en && en.mesh) partMeshSet.add(en.mesh);
+
     eachMaterial((m, o) => {
       live.add(m);
       let rec = patched.get(m);
@@ -268,19 +787,21 @@ function init(C) {
         m.clippingPlanes = want;
         m.clipShadows = true;
       }
-      if (o.isMesh && !o.userData.isSectionPlane) {
-        if (m.side !== THREE.DoubleSide) m.side = THREE.DoubleSide;
-        if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshPhongMaterial || m.isMeshLambertMaterial) tintBackFaces(m);
+      // Keep solid part shells FrontSide while sectioning so hollow interiors are never visible;
+      // solid cross-section caps cleanly close the cut plane.
+      if (o.isMesh && partMeshSet.has(o) && !m.wireframe && (!m.transparent || m.opacity >= 0.99)) {
+        if (m.side !== THREE.FrontSide) { m.side = THREE.FrontSide; m.needsUpdate = true; }
       }
     });
     for (const [m] of patched) if (!live.has(m)) { patched.delete(m); }
+    updateCaps(false);
   }
   function restoreAll() {
+    clearCaps();
     if (!patched.size) return;
     for (const [m, rec] of patched) {
       m.clippingPlanes = rec.planes;
       m.side = rec.side;
-      untintBackFaces(m);
       m.needsUpdate = true;
     }
     patched.clear();
@@ -313,9 +834,9 @@ function init(C) {
     const q = new THREE.Quaternion().setFromRotationMatrix(m);
     const fill = new THREE.Mesh(
       new THREE.PlaneGeometry(hu * 2, hv * 2),
-      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.10, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
     );
-    fill.quaternion.copy(q); fill.position.copy(pc); fill.renderOrder = 950;
+    fill.quaternion.copy(q); fill.position.copy(pc).addScaledVector(cutNormal, 0.06); fill.renderOrder = 950;
     fill.raycast = () => {};
     helper.add(fill);
     const corners = [[-hu, -hv], [hu, -hv], [hu, hv], [-hu, hv], [-hu, -hv]].map(([a, b]) => pc.clone().addScaledVector(u, a).addScaledVector(v, b));
@@ -785,10 +1306,18 @@ function init(C) {
       return { visible: helper.visible && gizmo.parent === helper && S.enabled && S.showPlane, center: toScr(c), tip: toScr(tip), len: gizmoLen, dragging: !!gizmoDrag, hover: gizmoHover, controlsEnabled: C.controls ? C.controls.enabled : null, pill: pill.style.display !== 'none' ? pill.textContent : null };
     },
     debugInfo: () => {
-      let clipped = 0, total = 0, tinted = 0;
-      eachMaterial((m) => { total++; if (Array.isArray(m.clippingPlanes) && m.clippingPlanes.includes(plane)) clipped++; if (m.userData.ccSecTint) tinted++; });
+      let clipped = 0, total = 0, frontSideParts = 0;
+      const pm = C.getPartMeshes ? C.getPartMeshes() : null;
+      const partMeshSet = new Set();
+      if (pm) for (const en of pm.values()) if (en && en.mesh) partMeshSet.add(en.mesh);
+      eachMaterial((m, o) => {
+        total++;
+        if (Array.isArray(m.clippingPlanes) && m.clippingPlanes.includes(plane)) clipped++;
+        if (o.isMesh && partMeshSet.has(o) && m.side === THREE.FrontSide) frontSideParts++;
+      });
+      const r = rangeAlong(computeCutNormal(), modelBox());
       const labels = [...document.querySelectorAll('#v014-2d-labels > *, .placed-dim-badge')].map(el => ({ t: el.textContent.trim().slice(0, 30), hidden: el.classList.contains('cv-sec-clipped') }));
-      return { enabled: S.enabled, total, clipped, tinted, helperVisible: helper.visible, localClipping: renderer.localClippingEnabled, patched: patched.size, labels };
+      return { enabled: S.enabled, total, clipped, frontSideParts, capCount: capStats.capCount, capTriangles: capStats.capTriangles, capOutlines: capStats.capOutlines, capVisible: capGroup.visible, range: { min: r.mn, max: r.mx, rawMin: r.rawMin, rawMax: r.rawMax }, helperVisible: helper.visible, localClipping: renderer.localClippingEnabled, patched: patched.size, labels };
     },
   };
 

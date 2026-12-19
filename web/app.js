@@ -11421,6 +11421,49 @@ async function commitScalePart(partId, origin, factors) {
 }
 
 // ---- Section Plane (X) ----
+function syncSectionSliderRange(recenterIfOutOfBounds) {
+  const sl = document.getElementById('sec-slider');
+  if (!sl) return;
+  const box = new THREE.Box3();
+  for (const [, entry] of partMeshes.entries()) {
+    if (!entry || !entry.mesh || !entry.mesh.visible) continue;
+    entry.mesh.updateWorldMatrix(true, false);
+    box.expandByObject(entry.mesh);
+  }
+  if (box.isEmpty()) {
+    for (const [, entry] of partMeshes.entries()) {
+      if (!entry || !entry.mesh) continue;
+      entry.mesh.updateWorldMatrix(true, false);
+      box.expandByObject(entry.mesh);
+    }
+  }
+  let mn = -150, mx = 150;
+  if (!box.isEmpty()) {
+    const n = sectionState.normal.clone().normalize();
+    let dMin = Infinity, dMax = -Infinity;
+    for (const x of [box.min.x, box.max.x])
+      for (const y of [box.min.y, box.max.y])
+        for (const z of [box.min.z, box.max.z]) {
+          // slider value v satisfies origin = -v * normal -> v = -p . normal
+          const v = -(x * n.x + y * n.y + z * n.z);
+          if (v < dMin) dMin = v;
+          if (v > dMax) dMax = v;
+        }
+    const margin = Math.max(10, (dMax - dMin) * 0.02);
+    mn = Math.floor(dMin - margin);
+    mx = Math.ceil(dMax + margin);
+  }
+  sl.min = String(mn);
+  sl.max = String(mx);
+  const span = Math.max(1, mx - mn);
+  sl.step = span > 500 ? '1' : '0.5';
+  const cur = parseFloat(sl.value);
+  if (recenterIfOutOfBounds || !Number.isFinite(cur) || cur < mn || cur > mx) {
+    const mid = Math.round(((mn + mx) * 0.5) * 2) / 2;
+    sl.value = String(mid);
+  }
+}
+
 function applySectionPlane() {
   activeClippingPlanes.length = 0;
   if (sectionState.enabled) {
@@ -11701,9 +11744,9 @@ document.querySelectorAll('[data-secaxis]').forEach(b => {
     const ax = b.dataset.secaxis;
     sectionState.axis = ax;
     document.querySelectorAll('[data-secaxis]').forEach(x => x.classList.toggle('active', x.dataset.secaxis === ax));
-    if (ax === 'x') { sectionState.normal.set(-1, 0, 0); sectionState.origin.set(parseFloat(document.getElementById('sec-slider').value) || 0, 0, 0); }
-    else if (ax === 'y') { sectionState.normal.set(0, -1, 0); sectionState.origin.set(0, parseFloat(document.getElementById('sec-slider').value) || 0, 0); }
-    else if (ax === 'z') { sectionState.normal.set(0, 0, -1); sectionState.origin.set(0, 0, parseFloat(document.getElementById('sec-slider').value) || 10); }
+    if (ax === 'x') { sectionState.normal.set(-1, 0, 0); syncSectionSliderRange(true); sectionState.origin.set(parseFloat(document.getElementById('sec-slider').value) || 0, 0, 0); }
+    else if (ax === 'y') { sectionState.normal.set(0, -1, 0); syncSectionSliderRange(true); sectionState.origin.set(0, parseFloat(document.getElementById('sec-slider').value) || 0, 0); }
+    else if (ax === 'z') { sectionState.normal.set(0, 0, -1); syncSectionSliderRange(true); sectionState.origin.set(0, 0, parseFloat(document.getElementById('sec-slider').value) || 10); }
     else { showToast('Click any 3D face to align Section Plane'); return; }
     sectionState.enabled = true;
     document.getElementById('sec-active').checked = true;
@@ -11728,6 +11771,7 @@ document.getElementById('sec-show')?.addEventListener('change', (e) => {
 });
 document.getElementById('sec-flip')?.addEventListener('click', () => {
   sectionState.normal.negate();
+  syncSectionSliderRange(false);
   applySectionPlane();
 });
 document.getElementById('sec-move')?.addEventListener('click', () => {
@@ -11824,6 +11868,9 @@ function onSetToolV013(tool) {
     sectionState.enabled = true;
     document.getElementById('sec-active').checked = true;
     document.getElementById('hud-section')?.classList.remove('hidden');
+    syncSectionSliderRange(true);
+    const sv = parseFloat(document.getElementById('sec-slider')?.value) || 0;
+    sectionState.origin.copy(sectionState.normal).multiplyScalar(-sv);
     applySectionPlane();
     statusHintEl.textContent = 'Section Plane (X): Align to X/Y/Z or click any face. Use Move (M) or slider to slide cut.';
     return true;
