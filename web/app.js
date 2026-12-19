@@ -13517,7 +13517,7 @@ window.ChipCADFiles = ChipCADFiles;
 })();
 
 // CC-83: Load Scaled 2D Drawing Sheets (PDF/SVG), Searchable Settings, and LAN Live View
-import('./sheets.js?v=0.1.36').catch(err => console.error('Failed to load sheets.js:', err));
+import('./sheets.js?v=0.1.37').catch(err => console.error('Failed to load sheets.js:', err));
 
 // ==== CC-84: hooks for Multi-Project Document Tabs (web/tabs.js) ====
 window.ChipCADDocHost = {
