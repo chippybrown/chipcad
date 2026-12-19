@@ -295,7 +295,7 @@ function handleSetTool(tool) {
 // ---- 1. SLOT (Straight & Arc) ----
 function openSlotHud() {
   bridge.setHint('Slot: Configure Straight or Arc slot dimensions and place as an extrudable sketch.');
-  showHud('2D Slot', `
+  showHud('Slot', `
     <div class="hud-row"><label class="hud-label">Type</label>
       <select id="v-slot-type" class="v-in"><option value="straight">Straight Slot</option><option value="arc">Arc Slot (90°)</option></select>
     </div>
@@ -337,7 +337,7 @@ function openSlotHud() {
 // ---- 2A. ELLIPSE ----
 function openEllipseHud() {
   bridge.setHint('Ellipse: Enter major/minor radii and place an extrudable 2D ellipse.');
-  showHud('2D Ellipse', `
+  showHud('Ellipse', `
     <div class="hud-row"><label class="hud-label">Radius X</label><input id="v-el-rx" class="v-in" value="35mm"/></div>
     <div class="hud-row"><label class="hud-label">Radius Y</label><input id="v-el-ry" class="v-in" value="20mm"/></div>
     <div class="hud-row"><label class="hud-label">Center X,Y</label><input id="v-el-xy" class="v-in" value="50, 30"/></div>
@@ -397,7 +397,7 @@ function openRoundedRectHud() {
 function runConstructionToggle() {
   const sk = getLatestSketch();
   if (!sk) {
-    bridge.showToast('Draw a 2D sketch first to toggle Construction mode', true);
+    bridge.showToast('Draw a sketch first to toggle Construction mode', true);
     bridge.setTool('select');
     return;
   }
@@ -409,8 +409,8 @@ function runConstructionToggle() {
 
 // ---- 4. SKETCH FILLET / CHAMFER 2D ----
 function openSketchFilletHud() {
-  bridge.setHint('2D Sketch Fillet / Chamfer: Round or bevel corners of the active 2D sketch.');
-  showHud('2D Fillet / Chamfer', `
+  bridge.setHint('Corner Fillet / Chamfer: Round or bevel corners of the active sketch profile.');
+  showHud('Corner Fillet / Chamfer', `
     <div class="hud-row"><label class="hud-label">Mode</label>
       <select id="v-sf-mode" class="v-in"><option value="fillet">Fillet (Round)</option><option value="chamfer">Chamfer (Bevel)</option></select>
     </div>
@@ -460,8 +460,8 @@ function openSketchFilletHud() {
 
 // ---- 5. MIRROR 2D ----
 function openMirror2DHud() {
-  bridge.setHint('Mirror 2D: Mirror the active 2D sketch across U (X) or V (Y) axis.');
-  showHud('Mirror 2D Sketch', `
+  bridge.setHint('Mirror Profile: Mirror the active sketch profile across U (X) or V (Y) axis.');
+  showHud('Mirror Profile', `
     <div class="hud-row"><label class="hud-label">Axis</label>
       <select id="v-m2-ax" class="v-in"><option value="u">Mirror across V axis (Flip U)</option><option value="v">Mirror across U axis (Flip V)</option></select>
     </div>
@@ -497,8 +497,8 @@ function openMirror2DHud() {
 
 // ---- 6. SKETCH PATTERN (Linear / Circular) ----
 function openSketchPatternHud() {
-  bridge.setHint('Sketch Pattern: Create a linear grid or circular array of the active 2D sketch.');
-  showHud('2D Sketch Pattern', `
+  bridge.setHint('Profile Pattern: Create a linear grid or circular array of the active sketch profile.');
+  showHud('Profile Pattern', `
     <div class="hud-row"><label class="hud-label">Mode</label>
       <select id="v-sp-mode" class="v-in"><option value="linear">Linear Grid</option><option value="circular">Circular Array</option></select>
     </div>
@@ -506,7 +506,7 @@ function openSketchPatternHud() {
     <div class="hud-row"><label class="hud-label">Spacing U</label><input id="v-sp-sx" class="v-in" value="30mm"/></div>
     <div class="hud-row"><label class="hud-label">Count V</label><input id="v-sp-cy" type="number" class="v-in" value="2" min="1" max="12"/></div>
     <div class="hud-row"><label class="hud-label">Spacing V</label><input id="v-sp-sy" class="v-in" value="30mm"/></div>
-    <button id="v-sp-go" class="tb-btn primary full-btn">Generate 2D Pattern</button>
+    <button id="v-sp-go" class="tb-btn primary full-btn">Generate Pattern</button>
   `, () => {
     document.getElementById('v-sp-go').onclick = () => {
       const sk = getLatestSketch();
@@ -542,10 +542,10 @@ function openSketchPatternHud() {
 
 // ---- 7. SKETCH CONSTRAINTS ----
 function openConstraintsHud() {
-  bridge.setHint('Sketch Constraints: Apply geometric constraints & solve active 2D sketch.');
+  bridge.setHint('Constraints: Apply geometric constraints & solve the active sketch.');
   const types = ['Coincident', 'Horizontal', 'Vertical', 'Parallel', 'Perpendicular', 'Equal', 'Midpoint', 'Concentric', 'Tangent', 'Fix'];
   const btns = types.map(t => `<button class="tb-btn chip-btn v-con-btn" data-ctype="${t}">${t}</button>`).join('');
-  showHud('Sketch Constraints', `
+  showHud('Constraints', `
     <div class="sp-chips">${btns}</div>
     <div id="v-con-list" class="v-list"></div>
     <button id="v-con-solve" class="tb-btn primary full-btn">Solve Active Sketch</button>
@@ -615,8 +615,8 @@ function applyConstraintSolve(sk, ctype) {
 
 // ---- 8. PROJECT / INTERSECT ----
 function openProjectIntersectHud() {
-  bridge.setHint('Project / Intersect: Click any 3D part face to project its outline onto a 2D sketch.');
-  showHud('Project / Intersect', `
+  bridge.setHint('Project Edge: Click any part face to project its outline onto the active sketch plane.');
+  showHud('Project Edge', `
     <div class="v-muted">Click any 3D face in the viewport, or project the selected part's top footprint directly.</div>
     <div class="hud-row"><label class="hud-label">Part</label><select id="v-proj-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
     <button id="v-proj-go" class="tb-btn primary full-btn">Project Footprint to Sketch</button>
@@ -1003,8 +1003,8 @@ function openThreadHud() {
 
 // ---- 19. MIRROR 3D ----
 function openMirror3DHud() {
-  bridge.setHint('Mirror 3D: Mirror part(s) across X, Y, or Z plane.');
-  showHud('Mirror 3D', `
+  bridge.setHint('Mirror: Mirror part(s) across X, Y, or Z plane.');
+  showHud('Mirror', `
     <div class="hud-row"><label class="hud-label">Part</label><select id="v-m3-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
     <div class="hud-row"><label class="hud-label">Plane</label>
       <select id="v-m3-ax" class="v-in"><option value="x">YZ Plane (Flip X)</option><option value="y">XZ Plane (Flip Y)</option><option value="z">XY Plane (Flip Z)</option></select>
@@ -1030,8 +1030,8 @@ function openMirror3DHud() {
 
 // ---- 20. PATTERN 3D ----
 function openPattern3DHud() {
-  bridge.setHint('Pattern 3D: Linear, Circular, or Path array (Tip: also type 3x or /3 after Move+Copy!).');
-  showHud('Pattern 3D', `
+  bridge.setHint('Pattern: Linear, Circular, or Path array (Tip: also type 3x or /3 after Move+Copy!).');
+  showHud('Pattern', `
     <div class="hud-row"><label class="hud-label">Part</label><select id="v-p3-part" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
     <div class="hud-row"><label class="hud-label">Mode</label>
       <select id="v-p3-mode" class="v-in"><option value="linear">Linear Grid</option><option value="circular">Circular Polar</option><option value="path">Along Active Sketch Path</option></select>
@@ -1041,7 +1041,7 @@ function openPattern3DHud() {
     <div class="hud-row"><label class="hud-label">Count Y</label><input id="v-p3-cy" type="number" class="v-in" value="1" min="1" max="20"/></div>
     <div class="hud-row"><label class="hud-label">Space Y</label><input id="v-p3-sy" class="v-in" value="80mm"/></div>
     <div class="hud-row"><label class="hud-label">Total Angle</label><input id="v-p3-ang" type="number" class="v-in" value="360"/></div>
-    <button id="v-p3-go" class="tb-btn primary full-btn">Create 3D Pattern</button>
+    <button id="v-p3-go" class="tb-btn primary full-btn">Create Pattern</button>
   `, () => {
     document.getElementById('v-p3-go').onclick = async () => {
       const mode = document.getElementById('v-p3-mode').value;
@@ -1065,7 +1065,7 @@ function openPattern3DHud() {
           path_points: pathPts,
         },
       });
-      if (res) bridge.showToast('3D Pattern created');
+      if (res) bridge.showToast('Pattern created');
     };
   });
 }
@@ -1194,7 +1194,7 @@ function openProtractorHud() {
 
 // ---- 25. TEXT / 2D LABEL / 3D TEXT ----
 function openTextHud() {
-  bridge.setHint('Text / 3D Text: Place a 2D viewport callout label or extrude real 3D B-Rep text.');
+  bridge.setHint('Text: Place a viewport callout label or extrude real solid text.');
   showHud('Text & 3D Text', `
     <div class="hud-row"><label class="hud-label">Mode</label>
       <select id="v-tx-mode" class="v-in"><option value="3d">3D Extruded Solid Text</option><option value="2d">2D Viewport Callout Label</option></select>
@@ -1376,7 +1376,7 @@ function renderComMarker(pt) {
 
 // ---- 28. DXF / SVG I/O ----
 function openDxfSvgHud() {
-  bridge.setHint('DXF / SVG I/O: Import 2D DXF or SVG outlines as sketches, or export top/front/right projections.');
+  bridge.setHint('DXF / SVG I/O: Import DXF or SVG outlines as sketches, or export top/front/right projections.');
   showHud('DXF / SVG Import & Export', `
     <div class="hud-label">Import 2D Outline to Sketch</div>
     <input id="v-dxf-file" type="file" accept=".dxf,.svg" class="v-in"/>
@@ -1582,7 +1582,7 @@ async function openDrawingsModal() {
   drawingModal.innerHTML = `
     <div class="v014-modal-card">
       <div class="v014-modal-head">
-        <strong>2D Shop Drawing Sheet &amp; Cut List</strong>
+        <strong>Shop Drawing Sheet &amp; Cut List</strong>
         <div style="display:flex;gap:8px;align-items:center">
           <input id="dr-title" class="v-in" value="${escapeHtml(data.project_name || 'ChipCAD Project')}" style="width:180px"/>
           <input id="dr-author" class="v-in" value="Chip Brown" style="width:120px"/>

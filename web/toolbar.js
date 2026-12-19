@@ -22,50 +22,44 @@ export const TOOL_GROUPS = [
   },
   {
     id: 'grp-draw2d',
-    label: 'Draw 2D',
+    label: 'Draw',
     icon: 'line',
+    columns: 2,
     tools: [
-      { id: 'line', name: 'Line', key: 'L', desc: 'Draw straight edges with RGB axis lock & closed-loop detection' },
+      { id: 'line', name: 'Line', key: 'L', desc: 'Draw straight edges with RGB axis lock & closed-loop detection', section: 'Lines & Shapes' },
       { id: 'rect', name: 'Rectangle', key: 'R', desc: '2-corner rectangle on ground or any planar face' },
       { id: 'rot_rect', name: 'Rotated Rect', key: 'Shift+R', desc: '3-click angled rectangle at any orientation' },
+      { id: 'rounded_rect', name: 'Rounded Rect', key: '', desc: 'Rectangle with parametric corner radius' },
       { id: 'circle', name: 'Circle', key: 'C', desc: 'Center + radius circle on ground or any face' },
       { id: 'polygon', name: 'Polygon', key: 'Shift+C', desc: 'Regular N-sided polygon (type 6s, 8s, etc.)' },
       { id: 'arc', name: 'Arc', key: 'A', desc: '2-Point, 3-Point, or Center-Point arc' },
       { id: 'spline', name: 'Spline', key: 'K', desc: 'Smooth Catmull-Rom cubic spline curve' },
       { id: 'slot', name: 'Slot', key: '', desc: 'Straight or arc stadium slot, extrudable via Push/Pull' },
-      { id: 'ellipse', name: 'Ellipse', key: '', desc: 'Interactive 2D ellipse sketch' },
-      { id: 'rounded_rect', name: 'Rounded Rect', key: '', desc: 'Rectangle with parametric corner radius' },
-    ],
-  },
-  {
-    id: 'grp-sketch-mod',
-    label: 'Sketch',
-    icon: 'offset',
-    tools: [
-      { id: 'offset', name: 'Offset', key: 'F', desc: 'Offset any 2D sketch or face loop inward or outward' },
-      { id: 'sketch_fillet', name: '2D Fillet / Chamfer', key: '', desc: 'Round or bevel corners of a 2D sketch loop' },
-      { id: 'mirror_2d', name: 'Mirror 2D', key: '', desc: 'Mirror active 2D sketch across U/V axis or line' },
-      { id: 'sketch_pattern', name: 'Sketch Pattern', key: '', desc: 'Linear grid or circular array of a 2D sketch' },
-      { id: 'construction_toggle', name: 'Construction Toggle', key: '', desc: 'Toggle sketch between solid profile and dashed guide' },
-      { id: 'constraints', name: 'Sketch Constraints', key: '', desc: 'Horizontal, Vertical, Equal, Parallel, Perpendicular, Concentric, Fix' },
-      { id: 'project_intersect', name: 'Project / Intersect', key: '', desc: 'Project 3D part face boundary onto active sketch plane' },
+      { id: 'ellipse', name: 'Ellipse', key: '', desc: 'Ellipse on ground or any face' },
+      { id: 'offset', name: 'Offset', key: 'F', desc: 'Offset any sketch profile or face loop inward or outward', section: 'Edit & Constrain' },
+      { id: 'sketch_fillet', name: 'Corner Fillet / Chamfer', key: '', desc: 'Round or bevel corners of a sketch profile' },
+      { id: 'mirror_2d', name: 'Mirror Profile', key: '', desc: 'Mirror active sketch profile across U/V axis or line' },
+      { id: 'sketch_pattern', name: 'Profile Pattern', key: '', desc: 'Linear grid or circular array of a sketch profile' },
+      { id: 'construction_toggle', name: 'Construction Guide', key: '', desc: 'Toggle sketch between solid profile and dashed guide' },
+      { id: 'constraints', name: 'Constraints', key: '', desc: 'Horizontal, Vertical, Equal, Parallel, Perpendicular, Concentric, Fix' },
+      { id: 'project_intersect', name: 'Project Edge', key: '', desc: 'Project a part face boundary onto the active sketch plane' },
     ],
   },
   {
     id: 'grp-create3d',
-    label: 'Create 3D',
+    label: 'Build',
     icon: 'push_pull',
     tools: [
       { id: 'push_pull', name: 'Push / Pull', key: 'P', desc: 'Extrude, Join, Cut, or create New Part from any face or sketch' },
-      { id: 'follow_me', name: 'Follow Me / Sweep', key: 'Shift+F', desc: 'Sweep a 2D profile along a 3D line/arc/spline path' },
-      { id: 'revolve', name: 'Revolve', key: '', desc: 'Revolve a closed 2D profile around an axis (up to 360°)' },
-      { id: 'loft', name: 'Loft', key: '', desc: 'Blend smoothly between 2 or more 2D sketch profiles' },
-      { id: 'text_tool', name: 'Text / 3D Text', key: '', desc: 'Place 2D callout labels or extruded 3D text geometry' },
+      { id: 'follow_me', name: 'Follow Me / Sweep', key: 'Shift+F', desc: 'Sweep a profile along a line/arc/spline path' },
+      { id: 'revolve', name: 'Revolve', key: '', desc: 'Revolve a closed profile around an axis (up to 360°)' },
+      { id: 'loft', name: 'Loft', key: '', desc: 'Blend smoothly between 2 or more sketch profiles' },
+      { id: 'text_tool', name: 'Text', key: '', desc: 'Place callout labels or extruded solid text' },
     ],
   },
   {
     id: 'grp-solid-mod',
-    label: 'Modify 3D',
+    label: 'Modify',
     icon: 'fillet',
     tools: [
       { id: 'fillet', name: 'Fillet', key: 'G', desc: 'Round real B-Rep edges with exact radius' },
@@ -88,9 +82,9 @@ export const TOOL_GROUPS = [
     tools: [
       { id: 'move', name: 'Move / Copy', key: 'M', desc: 'Magnetic RGB axis move, Ctrl Copy, linked replicas, 3x / /3 arrays' },
       { id: 'rotate', name: 'Rotate', key: 'Q', desc: '3-click protractor rotate with exact angle typing' },
-      { id: 'scale', name: 'Scale / Mirror', key: 'S', desc: '26-handle 3D cage, target dimension, or -1 mirror' },
-      { id: 'mirror_3d', name: 'Mirror 3D', key: '', desc: 'Mirror selected part(s) across X/Y/Z or custom plane' },
-      { id: 'pattern_3d', name: 'Pattern 3D', key: '', desc: 'Linear, Circular, or Path 3D part arrays' },
+      { id: 'scale', name: 'Scale / Mirror', key: 'S', desc: '26-handle scale cage, target dimension, or -1 mirror' },
+      { id: 'mirror_3d', name: 'Mirror', key: '', desc: 'Mirror selected part(s) across X/Y/Z or custom plane' },
+      { id: 'pattern_3d', name: 'Pattern', key: '', desc: 'Linear, Circular, or Path part arrays' },
       { id: 'align', name: 'Align', key: '', desc: 'Snap source face of Part A flush onto target face of Part B' },
       { id: 'assemblies', name: 'Assemblies & Mates', key: '', desc: 'Group parts & test Rigid, Revolute (hinge), and Slider mates' },
     ],
@@ -113,10 +107,10 @@ export const TOOL_GROUPS = [
     label: 'I/O & Sheets',
     icon: 'drawings',
     tools: [
-      { id: 'dxf_svg', name: 'DXF / SVG I/O', key: '', desc: 'Import 2D DXF/SVG as sketches or export faces/projections for CNC' },
+      { id: 'dxf_svg', name: 'DXF / SVG I/O', key: '', desc: 'Import DXF/SVG as sketches or export faces/projections for CNC' },
       { id: 'mesh_slicer', name: 'Mesh & Slicer', key: '', desc: 'Import STL/OBJ/3MF meshes or send 3MF/STL directly to your slicer' },
       { id: 'parameters', name: 'Parameters & Configs', key: '', desc: 'Named variables, math expressions, and switchable configurations' },
-      { id: 'drawings', name: '2D Shop Drawings', key: '', desc: 'Auto orthographic Top/Front/Right/Iso sheets, BOM & SVG/PDF print' },
+      { id: 'drawings', name: 'Shop Drawings', key: '', desc: 'Auto orthographic Top/Front/Right/Iso sheets, BOM & SVG/PDF print' },
     ],
   },
 ];
@@ -212,7 +206,26 @@ export function renderToolbar() {
     const list = document.createElement('div');
     list.className = 'cad-dd-list';
 
+    if (g.columns === 2) {
+      list.classList.add('cad-dd-list-cols');
+      panel.classList.add('cad-dropdown-wide');
+    }
+    let curSection = null;
+    let sectionList = list;
     for (const t of g.tools) {
+      if (t.section && t.section !== curSection) {
+        curSection = t.section;
+        const sec = document.createElement('div');
+        sec.className = 'cad-flyout-section';
+        sec.textContent = t.section;
+        list.appendChild(sec);
+        if (g.columns === 2) {
+          sectionList = document.createElement('div');
+          sectionList.className = 'cad-dd-sublist';
+          sectionList.dataset.section = t.section;
+          list.appendChild(sectionList);
+        }
+      }
       const isPinned = pinnedTools.includes(t.id);
       const row = document.createElement('div');
       row.className = 'cad-dd-item' + (t.id === currentTool ? ' active' : '');
@@ -245,7 +258,7 @@ export function renderToolbar() {
 
       row.appendChild(mainBtn);
       row.appendChild(pinBtn);
-      list.appendChild(row);
+      sectionList.appendChild(row);
     }
 
     panel.appendChild(list);
@@ -332,7 +345,7 @@ export const LEFT_DOCK = [
 ];
 
 export const TOP_RIBBON = [
-  { label: '3D Create', tools: [
+  { label: 'Build', tools: [
     { id: 'push_pull', featured: true, shortLabel: 'Push/Pull' }, { id: 'follow_me' }, { id: 'revolve' }, { id: 'loft' }, { id: 'text_tool' },
   ] },
   { label: 'Modify', tools: [

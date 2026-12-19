@@ -1592,3 +1592,26 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn.cc-ribbon
 .fc-use-max { border-color: #ef4444 !important; color: #b91c1c !important; font-weight: 700; white-space: nowrap; }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .fc-hint { color: #fecaca; background: rgba(239, 68, 68, 0.18); }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .fc-use-max { color: #fecaca !important; }
+
+/* v0.1.12: unified Draw dropdown with section subheaders (2-column, compact) */
+.cad-dropdown-panel.cad-dropdown-wide { width: 560px; max-width: calc(100vw - 20px); }
+.cad-dd-list.cad-dd-list-cols { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr; grid-auto-flow: column; gap: 4px 10px; align-items: start; }
+.cad-dd-list-cols .cad-dd-sublist { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cad-flyout-section {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+  padding: 6px 8px 3px;
+  border-top: 1px solid #e2e8f0;
+  margin-top: 2px;
+}
+.cad-dd-list-cols .cad-flyout-section { border-top: 0; margin-top: 0; padding-top: 2px; }
+.cad-dd-list-cols .cad-dd-desc { display: none; }
+.cad-dd-list-cols .cad-dd-main { padding: 4px 2px; }
+@media (max-width: 640px) {
+  .cad-dropdown-panel.cad-dropdown-wide { width: 300px; }
+  .cad-dd-list.cad-dd-list-cols { grid-template-columns: 1fr; }
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-flyout-section { color: var(--muted, #94a3b8); border-top-color: var(--th-border, #334155); }
