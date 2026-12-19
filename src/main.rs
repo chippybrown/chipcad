@@ -8,6 +8,7 @@ mod catalog;
 mod projects;
 mod skp;
 mod polypipe;
+mod joinery;
 
 use std::env;
 use std::fs;
@@ -616,6 +617,26 @@ struct AlignReq {
 }
 
 #[derive(Deserialize)]
+struct JoineryReq {
+    joint_type: String,
+    host_id: String,
+    mating_id: String,
+    #[serde(default)]
+    glue_clearance: Option<f64>,
+    #[serde(default)]
+    depth: Option<f64>,
+    #[serde(default)]
+    dogbones: Option<bool>,
+    #[serde(default)]
+    bit_diameter: Option<f64>,
+    #[serde(default)]
+    tab_count: Option<usize>,
+    #[serde(default)]
+    contact_axis: Option<usize>,
+    #[serde(default)]
+    preview: Option<bool>,
+}
+
 struct WoodworkJointReq {
     joint_type: String,
     part_a_id: String,
@@ -1157,6 +1178,29 @@ fn handle_request(
                 &body.corner_points,
             ) {
                 Ok(ids) => json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/joinery") => {
+            let body: JoineryReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.joinery(
+                &body.joint_type,
+                &body.host_id,
+                &body.mating_id,
+                body.glue_clearance.unwrap_or(0.254),
+                body.depth.unwrap_or(6.35),
+                body.dogbones.unwrap_or(true),
+                body.bit_diameter.unwrap_or(6.35),
+                body.tab_count.unwrap_or(3),
+                body.contact_axis,
+                body.preview.unwrap_or(false),
+            ) {
+                Ok(v) => json_ok(&v),
                 Err(e) => json_err(400, e),
             }
         }
@@ -1729,7 +1773,7 @@ fn handle_request(
                                 *through = v;
                             }
                         }
-                        PartOp::Transform { .. } | PartOp::Scale { .. } | PartOp::Shell { .. } | PartOp::HoleWizard { .. } | PartOp::Draft { .. } | PartOp::DirectFaceEdit { .. } | PartOp::Mirror { .. } | PartOp::Thread { .. } | PartOp::RibEmboss { .. } => {}
+                        PartOp::Transform { .. } | PartOp::Scale { .. } | PartOp::Shell { .. } | PartOp::HoleWizard { .. } | PartOp::Draft { .. } | PartOp::DirectFaceEdit { .. } | PartOp::Mirror { .. } | PartOp::Thread { .. } | PartOp::RibEmboss { .. } | PartOp::Joinery { .. } => {}
                         PartOp::Fillet { radius, .. } => {
                             if let Some(v) = body.radius {
                                 *radius = v;

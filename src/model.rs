@@ -374,6 +374,26 @@ pub enum PartOp {
         normal: [f64; 3],
         depth: f64,
     },
+    /// CC-95: Click-a-Seam cabinet joinery (dado / rabbet / tab & slot) recorded as one History step.
+    Joinery {
+        id: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        joint_type: String,
+        #[serde(default)]
+        role: String,
+        #[serde(default)]
+        glue_clearance: f64,
+        #[serde(default)]
+        depth: f64,
+        #[serde(default)]
+        dogbones: bool,
+        #[serde(default)]
+        bit_diameter: f64,
+        #[serde(default)]
+        tools: Vec<crate::joinery::JoineryTool>,
+    },
 }
 
 impl PartOp {
@@ -394,6 +414,7 @@ impl PartOp {
             PartOp::Mirror { id, .. } => id,
             PartOp::Thread { id, .. } => id,
             PartOp::RibEmboss { id, .. } => id,
+            PartOp::Joinery { id, .. } => id,
         }
     }
 }
@@ -2870,6 +2891,7 @@ fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
         PartOp::RibEmboss { mode, shape, plane_origin, u_axis, v_axis, normal, depth, .. } => {
             ops_v014::apply_rib_emboss_op(body, mode, shape, *plane_origin, *u_axis, *v_axis, *normal, *depth)
         }
+        PartOp::Joinery { tools, .. } => crate::joinery::apply_joinery_tools(body, tools),
     }
 }
 
