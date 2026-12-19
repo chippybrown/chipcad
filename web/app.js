@@ -1,6 +1,7 @@
 import * as THREE from '/vendor/three.module.min.js';
 import { initToolbar, syncActiveToolInToolbar } from '/toolbar.js';
 import { initV014, evalParamExpressionSync } from '/v014.js';
+import { parse3mf, soupToBinaryStl, bytesToBase64 } from '/threemf.js';
 let v014Ctrl = null;
 let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
@@ -6448,7 +6449,54 @@ fileImportStep.onchange = async () => {
   const file = fileImportStep.files[0];
   fileImportStep.value = '';
   if (!file) return;
+  await importCadFile(file);
+};
+
+// ---- v0.1.8: unified import for STEP / 3MF / STL / OBJ (picker + drag & drop) ----
+async function importMeshBytes(name, bytes) {
+  return apiCall('/api/import/mesh', {
+    method: 'POST',
+    body: { name, data_base64: bytesToBase64(bytes) },
+  });
+}
+
+async function importCadFile(file) {
+  const lower = file.name.toLowerCase();
+  const stem = file.name.replace(/\.[^.]+$/, '');
   showToast(`Importing ${file.name}...`);
+  try {
+    if (lower.endsWith('.3mf')) {
+      const parsed = await parse3mf(await file.arrayBuffer());
+      let count = 0;
+      for (const part of parsed.parts) {
+        const nm = parsed.parts.length === 1 ? stem : `${stem} - ${part.name}`;
+        const stl = soupToBinaryStl(part.positions, nm);
+        const res = await importMeshBytes(`${nm}.stl`, stl);
+        if (res) count++;
+      }
+      if (count) {
+        const unitNote = parsed.unit !== 'millimeter' ? ` (${parsed.unit} converted to mm)` : '';
+        showToast(`Imported ${count} part(s) from ${file.name}${unitNote}`);
+        fitView();
+      }
+      return;
+    }
+    if (lower.endsWith('.stl') || lower.endsWith('.obj')) {
+      const res = await importMeshBytes(file.name, new Uint8Array(await file.arrayBuffer()));
+      if (res) {
+        showToast(`Imported mesh "${file.name}"`);
+        fitView();
+      }
+      return;
+    }
+    if (!(lower.endsWith('.step') || lower.endsWith('.stp'))) {
+      showToast(`Unsupported file type: ${file.name}. Use .step, .stp, .3mf, .stl, or .obj.`, true);
+      return;
+    }
+  } catch (err) {
+    showToast(`Could not import ${file.name}: ${err.message}`, true);
+    return;
+  }
   const text = await file.text();
   const res = await apiCall(`/api/import/step?name=${encodeURIComponent(file.name)}`, {
     method: 'POST',
@@ -6459,7 +6507,27 @@ fileImportStep.onchange = async () => {
     showToast(`Imported ${res.ids?.length || 1} part(s) from ${file.name}`);
     fitView();
   }
-};
+}
+
+// Drag & drop CAD files onto the 3D viewport
+(() => {
+  const wrap = document.getElementById('viewport-wrap') || document.body;
+  const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+  wrap.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  wrap.addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const files = Array.from(e.dataTransfer.files || []);
+    for (const f of files) await importCadFile(f);
+  });
+  // Stop the browser from navigating away if a file is dropped elsewhere
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => { if (hasFiles(e)) e.preventDefault(); });
+})();
 
 // Save / Load Project JSON
 document.getElementById('btn-save-proj').onclick = () => {
@@ -8590,6 +8658,7 @@ async function handleV013Vcb(raw) {
 // ============================================================================
 window.ChipCAD = {
   THREE,
+  importCadFile,
   scene,
   camera,
   controls,

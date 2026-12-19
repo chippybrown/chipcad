@@ -1425,10 +1425,10 @@ function openDxfSvgHud() {
 
 // ---- 29. MESH IMPORT (STL / OBJ) & SEND TO SLICER ----
 function openMeshSlicerHud() {
-  bridge.setHint('Mesh Import & Slicer: Import STL/OBJ meshes or send 3MF/STL directly to your 3D print slicer.');
+  bridge.setHint('Mesh Import & Slicer: Import STL/OBJ/3MF meshes or send 3MF/STL directly to your 3D print slicer.');
   showHud('Mesh Import & Slicer', `
-    <div class="hud-label">Import STL (Binary/ASCII) or OBJ</div>
-    <input id="v-mesh-file" type="file" accept=".stl,.obj" class="v-in"/>
+    <div class="hud-label">Import STL (Binary/ASCII), OBJ, or 3MF</div>
+    <input id="v-mesh-file" type="file" accept=".stl,.obj,.3mf" class="v-in"/>
     <div class="sp-sep"></div>
     <div class="hud-label">Send to 3D Print Slicer</div>
     <div class="hud-row">
@@ -1440,6 +1440,10 @@ function openMeshSlicerHud() {
     document.getElementById('v-mesh-file').onchange = async (e) => {
       const f = e.target.files?.[0];
       if (!f) return;
+      if (/\.3mf$/i.test(f.name) && window.ChipCAD?.importCadFile) {
+        await window.ChipCAD.importCadFile(f);
+        return;
+      }
       const buf = await f.arrayBuffer();
       const bytes = new Uint8Array(buf);
       let bin = '';

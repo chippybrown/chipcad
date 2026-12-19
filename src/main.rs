@@ -23,6 +23,7 @@ const EMBED_ICONS: &str = include_str!("../web/icons.js");
 const EMBED_TOOLBAR: &str = include_str!("../web/toolbar.js");
 const EMBED_V014: &str = include_str!("../web/v014.js");
 const EMBED_INFERENCE: &str = include_str!("../web/inference.js");
+const EMBED_THREEMF: &str = include_str!("../web/threemf.js");
 const EMBED_THREE: &str = include_str!("../web/vendor/three.module.min.js");
 const EMBED_ORBIT: &str = include_str!("../web/vendor/OrbitControls.js");
 
@@ -171,6 +172,7 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         "/toolbar.js" => Some(("toolbar.js", "application/javascript; charset=utf-8", EMBED_TOOLBAR)),
         "/v014.js" => Some(("v014.js", "application/javascript; charset=utf-8", EMBED_V014)),
         "/inference.js" => Some(("inference.js", "application/javascript; charset=utf-8", EMBED_INFERENCE)),
+        "/threemf.js" => Some(("threemf.js", "application/javascript; charset=utf-8", EMBED_THREEMF)),
         "/vendor/three.module.min.js" => Some((
             "vendor/three.module.min.js",
             "application/javascript; charset=utf-8",

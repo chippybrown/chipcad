@@ -114,7 +114,7 @@ export const TOOL_GROUPS = [
     icon: 'drawings',
     tools: [
       { id: 'dxf_svg', name: 'DXF / SVG I/O', key: '', desc: 'Import 2D DXF/SVG as sketches or export faces/projections for CNC' },
-      { id: 'mesh_slicer', name: 'Mesh & Slicer', key: '', desc: 'Import STL/OBJ meshes or send 3MF/STL directly to your slicer' },
+      { id: 'mesh_slicer', name: 'Mesh & Slicer', key: '', desc: 'Import STL/OBJ/3MF meshes or send 3MF/STL directly to your slicer' },
       { id: 'parameters', name: 'Parameters & Configs', key: '', desc: 'Named variables, math expressions, and switchable configurations' },
       { id: 'drawings', name: '2D Shop Drawings', key: '', desc: 'Auto orthographic Top/Front/Right/Iso sheets, BOM & SVG/PDF print' },
     ],
