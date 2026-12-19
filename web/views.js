@@ -607,6 +607,7 @@ function init(C) {
       axes: axesOn(),
       section: window.ChipCADSection ? window.ChipCADSection.capture() : undefined,
       isolateFade: C.getIsolateState ? C.getIsolateState().fade : undefined,
+      explode: window.ChipCADExplode ? window.ChipCADExplode.capture() : undefined,
     };
   }
 
@@ -678,6 +679,8 @@ function init(C) {
     if (typeof v.isolateFade === 'number' && Number.isFinite(v.isolateFade) && C.setIsolateFade) { C.setIsolateFade(v.isolateFade); syncIsolateUi(); }
     if (v.section && window.ChipCADSection) { try { window.ChipCADSection.restore(v.section); } catch (_) {} }
     else if (!v.section && window.ChipCADSection && window.ChipCADSection.getState().enabled) { try { window.ChipCADSection.setEnabled(false); } catch (_) {} }
+    // Exploded View: scenes saved before it existed restore as assembled (explode off).
+    if (window.ChipCADExplode) { try { window.ChipCADExplode.restore(v.explode || null); } catch (_) {} }
     if (v.camera && Array.isArray(v.camera.position) && Array.isArray(v.camera.target)) {
       animateCamera(new THREE.Vector3().fromArray(v.camera.position), new THREE.Vector3().fromArray(v.camera.target),
         Array.isArray(v.camera.up) ? new THREE.Vector3().fromArray(v.camera.up) : new THREE.Vector3(0, 0, 1));
