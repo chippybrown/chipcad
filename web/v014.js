@@ -2328,6 +2328,11 @@ function sync2DLabels() {
     el.style.left = screen.x + 'px';
     el.style.top = screen.y + 'px';
     el.textContent = l.text;
+    // View panel: expose the 3D anchor (and optional normal) for solid back-side occlusion
+    if (Array.isArray(l.point)) { el.dataset.lx = l.point[0]; el.dataset.ly = l.point[1]; el.dataset.lz = l.point[2]; }
+    { const pid = l.partId ?? l.part_id; if (pid != null) el.dataset.partId = pid; else delete el.dataset.partId;
+      const pids = l.partIds ?? l.part_ids; if (Array.isArray(pids)) el.dataset.partIds = pids.join(','); else delete el.dataset.partIds; }
+    if (Array.isArray(l.normal)) { el.dataset.nx = l.normal[0]; el.dataset.ny = l.normal[1]; el.dataset.nz = l.normal[2]; }
     labelGroup.appendChild(el);
   }
 }

@@ -1,0 +1,746 @@
+// ChipCAD — compact View panel under the ViewCube:
+// Labels / Measurements / Hide Back Labels / Grid / Axes toggles,
+// solid-object raycast occlusion for back-side labels, camera presets, and Saved Views.
+
+const LS_KEY = 'chipcad.viewPanel';
+
+function boot() {
+  const C = window.ChipCAD;
+  if (!C || !C.THREE || !C.scene) { setTimeout(boot, 60); return; }
+  init(C);
+}
+
+function loadLocal() {
+  try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}') || {}; } catch (_) { return {}; }
+}
+
+function init(C) {
+  const THREE = C.THREE;
+  const camera = C.camera, controls = C.controls;
+  const nav = document.querySelector('.nav-widget');
+  const ring = nav && nav.querySelector('.viewcube-ring');
+  if (!nav || !ring) return;
+
+  const saved = loadLocal();
+  const view = {
+    labels: saved.labels !== false,
+    measurements: saved.measurements !== false,
+    hideBack: saved.hideBack !== false,
+    collapsed: !!saved.collapsed,
+  };
+  function persistLocal() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ labels: view.labels, measurements: view.measurements, hideBack: view.hideBack, collapsed: view.collapsed })); } catch (_) {}
+  }
+
+  // ---------------- Panel DOM ----------------
+  const EYE_ON = '<svg class="cvp-eye" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const EYE_OFF = '<svg class="cvp-eye cvp-eye-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  const panel = document.createElement('div');
+  panel.id = 'cv-view-panel';
+  panel.className = 'cv-view-panel';
+  panel.setAttribute('aria-label', 'View options');
+  panel.innerHTML = [
+    '<div class="cvp-head">',
+    '  <span class="cvp-title">View</span>',
+    '  <button type="button" class="cvp-collapse" id="cvp-collapse" title="Collapse / expand View panel">&#9662;</button>',
+    '</div>',
+    '<div class="cvp-body" id="cvp-body">',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="labels" title="Labels: show or hide all part labels / callouts (click to toggle)"><span class="cvp-name">Labels</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="measurements" title="Measurements: show or hide dimension lines and measurement badges (click to toggle)"><span class="cvp-name">Measurements</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="hideBack" title="Hide Back Labels: hide labels whose anchor is behind solid parts (click to toggle)"><span class="cvp-name">Hide Back Labels</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="grid" title="Grid: show or hide the grid (click to toggle)"><span class="cvp-name">Grid</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="axes" title="Origin Axes: show or hide the origin axes (click to toggle)"><span class="cvp-name">Origin Axes</span><span class="cvp-eye-wrap"></span></div>',
+        '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="edges" title="Edges: show or hide part edge lines (click to toggle)"><span class="cvp-name">Edges</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-display" id="cvp-display">',
+    '  <div class="cvp-display-head" id="cvp-display-toggle" title="Show / hide display settings (synced with Settings)"><span class="cvp-subtitle">Display</span><span class="cvp-display-caret" id="cvp-display-caret">&#9662;</span></div>',
+    '  <div class="cvp-display-body" id="cvp-display-body">',
+    '    <div class="cvp-disp-row"><span class="cvp-disp-lbl">Mode</span><span class="cvp-seg"><button type="button" data-cv-dmode="colors" title="Colors: flat part colors">Colors</button><button type="button" data-cv-dmode="materials" title="Materials: wood / material textures">Materials</button></span></div>',
+    '    <div class="cvp-disp-row" title="Viewport Background: Dark to Light (same as Settings)"><span class="cvp-disp-lbl">Backgr.</span><span class="cvp-bg-swatch" id="cvp-bg-swatch"></span><input type="range" id="cvp-bg" min="0" max="100" step="1" aria-label="Viewport background darkness"></div>',
+    '  </div>',
+    '</div>',
+'<div class="cvp-presets" aria-label="Camera presets">',
+    '  <button type="button" data-cv-view="iso" title="Isometric view">Iso</button>',
+    '  <button type="button" data-cv-view="front" title="Front view">Front</button>',
+    '  <button type="button" data-cv-view="back" title="Back view">Back</button>',
+    '  <button type="button" data-cv-view="left" title="Left view">Left</button>',
+    '  <button type="button" data-cv-view="right" title="Right view">Right</button>',
+    '  <button type="button" data-cv-view="top" title="Top view">Top</button>',
+    '  <button type="button" data-cv-view="fit" title="Fit all parts in view" class="cvp-fit">Fit All</button>',
+    '</div>',
+    '<div class="cvp-isolate hidden" id="cvp-isolate">',
+    '  <div class="cvp-iso-head"><span class="cvp-subtitle">Isolate Fade</span><button type="button" class="cvp-uniso" id="cvp-uniso" title="Unisolate: show all parts again">Unisolate</button></div>',
+    '  <div class="cvp-iso-row"><span class="cvp-iso-lbl">Others:</span><input type="range" id="cvp-iso-fade" min="0" max="100" step="1" value="12" title="How surrounding parts are shown while isolated: 0% Hidden, 1-15% Skeleton, 16-99% Ghost, 100% Solid"><span class="cvp-iso-val" id="cvp-iso-val">Skeleton 12%</span></div>',
+    '</div>',
+    '<div class="cvp-sep"></div>',
+    '<div class="cvp-saved-head">',
+    '  <span class="cvp-subtitle">Scenes</span>',
+    '  <button type="button" class="cvp-save" id="cvp-save" title="Capture the current camera, eye toggles and part visibility as a new scene">+ Capture</button>',
+    '</div>',
+    '<div class="cvp-save-form hidden" id="cvp-save-form">',
+    '  <input type="text" id="cvp-save-name" maxlength="40" placeholder="Scene name" autocomplete="off" spellcheck="false">',
+    '  <button type="button" id="cvp-save-ok" title="Save scene">&#10003;</button>',
+    '  <button type="button" id="cvp-save-cancel" title="Cancel">&times;</button>',
+    '</div>',
+    '<div class="cvp-saved-list" id="cvp-saved-list"></div>',
+    '</div>',
+  ].join('\n');
+  ring.insertAdjacentElement('afterend', panel);
+  // Keep pointer/wheel events inside the panel from reaching the 3D camera controls.
+  for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'wheel', 'dblclick', 'contextmenu']) {
+    panel.addEventListener(ev, (e) => e.stopPropagation());
+  }
+
+  const $ = (id) => document.getElementById(id);
+  function gridOn() { return C.getPrefs ? C.getPrefs().showGrid !== false : true; }
+  function axesOn() { return C.getPrefs ? C.getPrefs().showAxes !== false : true; }
+  function edgesOn() { return C.getPrefs ? C.getPrefs().showEdges !== false : true; }
+  function displayMode() { return C.getPrefs ? (C.getPrefs().displayMode || 'colors') : 'colors'; }
+  function bgValue() { const v = Number(C.getPrefs ? C.getPrefs().bgBrightness : 65); return Number.isFinite(v) ? v : 65; }
+  let displayOpen = false;
+  try { displayOpen = localStorage.getItem('chipcad.viewDisplayOpen') === '1'; } catch (_) {}
+  function syncDisplayUi() {
+    const box = $('cvp-display');
+    if (!box) return;
+    box.classList.toggle('open', displayOpen);
+    $('cvp-display-caret').innerHTML = displayOpen ? '&#9662;' : '&#9656;';
+    panel.querySelectorAll('[data-cv-dmode]').forEach(b => b.classList.toggle('active', b.dataset.cvDmode === displayMode()));
+    const sl = $('cvp-bg');
+    if (sl && document.activeElement !== sl && sl.value !== String(bgValue())) sl.value = String(bgValue());
+    const sw = $('cvp-bg-swatch');
+    if (sw) {
+      const wrap = document.querySelector('.viewport-wrap');
+      const bg = wrap ? getComputedStyle(wrap).backgroundColor : '';
+      if (bg && sw.style.background !== bg) sw.style.background = bg;
+    }
+  }
+
+  function applyMeasurementsVisibility() {
+    const g = C.getDimsGroup && C.getDimsGroup();
+    if (g && g.visible !== view.measurements) g.visible = view.measurements;
+  }
+
+  function toggleState(k) {
+    if (k === 'labels') return view.labels;
+    if (k === 'measurements') return view.measurements;
+    if (k === 'hideBack') return view.hideBack;
+    if (k === 'grid') return gridOn();
+    if (k === 'axes') return axesOn();
+    if (k === 'edges') return edgesOn();
+    return true;
+  }
+
+  function syncUi() {
+    panel.querySelectorAll('[data-cv-toggle]').forEach(rowEl => {
+      const on = toggleState(rowEl.dataset.cvToggle);
+      rowEl.classList.toggle('off', !on);
+      rowEl.setAttribute('aria-checked', on ? 'true' : 'false');
+      const wrap = rowEl.querySelector('.cvp-eye-wrap');
+      const want = on ? 'on' : 'off';
+      if (wrap.dataset.state !== want) { wrap.innerHTML = on ? EYE_ON : EYE_OFF; wrap.dataset.state = want; }
+    });
+    panel.classList.toggle('collapsed', view.collapsed);
+    $('cvp-collapse').innerHTML = view.collapsed ? '&#9656;' : '&#9662;';
+    document.body.classList.toggle('cv-hide-labels', !view.labels);
+    document.body.classList.toggle('cv-hide-measures', !view.measurements);
+    applyMeasurementsVisibility();
+    syncDisplayUi();
+  }
+
+  function flipToggle(k) {
+    if (k === 'labels') view.labels = !view.labels;
+    else if (k === 'measurements') view.measurements = !view.measurements;
+    else if (k === 'hideBack') view.hideBack = !view.hideBack;
+    else if (k === 'grid') document.getElementById('toggle-grid')?.click();
+    else if (k === 'axes') document.getElementById('toggle-axes')?.click();
+    else if (k === 'edges') document.getElementById('toggle-edges')?.click();
+    persistLocal(); syncUi(); updateOcclusion(true);
+  }
+  panel.querySelectorAll('[data-cv-toggle]').forEach(rowEl => {
+    rowEl.addEventListener('click', () => flipToggle(rowEl.dataset.cvToggle));
+    rowEl.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flipToggle(rowEl.dataset.cvToggle); } });
+  });
+  $('cvp-display-toggle').addEventListener('click', () => {
+    displayOpen = !displayOpen;
+    try { localStorage.setItem('chipcad.viewDisplayOpen', displayOpen ? '1' : '0'); } catch (_) {}
+    syncDisplayUi();
+  });
+  panel.querySelectorAll('[data-cv-dmode]').forEach(b => b.addEventListener('click', () => {
+    const want = b.dataset.cvDmode;
+    if (displayMode() !== want) document.querySelector('[data-dmode="' + want + '"]')?.click();
+    syncDisplayUi();
+  }));
+  $('cvp-bg').addEventListener('input', (e) => {
+    const src = document.getElementById('bg-brightness');
+    if (src) { src.value = e.target.value; src.dispatchEvent(new Event('input', { bubbles: true })); }
+    syncDisplayUi();
+  });
+  $('cvp-collapse').addEventListener('click', () => { view.collapsed = !view.collapsed; persistLocal(); syncUi(); });
+
+  // ---------------- Camera presets ----------------
+  function sceneBounds() {
+    const box = new THREE.Box3();
+    const meshes = C.getPartMeshes ? C.getPartMeshes() : null;
+    if (meshes) {
+      for (const entry of meshes.values()) {
+        if (!entry.mesh || !entry.mesh.visible) continue;
+        entry.mesh.updateWorldMatrix(true, false);
+        box.expandByObject(entry.mesh);
+      }
+    }
+    if (box.isEmpty()) box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(100, 60, 20));
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    return { box, center, radius: Math.max(size.length() * 0.5, 25) };
+  }
+  function fitDistance(radius) {
+    const vFov = THREE.MathUtils.degToRad(camera.fov || 38);
+    const aspect = camera.aspect || 1;
+    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
+    return (radius / Math.sin(Math.min(vFov, hFov) / 2)) * 1.05;
+  }
+  const PRESETS = {
+    iso: [0.72, -0.78, 0.62],
+    front: [0, -1, 0],
+    back: [0, 1, 0],
+    left: [-1, 0, 0],
+    right: [1, 0, 0],
+    top: [0, 0, 1],
+  };
+  let camAnim = null;
+  function animateCamera(pos, target, up) {
+    camAnim = {
+      sp: camera.position.clone(), ep: pos.clone(),
+      st: controls.target.clone(), et: target.clone(),
+      su: camera.up.clone(), eu: (up || new THREE.Vector3(0, 0, 1)).clone().normalize(),
+      t0: performance.now(),
+    };
+  }
+  function stepCamera() {
+    if (!camAnim) return;
+    const t = Math.min(1, (performance.now() - camAnim.t0) / 380);
+    const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    camera.position.lerpVectors(camAnim.sp, camAnim.ep, e);
+    controls.target.lerpVectors(camAnim.st, camAnim.et, e);
+    camera.up.lerpVectors(camAnim.su, camAnim.eu, e).normalize();
+    camera.lookAt(controls.target);
+    controls.update();
+    if (t >= 1) { camAnim = null; updateOcclusion(true); }
+  }
+  controls.addEventListener('start', () => { camAnim = null; });
+
+  function goPreset(name) {
+    const { center, radius } = sceneBounds();
+    if (name === 'fit') {
+      const dir = camera.position.clone().sub(controls.target);
+      if (dir.lengthSq() < 1e-6) dir.set.apply(dir, PRESETS.iso);
+      dir.normalize();
+      animateCamera(center.clone().addScaledVector(dir, fitDistance(radius)), center, camera.up.clone());
+      return;
+    }
+    if (!PRESETS[name]) return;
+    const dir = new THREE.Vector3().fromArray(PRESETS[name]).normalize();
+    const up = name === 'top' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+    animateCamera(center.clone().addScaledVector(dir, fitDistance(radius)), center, up);
+  }
+  panel.querySelectorAll('[data-cv-view]').forEach(b => b.addEventListener('click', () => goPreset(b.dataset.cvView)));
+
+  // ---------------- Solid occlusion for labels ----------------
+  const raycaster = new THREE.Raycaster();
+  const _anchor = new THREE.Vector3();
+  const _dir = new THREE.Vector3();
+  const _n = new THREE.Vector3();
+  let lastOccKey = '';
+  let occStats = { total: 0, hidden: 0 };
+
+  function solidMeshes() {
+    const out = [];
+    const meshes = C.getPartMeshes ? C.getPartMeshes() : null;
+    if (meshes) {
+      for (const entry of meshes.values()) {
+        const m = entry.mesh;
+        if (m && m.visible && m.parent && !m.userData.cvIsoContext) out.push(m);
+      }
+    }
+    return out;
+  }
+
+  function anchorOccluded(anchor, meshes) {
+    _dir.copy(anchor).sub(camera.position);
+    const dist = _dir.length();
+    if (dist < 1e-6) return false;
+    _dir.divideScalar(dist);
+    raycaster.set(camera.position, _dir);
+    raycaster.near = 0;
+    raycaster.far = dist;
+    const hits = raycaster.intersectObjects(meshes, false);
+    for (const h of hits) {
+      const mats = Array.isArray(h.object.material) ? h.object.material : [h.object.material];
+      // See-through materials (e.g. glass) don't hide what's behind them.
+      if (mats.length && mats.every(mt => mt && mt.transparent && mt.opacity < 0.5)) continue;
+      return h.distance < dist - OCCLUSION_EPS;
+    }
+    return false;
+  }
+
+  function labelEls() {
+    const g = document.getElementById('v014-2d-labels');
+    return g ? Array.from(g.children) : [];
+  }
+
+  function updateOcclusion(force) {
+    const els = labelEls();
+    if (!els.length) { occStats = { total: 0, hidden: 0 }; return; }
+    if (!force) {
+      const key = camera.position.x.toFixed(3) + ',' + camera.position.y.toFixed(3) + ',' + camera.position.z.toFixed(3) + '|' +
+        camera.quaternion.x.toFixed(4) + ',' + camera.quaternion.y.toFixed(4) + ',' + camera.quaternion.z.toFixed(4) + '|' +
+        view.labels + view.hideBack + '|' + els.length;
+      if (key === lastOccKey) return;
+      lastOccKey = key;
+    }
+    let hidden = 0;
+    const active = view.labels && view.hideBack;
+    const meshes = active ? solidMeshes() : [];
+    for (const el of els) {
+      let occ = false;
+      if (active && el.dataset.lx !== undefined) {
+        _anchor.set(Number(el.dataset.lx), Number(el.dataset.ly), Number(el.dataset.lz));
+        if (el.dataset.nx !== undefined) {
+          _n.set(Number(el.dataset.nx), Number(el.dataset.ny), Number(el.dataset.nz));
+          if (_n.lengthSq() > 1e-9 && _n.dot(_dir.copy(_anchor).sub(camera.position)) > 0) occ = true; // faces away
+        }
+        if (!occ) occ = anchorOccluded(_anchor, meshes);
+      }
+      if (el.classList.contains('cv-occluded') !== occ) el.classList.toggle('cv-occluded', occ);
+      if (occ) hidden++;
+    }
+    occStats = { total: els.length, hidden };
+  }
+
+  // The label layer is rebuilt every animation frame by v0.1.4; re-apply occlusion right
+  // after each rebuild (microtask, before paint) so hidden labels never flash.
+  const labelRoot = document.getElementById('v014-2d-labels');
+  if (labelRoot) {
+    new MutationObserver(() => { updateOcclusion(true); updateHiddenPartAnnotations(); }).observe(labelRoot, { childList: true });
+  }
+
+
+
+  // ---------------- Isolate Fade slider ----------------
+  function isoFadeLabel(f) {
+    if (f <= 0) return 'Hidden 0%';
+    if (f <= 15) return 'Skeleton ' + f + '%';
+    if (f >= 100) return 'Solid 100%';
+    return 'Ghost ' + f + '%';
+  }
+  const pill = document.createElement('div');
+  pill.id = 'cv-iso-pill';
+  pill.className = 'cv-iso-pill hidden';
+  pill.innerHTML = '<span class="cv-iso-pill-text" id="cv-iso-pill-text">Isolated</span><button type="button" id="cv-iso-pill-btn" title="Unisolate: restore the visibility from before Isolate">Unisolate</button>';
+  document.getElementById('viewport-wrap')?.appendChild(pill);
+  for (const ev of ['pointerdown', 'mousedown', 'wheel', 'dblclick']) pill.addEventListener(ev, (e) => e.stopPropagation());
+  async function doUnisolate() {
+    if (C.unisolate) await C.unisolate();
+    syncIsolateUi();
+    ownerCache.sig = '';
+    updateHiddenPartAnnotations();
+  }
+  pill.querySelector('#cv-iso-pill-btn').addEventListener('click', doUnisolate);
+
+  function syncIsolateUi() {
+    const st = C.getIsolateState ? C.getIsolateState() : null;
+    const box = $('cvp-isolate');
+    if (!box) return;
+    const active = !!(st && st.active);
+    box.classList.toggle('hidden', !active);
+    pill.classList.toggle('hidden', !active);
+    if (active) $('cv-iso-pill-text').textContent = 'Isolated: ' + (st.name || 'part');
+    if (st) {
+      const sl = $('cvp-iso-fade');
+      if (document.activeElement !== sl) sl.value = String(st.fade);
+      $('cvp-iso-val').textContent = isoFadeLabel(st.fade);
+    }
+  }
+  $('cvp-iso-fade')?.addEventListener('input', (e) => {
+    const f = Number(e.target.value);
+    $('cvp-iso-val').textContent = isoFadeLabel(f);
+    C.setIsolateFade && C.setIsolateFade(f);
+    ownerCache.sig = '';
+    updateHiddenPartAnnotations();
+  });
+  $('cvp-uniso')?.addEventListener('click', async () => {
+    if (C.unisolate) await C.unisolate();
+    syncIsolateUi();
+    ownerCache.sig = '';
+    updateHiddenPartAnnotations();
+  });
+
+  // ---------------- Hidden-part binding for labels & measurements ----------------
+  // Annotations follow the parts they belong to: explicit partId(s) if stored, otherwise the
+  // part(s) whose world bounding box (expanded by OWNER_TOL mm) is nearest to the anchor /
+  // dimension endpoints. When every owning part is hidden (e.g. Isolate), the annotation hides.
+  const OWNER_TOL = 35;
+  const OCCLUSION_EPS = 45;
+  let ownerCache = { sig: '', parts: [] };
+
+  function partBoxes() {
+    const st = C.getState();
+    const parts = (st && st.parts) || [];
+    const meshes = C.getPartMeshes ? C.getPartMeshes() : new Map();
+    const sig = parts.map(p => p.id + ':' + (p.visible ? 1 : 0) + ':' + (meshes.has(p.id) ? 1 : 0)).join(',') + '|' + (st && st.scene_meta && st.scene_meta.partHierarchy ? JSON.stringify(st.scene_meta.partHierarchy.hidden || {}) : '');
+    if (sig === ownerCache.sig) return ownerCache.parts;
+    const out = [];
+    for (const p of parts) {
+      let box = null;
+      if (Array.isArray(p.bbox_min) && Array.isArray(p.bbox_max)) {
+        box = new THREE.Box3(new THREE.Vector3().fromArray(p.bbox_min), new THREE.Vector3().fromArray(p.bbox_max));
+      } else {
+        const e = meshes.get(p.id);
+        if (e && e.mesh) { e.mesh.updateWorldMatrix(true, false); box = new THREE.Box3().setFromObject(e.mesh); }
+      }
+      if (!box || box.isEmpty()) continue;
+      const shown = !!p.visible && meshes.has(p.id) && meshes.get(p.id).mesh.visible !== false;
+      out.push({ id: String(p.id), name: p.name || '', box, shown });
+    }
+    ownerCache = { sig, parts: out };
+    lastOccKey = '';
+    return out;
+  }
+
+  function ownersOfPoint(pt, boxes) {
+    // returns array of part ids that own this point
+    let best = Infinity; const owners = [];
+    for (const pb of boxes) {
+      const d = pb.box.distanceToPoint(pt);
+      if (d > OWNER_TOL) continue;
+      if (d < best - 0.5) { best = d; owners.length = 0; owners.push(pb); }
+      else if (Math.abs(d - best) <= 0.5) owners.push(pb);
+    }
+    if (!owners.length) {
+      // nothing within tolerance: fall back to the single nearest part
+      let nb = null, nd = Infinity;
+      for (const pb of boxes) { const d = pb.box.distanceToPoint(pt); if (d < nd) { nd = d; nb = pb; } }
+      if (nb) owners.push(nb);
+    }
+    return owners;
+  }
+
+  function ownersVisible(owners) {
+    if (!owners.length) return true;
+    return owners.some(o => o.shown);
+  }
+
+  function explicitOwners(ids, boxes) {
+    const set = new Set(ids.map(String));
+    return boxes.filter(b => set.has(b.id));
+  }
+
+  const _p = new THREE.Vector3();
+  function labelHiddenByParts(el, boxes) {
+    if (!boxes.length || el.dataset.lx === undefined) return false;
+    if (!boxes.some(b => !b.shown)) return false; // everything visible: nothing to hide
+    let ids = null;
+    if (el.dataset.partIds) ids = el.dataset.partIds.split(',').filter(Boolean);
+    else if (el.dataset.partId !== undefined) ids = [el.dataset.partId];
+    if (ids && ids.length) {
+      const owners = explicitOwners(ids, boxes);
+      if (owners.length) return !ownersVisible(owners);
+    }
+    _p.set(Number(el.dataset.lx), Number(el.dataset.ly), Number(el.dataset.lz));
+    return !ownersVisible(ownersOfPoint(_p, boxes));
+  }
+
+  function dimHiddenByParts(d, boxes) {
+    if (!d || !boxes.length || !boxes.some(b => !b.shown)) return false;
+    const pid = d.partId ?? d.part_id;
+    const pids = d.partIds ?? d.part_ids;
+    const ids = Array.isArray(pids) ? pids : (pid != null ? [pid] : null);
+    if (ids && ids.length) {
+      const owners = explicitOwners(ids, boxes);
+      if (owners.length) return !ownersVisible(owners);
+    }
+    const pts = [];
+    if (d.p1 && d.p1.isVector3) pts.push(d.p1); else if (Array.isArray(d.p1)) pts.push(new THREE.Vector3().fromArray(d.p1));
+    if (d.p2 && d.p2.isVector3) pts.push(d.p2); else if (Array.isArray(d.p2)) pts.push(new THREE.Vector3().fromArray(d.p2));
+    if (d.radial && d.center && d.center.isVector3) pts.push(d.center);
+    if (!pts.length) return false;
+    // every endpoint's owning part(s) must still be visible
+    for (const pt of pts) if (!ownersVisible(ownersOfPoint(pt, boxes))) return true;
+    return false;
+  }
+
+  function updateHiddenPartAnnotations() {
+    const boxes = partBoxes();
+    for (const el of labelEls()) {
+      const hide = labelHiddenByParts(el, boxes);
+      if (el.classList.contains('cv-part-hidden') !== hide) el.classList.toggle('cv-part-hidden', hide);
+    }
+    const g = C.getDimsGroup && C.getDimsGroup();
+    const cache = new Map();
+    const dimHide = (d) => { if (!cache.has(d)) cache.set(d, dimHiddenByParts(d, boxes)); return cache.get(d); };
+    if (g) {
+      for (const ch of g.children) {
+        const d = ch.userData.cvPlacedDim;
+        let hide = false;
+        if (d) hide = dimHide(d);
+        else if (ch.userData.cvLivePartId != null && boxes.some(b => !b.shown)) {
+          const o = explicitOwners([ch.userData.cvLivePartId], boxes);
+          hide = o.length ? !ownersVisible(o) : false;
+        }
+        if (ch.visible === hide) ch.visible = !hide;
+      }
+    }
+    for (const el of document.querySelectorAll('.placed-dim-badge, .live-dim-pill')) {
+      let hide = false;
+      if (el._cvPlacedDim) hide = dimHide(el._cvPlacedDim);
+      else if (el._cvLivePartId != null && boxes.some(b => !b.shown)) {
+        const o = explicitOwners([el._cvLivePartId], boxes);
+        hide = o.length ? !ownersVisible(o) : false;
+      }
+      if (el.classList.contains('cv-part-hidden') !== hide) el.classList.toggle('cv-part-hidden', hide);
+    }
+  }
+
+  function frame() {
+    stepCamera();
+    applyMeasurementsVisibility();
+    updateOcclusion(false);
+    updateHiddenPartAnnotations();
+    const gRow = panel.querySelector('[data-cv-toggle="grid"]'), aRow = panel.querySelector('[data-cv-toggle="axes"]');
+    if (gRow && gRow.classList.contains('off') === gridOn()) syncUi();
+    else if (aRow && aRow.classList.contains('off') === axesOn()) syncUi();
+    else { const eRow = panel.querySelector('[data-cv-toggle="edges"]'); if (eRow && eRow.classList.contains('off') === edgesOn()) syncUi(); else syncDisplayUi(); }
+    renderSavedViews(false);
+    syncIsolateUi();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------------- Scenes (SketchUp-style saved views) ----------------
+  // Stored in scene_meta.scenes; legacy scene_meta.savedViews is read as a fallback and kept mirrored.
+  function getSavedViews() {
+    const st = C.getState();
+    const m = st && st.scene_meta;
+    if (!m) return [];
+    const arr = Array.isArray(m.scenes) ? m.scenes : (Array.isArray(m.savedViews) ? m.savedViews : []);
+    return arr.filter(v => v && typeof v === 'object' && v.name);
+  }
+  async function postMeta(cur) {
+    try { await fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) }); } catch (_) {}
+  }
+  async function writeSavedViews(list) {
+    const st = C.getState();
+    if (!st) return;
+    const cur = (st.scene_meta && typeof st.scene_meta === 'object') ? { ...st.scene_meta } : {};
+    cur.scenes = list;
+    cur.savedViews = list;
+    st.scene_meta = cur;
+    await postMeta(cur);
+  }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+  const ICON_UPDATE = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+  const ICON_RENAME = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+
+  let renamingId = null;
+  let lastListSig = null;
+  function renderSavedViews(force) {
+    const list = getSavedViews();
+    const sig = JSON.stringify(list.map(v => v.id + ':' + v.name)) + '|' + renamingId;
+    if (!force && sig === lastListSig) return;
+    lastListSig = sig;
+    const box = $('cvp-saved-list');
+    if (!list.length) { box.innerHTML = '<div class="cvp-empty">No scenes yet</div>'; return; }
+    box.innerHTML = list.map(v => {
+      if (v.id === renamingId) {
+        return '<div class="cvp-saved-row renaming"><input type="text" class="cvp-rename-input" data-cv-rename-id="' + esc(v.id) + '" maxlength="40" value="' + esc(v.name) + '" autocomplete="off" spellcheck="false"></div>';
+      }
+      return '<div class="cvp-saved-row">' +
+        '<button type="button" class="cvp-saved-name" data-cv-restore="' + esc(v.id) + '" title="Restore this scene (camera, eye toggles, part visibility). Double-click to rename.">' + esc(v.name) + '</button>' +
+        '<button type="button" class="cvp-saved-act" data-cv-update="' + esc(v.id) + '" title="Update scene with current view &amp; visibility">' + ICON_UPDATE + '</button>' +
+        '<button type="button" class="cvp-saved-act" data-cv-rename="' + esc(v.id) + '" title="Rename scene">' + ICON_RENAME + '</button>' +
+        '<button type="button" class="cvp-saved-del" data-cv-del="' + esc(v.id) + '" title="Delete scene">&times;</button>' +
+        '</div>';
+    }).join('');
+    if (renamingId) {
+      const inp = box.querySelector('.cvp-rename-input');
+      if (inp) { setTimeout(() => { inp.focus(); inp.select(); }, 0); }
+    }
+  }
+
+  function captureView(name, id) {
+    const st = C.getState();
+    const parts = {};
+    for (const p of (st && st.parts) || []) parts[String(p.id)] = !!p.visible;
+    const ph = st && st.scene_meta && st.scene_meta.partHierarchy;
+    return {
+      id: id || ('sc_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+      name,
+      camera: { position: camera.position.toArray(), target: controls.target.toArray(), up: camera.up.toArray() },
+      parts,
+      hierHidden: ph && ph.hidden ? { ...ph.hidden } : {},
+      labels: view.labels,
+      measurements: view.measurements,
+      hideBack: view.hideBack,
+      grid: gridOn(),
+      axes: axesOn(),
+    };
+  }
+
+  async function saveCurrentView(name) {
+    name = String(name || '').trim();
+    if (!name) return null;
+    const list = getSavedViews().filter(v => v.name !== name);
+    const v = captureView(name);
+    list.push(v);
+    await writeSavedViews(list);
+    renderSavedViews(true);
+    if (C.showToast) C.showToast('Captured scene "' + name + '"');
+    return v;
+  }
+
+  async function updateScene(id) {
+    const list = getSavedViews();
+    const i = list.findIndex(v => v.id === id);
+    if (i < 0) return false;
+    list[i] = captureView(list[i].name, list[i].id);
+    await writeSavedViews(list);
+    renderSavedViews(true);
+    if (C.showToast) C.showToast('Updated scene "' + list[i].name + '"');
+    return true;
+  }
+
+  async function renameScene(id, name) {
+    name = String(name || '').trim();
+    renamingId = null;
+    const list = getSavedViews();
+    const v = list.find(x => x.id === id);
+    if (v && name) { v.name = name; await writeSavedViews(list); }
+    renderSavedViews(true);
+  }
+
+  async function restoreView(id) {
+    const v = getSavedViews().find(x => x.id === id);
+    if (!v) return false;
+    let changed = false;
+    const st = C.getState();
+    if (v.parts && st) {
+      for (const p of st.parts || []) {
+        const want = v.parts[String(p.id)];
+        if (want === undefined || !!p.visible === !!want) continue;
+        try { await fetch('/api/parts/' + p.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visible: !!want }) }); changed = true; } catch (_) {}
+      }
+    }
+    if (v.hierHidden && typeof v.hierHidden === 'object') {
+      const s2 = C.getState();
+      const cur = (s2 && s2.scene_meta && typeof s2.scene_meta === 'object') ? { ...s2.scene_meta } : {};
+      const ph = Object.assign({ parents: {}, assemblies: [], collapsed: {} }, cur.partHierarchy || {});
+      if (JSON.stringify(ph.hidden || {}) !== JSON.stringify(v.hierHidden)) {
+        ph.hidden = { ...v.hierHidden };
+        cur.partHierarchy = ph;
+        s2.scene_meta = cur;
+        await postMeta(cur);
+        changed = true;
+      }
+    }
+    if (changed) {
+      try { const next = await (await fetch('/api/state', { cache: 'no-store' })).json(); C.applyState(next); } catch (_) {}
+    }
+    if (typeof v.labels === 'boolean') view.labels = v.labels;
+    if (typeof v.measurements === 'boolean') view.measurements = v.measurements;
+    if (typeof v.hideBack === 'boolean') view.hideBack = v.hideBack;
+    if (typeof v.grid === 'boolean' && v.grid !== gridOn()) document.getElementById('toggle-grid')?.click();
+    if (typeof v.axes === 'boolean' && v.axes !== axesOn()) document.getElementById('toggle-axes')?.click();
+    persistLocal(); syncUi();
+    if (v.camera && Array.isArray(v.camera.position) && Array.isArray(v.camera.target)) {
+      animateCamera(new THREE.Vector3().fromArray(v.camera.position), new THREE.Vector3().fromArray(v.camera.target),
+        Array.isArray(v.camera.up) ? new THREE.Vector3().fromArray(v.camera.up) : new THREE.Vector3(0, 0, 1));
+    }
+    updateOcclusion(true);
+    return true;
+  }
+
+  async function deleteView(id) {
+    await writeSavedViews(getSavedViews().filter(v => v.id !== id));
+    renderSavedViews(true);
+  }
+
+  const form = $('cvp-save-form'), nameInp = $('cvp-save-name');
+  $('cvp-save').addEventListener('click', () => {
+    form.classList.remove('hidden');
+    nameInp.value = 'Scene ' + (getSavedViews().length + 1);
+    setTimeout(() => { nameInp.focus(); nameInp.select(); }, 0);
+  });
+  function closeForm() { form.classList.add('hidden'); }
+  async function commitForm() {
+    const n = nameInp.value.trim();
+    if (!n) { nameInp.focus(); return; }
+    closeForm();
+    await saveCurrentView(n);
+  }
+  $('cvp-save-ok').addEventListener('click', commitForm);
+  $('cvp-save-cancel').addEventListener('click', closeForm);
+  for (const inp of [nameInp]) {
+    inp.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); commitForm(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeForm(); }
+    });
+    inp.addEventListener('keyup', (e) => e.stopPropagation());
+    inp.addEventListener('keypress', (e) => e.stopPropagation());
+  }
+  const listBox = $('cvp-saved-list');
+  listBox.addEventListener('click', (e) => {
+    const upd = e.target.closest('[data-cv-update]');
+    if (upd) { updateScene(upd.dataset.cvUpdate); return; }
+    const ren = e.target.closest('[data-cv-rename]');
+    if (ren) { renamingId = ren.dataset.cvRename; renderSavedViews(true); return; }
+    const del = e.target.closest('[data-cv-del]');
+    if (del) { deleteView(del.dataset.cvDel); return; }
+    const r = e.target.closest('[data-cv-restore]');
+    if (r) restoreView(r.dataset.cvRestore);
+  });
+  listBox.addEventListener('dblclick', (e) => {
+    const r = e.target.closest('[data-cv-restore]');
+    if (r) { renamingId = r.dataset.cvRestore; renderSavedViews(true); }
+  });
+  listBox.addEventListener('keydown', (e) => {
+    const inp = e.target.closest('.cvp-rename-input');
+    if (!inp) return;
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); renameScene(inp.dataset.cvRenameId, inp.value); }
+    else if (e.key === 'Escape') { e.preventDefault(); renamingId = null; renderSavedViews(true); }
+  });
+  listBox.addEventListener('keyup', (e) => { if (e.target.closest('.cvp-rename-input')) e.stopPropagation(); });
+  listBox.addEventListener('focusout', (e) => {
+    const inp = e.target.closest && e.target.closest('.cvp-rename-input');
+    if (inp && renamingId === inp.dataset.cvRenameId) renameScene(inp.dataset.cvRenameId, inp.value);
+  });
+
+  syncUi();
+  renderSavedViews(true);
+  requestAnimationFrame(frame);
+
+  window.ChipCADViews = {
+    onIsolateChanged: () => { syncIsolateUi(); ownerCache.sig = ''; updateHiddenPartAnnotations(); updateOcclusion(true); },
+    getState: () => ({ ...view, grid: gridOn(), axes: axesOn(), occlusion: { ...occStats } }),
+    setToggle: (k, val) => {
+      if (k === 'labels') view.labels = !!val;
+      if (k === 'measurements') view.measurements = !!val;
+      if (k === 'hideBack') view.hideBack = !!val;
+      persistLocal(); syncUi(); updateOcclusion(true);
+    },
+    goPreset,
+    saveCurrentView,
+    restoreView,
+    deleteView,
+    getSavedViews,
+    getScenes: getSavedViews,
+    updateScene,
+    renameScene,
+    labelInfo: () => labelEls().map(el => ({ text: el.textContent, occluded: el.classList.contains('cv-occluded'), point: [Number(el.dataset.lx), Number(el.dataset.ly), Number(el.dataset.lz)] })),
+    updateOcclusion: () => updateOcclusion(true),
+    isAnimating: () => !!camAnim,
+  };
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();

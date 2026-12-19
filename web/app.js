@@ -2107,7 +2107,9 @@ function snapView(kind) {
   const upZ = new THREE.Vector3(0, 0, 1);
   switch (kind) {
     case 'home':
-      if (customHome && customHome.pos && customHome.target) {
+      if (isoState.active && isoBounds([...isoState.keep])) {
+        isoZoomExtents(true); // Home while isolated: isometric Zoom Extents of the isolated part
+      } else if (customHome && customHome.pos && customHome.target) {
         animateCameraTo(
           new THREE.Vector3(...customHome.pos),
           new THREE.Vector3(...customHome.target),
@@ -2139,6 +2141,7 @@ function snapView(kind) {
 }
 
 function fitView() {
+  if (isoState.active && isoBounds([...isoState.keep])) { isoZoomExtents(false); return; }
   const { box, center } = sceneBounds();
   const dir = camera.position.clone().sub(controls.target);
   if (dir.lengthSq() < 1e-4) dir.set(0.72, -0.78, 0.62);
@@ -5577,7 +5580,11 @@ function updateDimensionOverlays() {
     if (!rec) { rec = makeDimLabel('placed'); rec.ref = d; placedDimEls.set(d, rec); }
     rec.key = 'placed:' + d.id;
     const hot = hoveredDimKey === rec.key || !!(rec.drag && rec.drag.moved);
+    const cvStart = dimsGroup.children.length;
     const mid = d.radial ? addRadialDimension(dimsGroup, d, hot) : addCadDimension(dimsGroup, d.p1, d.p2, offsetVecOf(d), hot);
+    // View panel: tag this dimension's 3D graphics so hidden-part dimensions can be hidden
+    for (let ci = cvStart; ci < dimsGroup.children.length; ci++) dimsGroup.children[ci].userData.cvPlacedDim = d;
+    rec.el._cvPlacedDim = d;
     const len = d.p1.distanceTo(d.p2);
     if (!rec.editing) rec.valSpan.textContent = d.radial ? radialLabelText(d) : (d.label ? (d.label + ': ' + fmtLenUnit(len)) : (d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len)));
     if (d.radial && !rec.radialToggleBound) {
@@ -5608,7 +5615,10 @@ function updateDimensionOverlays() {
     if (!rec) { rec = makeDimLabel('live'); rec.key = it.key; liveDimEls.push(rec); }
     rec.partId = it.partId; rec.axis = it.axis; rec.mapKey = it.mapKey;
     const hot = hoveredDimKey === rec.key || !!(rec.drag && rec.drag.moved);
+    const cvStart = dimsGroup.children.length;
     const mid = addCadDimension(dimsGroup, it.p1, it.p2, it.offsetVec, hot);
+    for (let ci = cvStart; ci < dimsGroup.children.length; ci++) dimsGroup.children[ci].userData.cvLivePartId = it.partId;
+    rec.el._cvLivePartId = it.partId;
     if (!rec.editing) {
       const pfx = it.axis === 'x' ? 'W ' : it.axis === 'y' ? 'D ' : 'H ';
       rec.valSpan.textContent = pfx + fmtLenUnit(it.p1.distanceTo(it.p2));
@@ -7426,6 +7436,112 @@ async function applyPushPull() {
 }
 
 // ---- Rebuild 3D Scene from State ----
+
+// ---- Isolate Fade (View panel): surrounding parts Hidden / Skeleton / Ghost while isolated ----
+// isoState.context = ids of parts hidden by the active Isolate. They stay visible:false in the
+// project (so labels/measurements bound to them stay hidden) but are rendered as skeleton/ghost
+// when the fade slider is above 0%.
+const isoState = { preVisible: null, preHierHidden: null, preCam: null, name: '', active: false, keep: new Set(), context: new Set(), fade: 12 };
+try {
+  const f = Number(localStorage.getItem('chipcad.isolateFade'));
+  if (Number.isFinite(f) && localStorage.getItem('chipcad.isolateFade') !== null) isoState.fade = Math.max(0, Math.min(100, f));
+} catch (_) {}
+const isoNoRaycast = function () {};
+// The server omits mesh data for hidden parts, so remember each part's last mesh for skeleton/ghost rendering.
+const isoMeshCache = new Map();
+
+function isoIsContext(partId) {
+  return isoState.active && isoState.context.has(partId);
+}
+
+function isoApplyFadeToEntry(entry) {
+  const fade = isoState.fade;
+  const mesh = entry.mesh, edges = entry.edges;
+  if (!mesh.userData.cvIsoOrigRaycast) mesh.userData.cvIsoOrigRaycast = mesh.raycast;
+  if (fade <= 0) {
+    mesh.visible = false;
+    if (edges) edges.visible = false;
+    mesh.raycast = isoNoRaycast;
+    return;
+  }
+  mesh.visible = true;
+  mesh.raycast = isoNoRaycast; // clicks pass through to the isolated part
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  for (const m of mats) {
+    if (!m) continue;
+    m.transparent = true;
+    m.depthWrite = false;
+    if (fade <= 15) m.opacity = 0.02;
+    else if (fade >= 100) { m.opacity = 1; m.transparent = false; m.depthWrite = true; mesh.raycast = mesh.userData.cvIsoOrigRaycast; }
+    else m.opacity = 0.08 + (fade - 16) / (99 - 16) * (0.85 - 0.08);
+    m.needsUpdate = true;
+  }
+  mesh.renderOrder = 2;
+  if (edges) {
+    edges.visible = fade >= 100 ? prefs.showEdges : true;
+    edges.raycast = isoNoRaycast;
+    if (edges.material) {
+      edges.material.transparent = true;
+      edges.material.opacity = fade <= 15 ? 0.38 : (fade >= 100 ? 0.45 : 0.5);
+      edges.material.depthWrite = false;
+    }
+  }
+}
+
+function isoApplyFadeAll() {
+  if (!isoState.active) return;
+  for (const [id, entry] of partMeshes.entries()) if (isoState.context.has(id)) isoApplyFadeToEntry(entry);
+}
+
+function isoBounds(ids) {
+  const box = new THREE.Box3();
+  const pt = new THREE.Vector3();
+  for (const id of ids) {
+    const p = appState?.parts.find(q => q.id === id);
+    if (p && Array.isArray(p.bbox_min) && Array.isArray(p.bbox_max)) {
+      box.expandByPoint(new THREE.Vector3().fromArray(p.bbox_min));
+      box.expandByPoint(new THREE.Vector3().fromArray(p.bbox_max));
+      continue;
+    }
+    const entry = partMeshes.get(id);
+    if (entry) { entry.mesh.updateWorldMatrix(true, false); box.expandByObject(entry.mesh); }
+  }
+  if (box.isEmpty()) return null;
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  return { box, center, size, radius: Math.max(size.length() * 0.5, 25) };
+}
+
+// Zoom Extents scoped to the isolated part(s), keeping the current view direction.
+function isoZoomExtents(iso = false) {
+  const b = isoBounds([...isoState.keep]);
+  if (!b) { fitView(); return; }
+  let dir = iso ? new THREE.Vector3(0.72, -0.78, 0.62) : camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-4) dir.set(0.72, -0.78, 0.62);
+  dir.normalize();
+  const dist = fitDistanceForDirection(b.box, b.center, dir);
+  animateCameraTo(b.center.clone().addScaledVector(dir, dist), b.center, new THREE.Vector3(0, 0, 1));
+}
+
+function isoEnd() {
+  if (!isoState.active) return;
+  isoState.active = false;
+  isoState.keep = new Set();
+  isoState.context = new Set();
+  window.ChipCADViews?.onIsolateChanged?.();
+}
+
+function isoSelectAndShowSteps(ids) {
+  const first = ids.find(id => appState?.parts.some(p => p.id === id));
+  if (first == null) return;
+  selectedPartId = first;
+  selectedFace = null;
+  if (window.ChipCADHistory) {
+    const rb = window.ChipCADHistory.getRollback?.();
+    if (rb && rb.partId !== first) window.ChipCADHistory.clearRollback(false);
+  }
+}
+
 function rebuildScene() {
   // CC-72: part meshes are about to be recreated; drop any live Fillet/Chamfer preview that hid them
   if (typeof clearFcBrepPreview === 'function') { clearFcBrepPreview(); fcBrep.failedKey = null; }
@@ -7439,10 +7555,21 @@ function rebuildScene() {
   partMeshes.clear();
 
   if (!appState) return;
+  if (isoState.active) {
+    // Leaving isolate by other means (parts re-shown, deleted, project switched) ends the fade.
+    const ids = new Set(appState.parts.map(p => p.id));
+    const stillIsolated = [...isoState.context].some(id => ids.has(id) && !appState.parts.find(p => p.id === id).visible);
+    if (!stillIsolated || ![...isoState.keep].some(id => ids.has(id))) isoEnd();
+  }
   for (const part of appState.parts) {
-    if (!partShown(part) || !part.mesh) continue;
+    if (part.mesh && part.mesh.positions && part.mesh.positions.length) isoMeshCache.set(part.id, part.mesh);
+  }
+  for (const part of appState.parts) {
+    const isoCtx = isoIsContext(part.id);
+    const partMeshData = part.mesh || (isoCtx ? isoMeshCache.get(part.id) : null);
+    if ((!partShown(part) && !isoCtx) || !partMeshData) continue;
     const rbMesh = window.ChipCADHistory ? window.ChipCADHistory.previewMeshFor(part.id) : null;
-    const m = rbMesh || part.mesh;
+    const m = rbMesh || partMeshData;
     const geom = new THREE.BufferGeometry();
     const posArr = new Float32Array(m.positions);
     const normArr = new Float32Array(m.normals);
@@ -7483,6 +7610,10 @@ function rebuildScene() {
       positions: m.positions,
       indices: m.indices,
     });
+    if (isoCtx) {
+      mesh.userData.cvIsoContext = true;
+      isoApplyFadeToEntry(partMeshes.get(part.id));
+    }
   }
 
   rebuildSnapCache();
@@ -8184,7 +8315,47 @@ function hierDeleteAssembly(key) {
   if (hierSelectedAsmKey === key) hierSelectedAsmKey = null;
   hierSave(); renderPartsList(); rebuildScene();
 }
+// Bulk visibility: each PATCH /api/parts/:id returns the full ~2 MB state (all part meshes), and a
+// long chain of those occasionally stalls in the browser, leaving Show All / Isolate half-done.
+// Instead, update the saved project JSON once and reload it (one round trip, fully applied).
+async function setPartsVisibleBulk(wantVisible) {
+  // wantVisible: Map or object id -> bool
+  const want = (id) => (wantVisible instanceof Map ? wantVisible.get(id) : wantVisible[id]);
+  const ids = appState?.parts?.map(p => p.id) || [];
+  const changes = ids.filter(id => {
+    const w = want(id);
+    if (w === undefined) return false;
+    const p = appState.parts.find(q => q.id === id);
+    return p && !!p.visible !== !!w;
+  });
+  if (!changes.length) return false;
+  try {
+    const proj = await (await fetch('/api/project/save', { cache: 'no-store' })).json();
+    if (!proj || !Array.isArray(proj.parts)) throw new Error('bad project');
+    for (const p of proj.parts) {
+      const w = want(p.id);
+      if (w !== undefined) p.visible = !!w;
+    }
+    const res = await fetch('/api/project/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj) });
+    if (!res.ok) throw new Error('load failed ' + res.status);
+    const st = await res.json();
+    if (st && Array.isArray(st.parts)) { applyState(st); return true; }
+  } catch (e) {
+    console.warn('bulk visibility failed, falling back to per-part updates', e);
+  }
+  for (const id of changes) {
+    await fetch('/api/parts/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visible: !!want(id) }) });
+  }
+  const st = await (await fetch('/api/state', { cache: 'no-store' })).json();
+  applyState(st);
+  return true;
+}
+
 async function hierSetVisibleMany(ids, visible) {
+  const want = {};
+  for (const id of ids) want[id] = !!visible;
+  return setPartsVisibleBulk(want);
+  /* legacy sequential path kept below for reference */
   let changed = false;
   for (const id of ids) {
     const p = appState?.parts.find(q => q.id === id);
@@ -8212,20 +8383,66 @@ async function hierToggleEye(key) {
 }
 async function hierIsolate(key) {
   const keep = new Set(hierSubtreePartIds(key));
+  // Snapshot the pre-isolate visibility + camera so Unisolate can restore it exactly.
+  if (!isoState.active) {
+    isoState.preVisible = {};
+    for (const p of appState.parts) isoState.preVisible[p.id] = !!p.visible;
+    isoState.preHierHidden = { ...(hier.hidden || {}) };
+    isoState.preCam = { pos: camera.position.toArray(), target: controls.target.toArray(), up: camera.up.toArray() };
+  }
+  isoState.name = hierName(key);
   let cur = key, guard = 0;
   while (cur && guard++ < 1000) { delete hier.hidden[cur]; cur = hier.parents[cur]; }
   for (const d of hierDescendants(key)) delete hier.hidden[d];
-  for (const id of keep) { const p = appState.parts.find(q => q.id === id); if (p) { /* keep */ } }
   const hide = appState.parts.filter(p => !keep.has(p.id)).map(p => p.id);
   await hierSetVisibleMany([...keep], true);
   await hierSetVisibleMany(hide, false);
-  hierSave(); renderPartsList(); rebuildScene();
+  // Isolate: select the isolated part, switch Part Steps/Rollback to it, fade surroundings, zoom extents to it
+  isoState.active = true;
+  isoState.keep = new Set(keep);
+  isoState.context = new Set(hide);
+  isoSelectAndShowSteps([...keep]);
+  hierSave(); renderPartsList(); renderInspector(); rebuildScene();
+  isoZoomExtents(true);
+  window.ChipCADViews?.onIsolateChanged?.();
   showToast('Isolated ' + hierName(key) + ' — right-click → Show All to restore');
 }
 async function hierShowAll() {
+  isoEnd();
   hier.hidden = {};
   await hierSetVisibleMany(appState.parts.map(p => p.id), true);
+  // Make sure the server state is reflected even if nothing needed a PATCH.
+  try { const st = await (await fetch('/api/state', { cache: 'no-store' })).json(); applyState(st); } catch (_) {}
   hierSave(); renderPartsList(); rebuildScene();
+  window.ChipCADViews?.onIsolateChanged?.();
+}
+
+// Unisolate: restore the exact pre-isolate visibility (parts hidden before Isolate stay hidden),
+// full solid materials, and the pre-isolate camera.
+async function isoUnisolate() {
+  if (!isoState.active) { await hierShowAll(); return; }
+  const pre = isoState.preVisible;
+  const preHidden = isoState.preHierHidden;
+  const preCam = isoState.preCam;
+  isoEnd();
+  if (preHidden) { hier.hidden = { ...preHidden }; }
+  if (pre) {
+    const show = [], hide = [];
+    for (const p of appState.parts) {
+      const want = pre[p.id] !== undefined ? !!pre[p.id] : true;
+      (want ? show : hide).push(p.id);
+    }
+    await hierSetVisibleMany(show, true);
+    await hierSetVisibleMany(hide, false);
+  } else {
+    await hierSetVisibleMany(appState.parts.map(p => p.id), true);
+  }
+  try { const st = await (await fetch('/api/state', { cache: 'no-store' })).json(); applyState(st); } catch (_) {}
+  hierSave(); renderPartsList(); rebuildScene();
+  if (preCam) animateCameraTo(new THREE.Vector3(...preCam.pos), new THREE.Vector3(...preCam.target), new THREE.Vector3(...(preCam.up || [0, 0, 1])));
+  isoState.preVisible = null; isoState.preHierHidden = null; isoState.preCam = null;
+  window.ChipCADViews?.onIsolateChanged?.();
+  showToast('Unisolated — restored previous visibility');
 }
 function hierSelectGroup(key) {
   const ids = hierSubtreePartIds(key);
@@ -8418,7 +8635,9 @@ function openTreeContextMenu(x, y, key) {
   closePartContextMenu();
   if (key === null) {
     const menu = document.createElement('div'); menu.className = 'ctx-menu tree-ctx-menu';
-    for (const [label, fn] of [['New Top-Level Part', () => hierNewAssembly(null)], ['Auto-Detect Doors & Drawers', () => window.ChipCADInteract?.autoDetectDoorsAndDrawers()], ['Show All', () => hierShowAll()]]) {
+    const topItems = [['New Top-Level Part', () => hierNewAssembly(null)], ['Auto-Detect Doors & Drawers', () => window.ChipCADInteract?.autoDetectDoorsAndDrawers()], ['Show All', () => hierShowAll()]];
+    if (isoState.active) topItems.unshift(['Unisolate', () => isoUnisolate()]);
+    for (const [label, fn] of topItems) {
       const b = document.createElement('button'); b.textContent = label; b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); }; menu.appendChild(b);
     }
     document.body.appendChild(menu); menu.style.left = x + 'px'; menu.style.top = y + 'px'; ctxMenuEl = menu;
@@ -8432,6 +8651,7 @@ function openTreeContextMenu(x, y, key) {
     b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); };
     menu.appendChild(b);
   };
+  if (isoState.active) addItem('Unisolate', () => isoUnisolate(), 'unisolate-item');
   const nested = !!hier.parents[key];
   const part = hierPartOf(key);
   if (part && isLinkedReplica(part)) addItem('Make Unique (Linked ×' + replicaCount(part) + ')', () => makePartUnique(part.id));
@@ -12839,6 +13059,15 @@ window.ChipCAD = {
     if (appState) appState.scene_meta = cur;
     return fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) }).catch(() => {});
   },
+  getDimsGroup: () => dimsGroup,
+  getIsolateState: () => ({ name: isoState.name, active: isoState.active, fade: isoState.fade, keep: [...isoState.keep], context: [...isoState.context] }),
+  setIsolateFade: (v) => {
+    isoState.fade = Math.max(0, Math.min(100, Number(v) || 0));
+    try { localStorage.setItem('chipcad.isolateFade', String(isoState.fade)); } catch (_) {}
+    rebuildScene();
+  },
+  unisolate: () => isoUnisolate(),
+  showAllParts: () => hierShowAll(),
   getState: () => appState,
   getActiveTool: () => activeTool,
   getSelectedPartId: () => selectedPartId,
