@@ -43,3 +43,24 @@ jobs:
         with:
           name: chipcad-windows-x86_64
           path: target/release/chipcad.exe
+      - name: Read version from Cargo.toml
+        id: ver
+        shell: bash
+        run: echo "version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')" >> "$GITHUB_OUTPUT"
+      - name: Build Windows Setup installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $alt = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($alt) { $iscc = $alt.Source } else { choco install innosetup -y --no-progress; }
+          }
+          if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer\chipcad.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "installer\output\ChipCAD-Setup-v${{ steps.ver.outputs.version }}.exe" | Format-List Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChipCAD-Setup-v${{ steps.ver.outputs.version }}
+          path: installer/output/ChipCAD-Setup-v${{ steps.ver.outputs.version }}.exe
+          if-no-files-found: error

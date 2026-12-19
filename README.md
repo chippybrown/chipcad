@@ -31,6 +31,19 @@ A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, an
 
 ## How to Install (Windows)
 
+### Option 1 (Recommended): Download & run `ChipCAD-Setup-vX.Y.Z.exe`
+
+1. Download **`ChipCAD-Setup-vX.Y.Z.exe`** from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and double-click it.
+2. Click through the normal Windows setup wizard. It installs ChipCAD for your user account into `%LOCALAPPDATA%\ChipCAD` (no administrator prompt) and asks the usual questions:
+   - ☑ **Create a Desktop shortcut** (checked by default)
+   - ☐ **Start ChipCAD automatically when Windows starts** (optional; runs quietly in the background with no browser window)
+   - ☑ **Launch ChipCAD** on the final screen
+3. ChipCAD is added to the **Start Menu** (with **Uninstall ChipCAD**), and from then on the version button in ChipCAD checks **GitHub Releases** and updates itself with one click.
+
+To remove it later, use **Settings → Apps → Installed apps → ChipCAD → Uninstall**, or **Uninstall ChipCAD** in the Start Menu.
+
+### Option 2: Portable `.zip`
+
 1. Download **[ChipCAD-v0.1.22-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.29/ChipCAD-v0.1.29-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
 2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
 3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
