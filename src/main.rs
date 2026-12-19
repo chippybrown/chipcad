@@ -637,6 +637,7 @@ struct JoineryReq {
     preview: Option<bool>,
 }
 
+#[derive(Deserialize)]
 struct WoodworkJointReq {
     joint_type: String,
     part_a_id: String,
