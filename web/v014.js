@@ -1684,6 +1684,7 @@ function openWoodworkHud() {
 
 // ---- 14. BOOLEAN COMBINE ----
 function openBooleanHud() {
+  if (window.ChipCADBoolean?.open) { window.ChipCADBoolean.open({ op: 'subtract' }); return; } // CC-129
   bridge.setHint('Boolean Combine: Union, Subtract, or Intersect parts using the B-Rep kernel.');
   const parts = bridge.getState()?.parts || [];
   const toolChecks = parts.map((p, i) =>

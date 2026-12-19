@@ -8882,6 +8882,7 @@ window.addEventListener('pointerup', (e) => {
   const additive = !!(e.shiftKey || e.ctrlKey || e.metaKey);
   const ids = additive ? cc125CurrentSelectedPartIds() : new Set();
   for (const id of hits) ids.add(id);
+  window.__cc129BoxSelectAt = performance.now(); // CC-129: box selection has no click order
   cc125ApplyPartSelection(ids);
 }, true);
 window.addEventListener('pointercancel', () => { if (cc125Box) cc125CancelBox(); }, true);
@@ -14559,6 +14560,7 @@ window.ChipCAD = {
   findSnap: (e, opts) => findSnap(e, opts),
   getFaceSplitLoops: () => faceSplitLoops,
   getSelection: () => ({ partId: selectedPartId, faces: selectedFaces, edges: selectedEdges, vertex: selectedVertex }),
+  getMultiSelectedPartIds: () => [...(hierGroupSel || [])], // CC-129
   handleContextAction: (kind, id) => cc66HandleContextAction(kind, id),
   getLivePreview: () => (cc66Live ? { kind: cc66Live.kind, distMm: cc66Live.distMm, diaMm: cc66Live.diaMm, angle: cc66Live.angle, previewChildren: cc66PreviewGroup.children.length } : null),
   getFilletState: () => ({ mode: fcState.mode, edges: fcState.edges.length, allEdges: fcState.allEdges, value: document.getElementById('fc-val')?.value, overlayChildren: v013OverlayGroup.children.length }),
