@@ -13,7 +13,61 @@
     open: false, type: 'dado', host: null, mating: null, axis: null,
     clearance: 0.254, depth: 6.35, dogbones: true, bit: 6.35, tabs: 3,
     previewOk: false, previewErr: '', label: '',
+    autoTabs: true, cut: 'blind', depthManual: false, repeat: false, busy: false,
   };
+  const LS_KEY = 'chipcad.joinery.params.v1';
+  const PERSIST = ['type', 'clearance', 'depth', 'dogbones', 'bit', 'tabs', 'autoTabs', 'cut', 'depthManual', 'repeat'];
+  function loadParams() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
+      if (raw && typeof raw === 'object') for (const k of PERSIST) if (raw[k] !== undefined) S[k] = raw[k];
+    } catch (_) {}
+  }
+  function saveParams() {
+    try { const o = {}; for (const k of PERSIST) o[k] = S[k]; localStorage.setItem(LS_KEY, JSON.stringify(o)); } catch (_) {}
+  }
+  loadParams();
+
+  // ---------------- seam geometry helpers (axis-aligned panels) ----------------
+  function contactAxisOf(h, m) {
+    const ov = (i) => overlap(h, m, i);
+    for (let i = 0; i < 3; i++) {
+      if (Math.abs(ov(i)) <= TOL && [0, 1, 2].every((j) => j === i || ov(j) > TOL)) return i;
+    }
+    if ([0, 1, 2].every((i) => ov(i) > TOL)) return [0, 1, 2].reduce((a, b) => (ov(b) < ov(a) ? b : a), 0);
+    return null;
+  }
+  function seamInfo() {
+    const h = partById(S.host), m = partById(S.mating);
+    if (!h || !m) return null;
+    const k = S.axis != null ? S.axis : contactAxisOf(h, m);
+    if (k == null) return null;
+    const others = [0, 1, 2].filter((i) => i !== k);
+    const sz = (p, i) => p.bbox_max[i] - p.bbox_min[i];
+    const sAx = sz(m, others[0]) >= sz(m, others[1]) ? others[0] : others[1];
+    const len = Math.min(h.bbox_max[sAx], m.bbox_max[sAx]) - Math.max(h.bbox_min[sAx], m.bbox_min[sAx]);
+    return { k, hostThick: sz(h, k), seamLen: len };
+  }
+  // Auto: odd tab count >= 3 with tab width near the middle of 38-75 mm (target ~57 mm).
+  function autoTabCount(len) {
+    if (!(len > 0)) return 3;
+    let n = Math.round((len / 57.15 - 1) / 2);
+    if (n % 2 === 0) { const up = n + 1, dn = n - 1; n = Math.abs(up - (len / 57.15 - 1) / 2) < Math.abs(dn - (len / 57.15 - 1) / 2) ? up : dn; }
+    n = Math.max(3, n);
+    while (n > 3 && len / (2 * n + 1) < 12) n -= 2;
+    return Math.min(23, n);
+  }
+  function effectiveTabs() {
+    if (!S.autoTabs) return S.tabs;
+    const info = seamInfo();
+    return info ? autoTabCount(info.seamLen) : 3;
+  }
+  function effectiveDepth() {
+    const info = seamInfo();
+    if (S.cut === 'through' && info) return info.hostThick;
+    if (S.cut === 'blind' && !S.depthManual && info && S.type === 'tab_slot') return info.hostThick / 2;
+    return S.depth;
+  }
   let pill = null, panel = null, previewGroup = null, downPt = null, suppressUntil = 0, previewSeq = 0;
   const savedMats = new Map();
 
@@ -105,7 +159,7 @@
   function body() {
     return {
       joint_type: S.type, host_id: S.host, mating_id: S.mating,
-      glue_clearance: S.clearance, depth: S.depth, dogbones: S.dogbones, bit_diameter: S.bit, tab_count: S.tabs,
+      glue_clearance: S.clearance, depth: effectiveDepth(), dogbones: S.dogbones, bit_diameter: S.bit, tab_count: effectiveTabs(),
       contact_axis: S.axis,
     };
   }
@@ -178,6 +232,7 @@
       + b('tab_slot', 'Tab &amp; Slot', S.type === 'tab_slot', 'Interlocking tabs on the Mating panel, slots in the Host panel')
       + '<span class="cj-sep"></span>'
       + b('dogbones', 'Dogbones', S.dogbones, 'CNC dogbone corner reliefs sized to the bit diameter')
+      + b('repeat', 'Repeat', S.repeat, 'Click-to-Apply: every click on a touching seam immediately cuts the joint with these parameters')
       + b('swap', 'Swap', false, 'Swap Host (blue) and Mating (orange)')
       + '<button type="button" class="cj-btn cj-apply" data-act="apply"' + (S.previewOk ? '' : ' disabled') + '>Apply</button>'
       + b('close', '&times;', false, 'Close Joinery (Esc)');
@@ -195,9 +250,11 @@
       + '<label class="cj-row"><span><b class="cj-h">Host</b> (groove/slot)</span><select id="cj-host" class="cj-in">' + opts(S.host) + '</select></label>'
       + '<label class="cj-row"><span><b class="cj-m">Mating</b> (tongue/tab)</span><select id="cj-mate" class="cj-in">' + opts(S.mating) + '</select></label>'
       + row('Glue Clearance', 'cj-clr', fmtNum(S.clearance))
-      + row('Joint Depth', 'cj-depth', fmtNum(S.depth))
+      + '<div class="cj-row"><span>Slot Depth</span><span class="cj-seg"><button type="button" class="cj-segb' + (S.cut === 'blind' ? ' on' : '') + '" data-act="blind" title="Blind: hidden / non-seeing joint, default half the Host thickness">Blind</button><button type="button" class="cj-segb' + (S.cut === 'through' ? ' on' : '') + '" data-act="through" title="Through: cut all the way through the Host panel">Through</button><button type="button" class="cj-segb' + (S.cut === 'custom' ? ' on' : '') + '" data-act="custom" title="Use the Joint Depth typed below">Custom</button></span></div>'
+      + row('Joint Depth', 'cj-depth', fmtNum(effectiveDepth()), S.cut === 'through' ? 'disabled' : '')
       + row('Bit Dia', 'cj-bit', fmtNum(S.bit))
-      + row('Tab Count', 'cj-tabs', S.tabs, 'type="number" min="1" max="24" step="1"')
+      + '<label class="cj-row"><span>Tab Count</span><span class="cj-inwrap cj-tabwrap"><button type="button" class="cj-auto' + (S.autoTabs ? ' on' : '') + '" data-act="auto_tabs" title="Auto: odd tab count with balanced ~1.5-3 inch tabs, equally distributed. Type a count for manual.">Auto</button><input id="cj-tabs" class="cj-in cj-tabin" type="number" min="1" max="24" step="1" value="' + effectiveTabs() + '"/></span></label>'
+      + (S.type === 'tab_slot' && seamInfo() ? '<div class="cj-status">Tabs: ' + effectiveTabs() + ' × ' + fmtNum(seamInfo().seamLen / (2 * effectiveTabs() + 1)) + ' ' + unitLbl() + ' · seam ' + fmtNum(seamInfo().seamLen) + ' ' + unitLbl() + (S.autoTabs ? ' · Auto' : ' · Manual') + '</div>' : '')
       + status;
     placePanel();
   }
@@ -226,18 +283,27 @@
     if (act === 'apply') return apply();
     if (act === 'swap') return swap();
     if (act === 'dogbones') { S.dogbones = !S.dogbones; return refreshPreview(); }
-    if (['dado', 'rabbet', 'tab_slot'].includes(act)) { S.type = act; return refreshPreview(); }
+    if (['dado', 'rabbet', 'tab_slot'].includes(act)) { S.type = act; saveParams(); return refreshPreview(); }
+    if (act === 'repeat') { S.repeat = !S.repeat; saveParams(); syncUi(); return; }
+    if (act === 'auto_tabs') { S.autoTabs = !S.autoTabs; if (!S.autoTabs) S.tabs = effectiveTabs() || S.tabs; saveParams(); return refreshPreview(); }
+    if (act === 'blind' || act === 'through' || act === 'custom') {
+      S.cut = act;
+      if (act === 'blind') S.depthManual = false;
+      if (act === 'custom') { S.depth = effectiveDepth(); }
+      saveParams(); return refreshPreview();
+    }
   }
   function onUiChange(e) {
     const el = e.target;
     if (el.id === 'cj-host') { S.host = el.value || null; if (S.host && S.host === S.mating) S.mating = null; S.axis = null; highlight(); return refreshPreview(); }
     if (el.id === 'cj-mate') { S.mating = el.value || null; if (S.mating && S.mating === S.host) S.host = null; S.axis = null; highlight(); return refreshPreview(); }
-    if (el.id === 'cj-tabs') { S.tabs = Math.max(1, Math.min(24, parseInt(el.value, 10) || 3)); return refreshPreview(); }
+    if (el.id === 'cj-tabs') { S.tabs = Math.max(1, Math.min(24, parseInt(el.value, 10) || 3)); S.autoTabs = false; saveParams(); return refreshPreview(); }
     const v = parseLen(el.value);
     if (!Number.isFinite(v)) return syncUi();
     if (el.id === 'cj-clr') S.clearance = Math.max(0, v);
-    if (el.id === 'cj-depth') { if (v > 0) S.depth = v; }
+    if (el.id === 'cj-depth') { if (v > 0) { S.depth = v; if (S.cut !== 'custom') { S.cut = S.cut === 'through' ? 'custom' : S.cut; } if (S.cut === 'blind') S.depthManual = true; else S.cut = 'custom'; } }
     if (el.id === 'cj-bit') { if (v > 0) S.bit = v; }
+    saveParams();
     refreshPreview();
   }
 
@@ -258,8 +324,9 @@
       if (data.state) C().applyState?.(data.state);
       C().showToast?.((data.label || 'Joinery') + ' applied — recorded in History (Ctrl+Z to undo)');
       S.host = null; S.mating = null; S.axis = null; S.previewOk = false;
+      S.open = true;
       syncUi();
-      try { C().setHint?.('Joinery: click the seam between two touching panels'); } catch (_) {}
+      try { C().setHint?.(S.repeat ? 'Joinery Repeat: click each seam to cut it with the same parameters (Ctrl+Z undoes one joint)' : 'Joinery: click the next seam — same parameters are kept'); } catch (_) {}
     } catch (e) {
       C().showToast?.('Joinery failed: ' + e, true);
     }
@@ -319,6 +386,7 @@
     }
     if (!S.mating) C().showToast?.('No touching panel found next to ' + (partById(clicked)?.name || 'that panel'), true);
     highlight();
+    if (S.repeat && S.host && S.mating) { refreshPreview().then(() => { if (S.previewOk) apply(); }); return; }
     refreshPreview();
   }
 
@@ -365,6 +433,66 @@
     try { C().setHint?.(''); } catch (_) {}
   }
 
+  // ---------------- viewport right-click Joinery section ----------------
+  let lastRight = null;
+  function onRightDown(e) {
+    if (e.button !== 2) return;
+    lastRight = { x: e.clientX, y: e.clientY, hit: pickAt(e), t: performance.now() };
+  }
+  function chooseFromMenu(type) {
+    const lr = lastRight;
+    if (!lr || !lr.hit) return;
+    ensureUi();
+    S.open = true;
+    S.type = type;
+    saveParams();
+    const hit = lr.hit;
+    S.host = hit.partId;
+    S.mating = findMate(hit.partId, hit.point, hit.normal) || findMate(hit.partId, hit.point, null);
+    S.axis = null;
+    highlight();
+    syncUi();
+    refreshPreview();
+    try { C().setHint?.('Joinery: ' + (type === 'tab_slot' ? 'Tab & Slot' : type === 'rabbet' ? 'Rabbet' : 'Dado') + ' — adjust parameters, then Apply'); } catch (_) {}
+  }
+  function decorateMenu(menu) {
+    if (!menu || menu.dataset.cjDone || menu.classList.contains('cc75-pp-menu')) return;
+    const lr = lastRight;
+    if (!lr || !lr.hit || performance.now() - lr.t > 4000) return;
+    const kind = menu.dataset.kind;
+    if (kind === 'empty') return;
+    menu.dataset.cjDone = '1';
+    const mate = findMate(lr.hit.partId, lr.hit.point, lr.hit.normal) || findMate(lr.hit.partId, lr.hit.point, null);
+    const sep = document.createElement('div'); sep.className = 'cc71-sep';
+    const head = document.createElement('div'); head.className = 'cc71-head cj-ctx-head';
+    head.textContent = mate ? 'Joinery · ' + (partById(lr.hit.partId)?.name || '') + ' + ' + (partById(mate)?.name || '') : 'Joinery';
+    menu.appendChild(sep); menu.appendChild(head);
+    for (const [type, label] of [['dado', 'Dado'], ['rabbet', 'Rabbet'], ['tab_slot', 'Tab & Slot']]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.dataset.action = 'joinery_' + type;
+      b.dataset.cjJoinery = type;
+      if (!mate) { b.disabled = true; b.classList.add('cc71-disabled'); b.title = 'No touching panel at this point'; }
+      b.onclick = (e) => {
+        e.stopPropagation();
+        menu.remove();
+        chooseFromMenu(type);
+      };
+      menu.appendChild(b);
+    }
+    // keep on screen
+    const r = menu.getBoundingClientRect();
+    if (r.bottom > window.innerHeight - 4) menu.style.top = Math.max(4, window.innerHeight - r.height - 6) + 'px';
+  }
+  function watchMenus() {
+    new MutationObserver((muts) => {
+      for (const mu of muts) for (const n of mu.addedNodes) {
+        if (n.nodeType === 1 && n.classList && n.classList.contains('cc71-menu')) decorateMenu(n);
+      }
+    }).observe(document.body, { childList: true });
+  }
+
   // ---------------- toolbar button ----------------
   function injectButton() {
     const bar = document.getElementById('cad-group-bar') || document.querySelector('.cad-top-ribbon') || document.querySelector('.toolbar');
@@ -387,17 +515,20 @@
     if (canvas) {
       canvas.addEventListener('pointerdown', onPointerDown, true);
       window.addEventListener('pointerup', (e) => { if (e.target === canvas) onPointerUp(e); }, true);
+      canvas.addEventListener('pointerdown', onRightDown, true);
       canvas.addEventListener('click', onClickCapture, true);
       canvas.addEventListener('dblclick', onClickCapture, true);
     }
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', placePanel);
+    watchMenus();
     // Scene rebuilds (undo, apply, theme) replace meshes; re-apply highlight if still open.
     window.ChipCADJoinery = {
       open, close, swap, apply,
       set: (patch) => { Object.assign(S, patch || {}); highlight(); refreshPreview(); },
       getState: () => JSON.parse(JSON.stringify(S)),
       pick: (partId, point) => onPick({ partId, point: point || null, normal: null }),
+      chooseFromMenu, autoTabCount, seamInfo,
     };
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(init, 0));

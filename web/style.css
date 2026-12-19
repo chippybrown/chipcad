@@ -3415,3 +3415,15 @@ html[data-theme="dark"] .cj-btn.on { background: #1e3a8a; border-color: #3b82f6;
 html[data-theme="slate-blue"] .cj-pill, html[data-theme="slate-blue"] .cj-panel { background: #1f2f4a; border-color: #3b5278; color: #e6eefb; }
 html[data-theme="slate-blue"] .cj-in { background: #172540; border-color: #3b5278; }
 html[data-theme="slate-blue"] .cj-btn.on { background: #2b4a7a; border-color: #60a5fa; color: #dbeafe; }
+/* CC-95b Joinery: Blind/Through, Auto tabs, Repeat, right-click section */
+.cj-seg { display: inline-flex; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; }
+.cj-segb { border: 0; background: transparent; color: inherit; font: inherit; padding: 3px 7px; cursor: pointer; }
+.cj-segb.on { background: #dbeafe; color: #1d4ed8; font-weight: 600; }
+.cj-tabwrap { gap: 4px; }
+.cj-tabin { width: 56px !important; padding-right: 6px !important; }
+.cj-auto { border: 1px solid #cbd5e1; background: transparent; color: inherit; border-radius: 6px; padding: 3px 7px; font: inherit; cursor: pointer; }
+.cj-auto.on { background: #dcfce7; border-color: #86efac; color: #15803d; font-weight: 600; }
+.cj-btn.cj-apply { }
+html[data-theme="dark"] .cj-segb.on, html[data-theme="slate-blue"] .cj-segb.on { background: #1e3a8a; color: #bfdbfe; }
+html[data-theme="dark"] .cj-seg, html[data-theme="slate-blue"] .cj-seg, html[data-theme="dark"] .cj-auto, html[data-theme="slate-blue"] .cj-auto { border-color: #475569; }
+.cj-ctx-head { color: #b45309; }
