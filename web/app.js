@@ -5930,10 +5930,157 @@ function initPaintBucketUi() {
   document.getElementById('paint-close').onclick = () => setTool('select');
 }
 
+
+// ==== CC-76: Wheel-only Circle sizing ====
+// Click 1 places the center and starts at a clean default radius; moving the mouse never
+// changes the radius. Only the mouse wheel (fine steps), Shift+wheel (ultra-fine),
+// Alt+wheel (coarse) or typing a radius changes it. Click / Enter confirms.
+let circleWheelAccum = 0;
+let circleWheelLastT = 0;
+let circleReadoutXY = null;
+function circleSizingActive() { return !!drawState && drawState.kind === 'circle' && activeTool === 'circle'; }
+function circleDefaultRadiusMm() { return prefs.units === 'in' ? 6.35 : 5.0; }
+function circleMinRadiusMm() { return prefs.units === 'in' ? 25.4 / 64 : 0.5; }
+function circleWheelStepMm(e) {
+  const inches = prefs.units === 'in';
+  if (e && e.shiftKey) return inches ? 0.005 * 25.4 : 0.1;
+  if (e && e.altKey) return inches ? 6.35 : 5.0;
+  return inches ? 25.4 / 32 : 0.5;
+}
+function circleFmtNum(mm) {
+  if (prefs.units === 'in') {
+    let t = (mm / 25.4).toFixed(5).replace(/0+$/, '');
+    if (t.endsWith('.')) t += '0';
+    const dot = t.indexOf('.');
+    if (dot >= 0) while (t.length - dot - 1 < 3) t += '0';
+    return t + '"';
+  }
+  let t = mm.toFixed(3).replace(/0+$/, '');
+  if (t.endsWith('.')) t += '0';
+  return t + ' mm';
+}
+function circleRadiusLabel(r) { return `R ${circleFmtNum(r)} (Ø ${circleFmtNum(r * 2)})`; }
+function circleSizingReadoutText() {
+  const r = drawState.radius;
+  const typed = vcbBuffer ? ` · Typing R ${vcbBuffer}` : '';
+  return `${circleRadiusLabel(r)}${typed} · Wheel to size · Click/Enter`;
+}
+function circleWorldToClient(pt) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const v = pt.clone().project(camera);
+  return { clientX: rect.left + (v.x * 0.5 + 0.5) * rect.width, clientY: rect.top + (-v.y * 0.5 + 0.5) * rect.height };
+}
+function circleShowReadout(e) {
+  if (!circleSizingActive()) return;
+  if (e && Number.isFinite(e.clientX)) circleReadoutXY = { clientX: e.clientX, clientY: e.clientY };
+  if (!circleReadoutXY) {
+    const c = drawState.planeOrigin.clone().addScaledVector(drawState.uAxis, drawState.u0).addScaledVector(drawState.vAxis, drawState.v0);
+    circleReadoutXY = circleWorldToClient(c);
+  }
+  setDragReadout(circleSizingReadoutText(), circleReadoutXY, 'circle-size');
+}
+function circleRenderSizing() {
+  if (!circleSizingActive()) return;
+  renderSketchShape({
+    kind: 'circle',
+    planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+    u: drawState.u0, v: drawState.v0, radius: drawState.radius,
+  });
+}
+function circleSetRadius(r) {
+  drawState.radius = Math.max(circleMinRadiusMm(), Math.round(r * 1e6) / 1e6);
+  drawState.wheelRadius = drawState.radius;
+  circleRenderSizing();
+  circleShowReadout(null);
+}
+function circleTypedRadiusMm() {
+  const raw = vcbBuffer.trim();
+  if (!raw) return null;
+  const r = parseLenMm(raw);
+  return Number.isFinite(r) && r > 0 ? r : null;
+}
+function circleApplyTypedLive() {
+  if (!circleSizingActive()) return;
+  const r = circleTypedRadiusMm();
+  if (r !== null) drawState.radius = Math.max(circleMinRadiusMm(), r);
+  else if (!vcbBuffer.trim() && Number.isFinite(drawState.wheelRadius)) drawState.radius = drawState.wheelRadius;
+  circleRenderSizing();
+  circleShowReadout(null);
+}
+function circleConfirmSizing() {
+  if (!circleSizingActive()) return;
+  const typed = circleTypedRadiusMm();
+  const r = typed !== null ? Math.max(circleMinRadiusMm(), typed) : drawState.radius;
+  vcbBuffer = '';
+  updateVcbPill();
+  if (!(r >= circleMinRadiusMm() - 1e-9)) { showToast('Circle too small', true); return; }
+  finalizeSketch({
+    kind: 'circle',
+    planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+    targetPartId: drawState.targetPartId,
+    u: drawState.u0, v: drawState.v0, radius: r,
+  });
+}
+// One step per wheel notch: a discrete notch (|delta| >= 40 px) is exactly one step;
+// small trackpad deltas accumulate to 40 px per step.
+function circleWheelNotches(e) {
+  let dy = e.deltaY;
+  if (!dy && e.shiftKey) dy = e.deltaX; // some platforms turn Shift+wheel into horizontal scroll
+  if (e.deltaMode === 1) dy *= 33; else if (e.deltaMode === 2) dy *= 100;
+  if (!dy) return 0;
+  const now = performance.now();
+  if (now - circleWheelLastT > 300) circleWheelAccum = 0;
+  circleWheelLastT = now;
+  if (Math.abs(dy) >= 40) { circleWheelAccum = 0; return dy < 0 ? 1 : -1; }
+  if (circleWheelAccum !== 0 && Math.sign(circleWheelAccum) !== Math.sign(dy)) circleWheelAccum = 0;
+  circleWheelAccum += dy;
+  if (Math.abs(circleWheelAccum) < 40) return 0;
+  const dir = circleWheelAccum < 0 ? 1 : -1;
+  circleWheelAccum = 0;
+  return dir;
+}
+window.addEventListener('wheel', (e) => {
+  if (!circleSizingActive()) return;
+  if (e.target && e.target.closest && e.target.closest('input, textarea, select')) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const dir = circleWheelNotches(e);
+  if (!dir) return;
+  if (vcbBuffer) { vcbBuffer = ''; updateVcbPill(); if (Number.isFinite(drawState.wheelRadius)) drawState.radius = drawState.wheelRadius; }
+  const step = circleWheelStepMm(e);
+  // Snap onto the step grid so wheel sizes stay on clean fractions.
+  let next = drawState.radius + dir * step;
+  const snapped = Math.round(next / step) * step;
+  if (Math.abs(snapped - next) < step * 0.02) next = snapped;
+  if (dir < 0) next = Math.max(circleMinRadiusMm(), next);
+  drawState.radius = Math.max(circleMinRadiusMm(), Math.round(next * 1e6) / 1e6);
+  drawState.wheelRadius = drawState.radius;
+  circleRenderSizing();
+  circleShowReadout(null);
+  statusHintEl.textContent = `Circle: ${circleRadiusLabel(drawState.radius)} — Wheel to size (Shift ultra-fine · Alt coarse) · type radius · Click/Enter confirms · Esc cancels`;
+}, { passive: false, capture: true });
+
+window.addEventListener('keydown', (e) => {
+  if (!circleSizingActive()) return;
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    circleConfirmSizing();
+  }
+}, true);
+
 // ---- Pointer Move Handler for All Tools ----
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (typeof handleV013PointerMove === 'function' && handleV013PointerMove(e)) return;
   if (e.buttons !== 0 || ppDrag) return;
+
+  if (circleSizingActive()) {
+    // CC-76: mouse movement never resizes the circle; only the readout follows the cursor.
+    showSnapVisual(null);
+    circleShowReadout(e);
+    return;
+  }
 
   if ((activeTool === 'rect' || activeTool === 'circle') && drawState) {
     const anchorPt = drawState.planeOrigin.clone().addScaledVector(drawState.uAxis, drawState.u0).addScaledVector(drawState.vAxis, drawState.v0);
@@ -6226,6 +6373,18 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       statusHintEl.textContent = activeTool === 'rect'
         ? 'Click opposite corner (or type W, H + Enter, e.g. 40, 20).'
         : 'Click edge for radius (or type radius + Enter, e.g. 15).';
+      if (activeTool === 'circle') {
+        // CC-76: start at a clean default radius (0.25" / 5 mm); wheel sizes it.
+        drawState.radius = circleDefaultRadiusMm();
+        drawState.wheelRadius = drawState.radius;
+        circleWheelAccum = 0;
+        circleReadoutXY = null;
+        vcbBuffer = '';
+        updateVcbPill();
+        circleRenderSizing();
+        circleShowReadout({ clientX: e.clientX, clientY: e.clientY });
+        statusHintEl.textContent = 'Circle: Roll the mouse wheel to size (Shift = ultra-fine, Alt = coarse), or type a radius. Click or Enter confirms. Esc cancels.';
+      }
     } else {
       if (drawState.kind === 'rect') {
         const w = Math.abs(drawState.u1 - drawState.u0);
@@ -6239,14 +6398,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
           vMin: Math.min(drawState.v0, drawState.v1), vMax: Math.max(drawState.v0, drawState.v1),
         });
       } else {
-        const r = Math.hypot(drawState.u1 - drawState.u0, drawState.v1 - drawState.v0);
-        if (r < 0.2) { showToast('Circle too small', true); return; }
-        finalizeSketch({
-          kind: 'circle',
-          planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
-          targetPartId: drawState.targetPartId,
-          u: drawState.u0, v: drawState.v0, radius: r,
-        });
+        circleConfirmSizing();
       }
     }
     return;
@@ -8059,7 +8211,7 @@ function setTool(tool) {
   } else if (tool === 'rect') {
     statusHintEl.textContent = 'Rectangle (R): Click start corner on ground or any face, drag & click (or type W, H + Enter).';
   } else if (tool === 'circle') {
-    statusHintEl.textContent = 'Circle (C): Click center on ground or any face, drag & click (or type radius + Enter).';
+    statusHintEl.textContent = 'Circle (C): Click the center on ground or any face, roll the mouse wheel to size (Shift = ultra-fine, Alt = coarse) or type a radius, then click or Enter to confirm.';
   } else if (tool === 'push_pull') {
     statusHintEl.textContent = 'Push / Pull (P): Click any face, then roll mouse wheel to push/pull, hover another face to snap Up To, or drag an arrow.';
   } else if (tool === 'move') {
@@ -8384,6 +8536,10 @@ async function commitVcbBuffer() {
 
   if (drawState && drawState.kind === 'circle') {
     const r = parseLenMm(raw);
+    if (circleSizingActive()) {
+      if (Number.isFinite(r) && r > 0) { drawState.radius = Math.max(circleMinRadiusMm(), r); circleConfirmSizing(); }
+      return;
+    }
     if (Number.isFinite(r) && r > 0.1) {
       finalizeSketch({
         kind: 'circle',
@@ -8459,12 +8615,14 @@ document.addEventListener('keydown', (e) => {
     if (/^[0-9.,\-"'xXsSiImMnN/]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
       vcbBuffer += e.key;
       updateVcbPill();
+      if (circleSizingActive()) circleApplyTypedLive();
       e.preventDefault();
       return;
     }
     if (e.key === 'Backspace' && vcbBuffer.length > 0) {
       vcbBuffer = vcbBuffer.slice(0, -1);
       updateVcbPill();
+      if (circleSizingActive()) circleApplyTypedLive();
       e.preventDefault();
       return;
     }
