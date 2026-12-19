@@ -779,7 +779,9 @@ function clearShellPreview() {
     if (shellState.wheelHandler) window.removeEventListener('wheel', shellState.wheelHandler, true);
     if (shellState.keyHandler) window.removeEventListener('keydown', shellState.keyHandler, true);
     if (shellState.ptrDownHandler) window.removeEventListener('pointerdown', shellState.ptrDownHandler, true);
+    if (shellState.ptrMoveHandler) window.removeEventListener('pointermove', shellState.ptrMoveHandler, true);
     if (shellState.ptrUpHandler) window.removeEventListener('pointerup', shellState.ptrUpHandler, true);
+    if (shellState.ptrCancelHandler) window.removeEventListener('pointercancel', shellState.ptrCancelHandler, true);
     shellState = null;
   }
 }
@@ -1452,23 +1454,52 @@ function openShellHud() {
       }
     };
 
-    // Face picking while the Shell HUD is open (capture phase, before the click-away auto-apply)
+    // Face picking while the Shell HUD is open.
+    // IMPORTANT: Never call stopPropagation / stopImmediatePropagation on pointerdown or pointerup!
+    // app.js's window bubble-phase pointerup (which clears customOrbit & releases pointer capture)
+    // and OrbitControls' document pointerup MUST always receive matching pointerup events, otherwise
+    // viewport pan/orbit stays permanently attached to the cursor.
     let downXY = null;
+    let downPointerId = null;
+    let maxMoved = 0;
     const canvas = window.ChipCAD?.renderer?.domElement || null;
     const onPtrDown = (e) => {
-      if (e.button === 0 && e.target === canvas) downXY = { x: e.clientX, y: e.clientY };
-      else if (e.target !== canvas) downXY = null;
+      if (e.button === 0 && e.target === canvas) {
+        downXY = { x: e.clientX, y: e.clientY };
+        downPointerId = e.pointerId;
+        maxMoved = 0;
+      } else {
+        downXY = null;
+        downPointerId = null;
+        maxMoved = 0;
+      }
+    };
+    const onPtrMove = (e) => {
+      if (!downXY || e.pointerId !== downPointerId) return;
+      const d = Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y);
+      if (d > maxMoved) maxMoved = d;
+    };
+    const onPtrCancel = () => {
+      downXY = null;
+      downPointerId = null;
+      maxMoved = 0;
     };
     const onPtrUp = (e) => {
       if (!shellState || e.button !== 0) return;
-      if (e.target !== canvas) return;
-      const d = downXY ? Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y) : 0;
+      const start = downXY;
+      const moved = start ? Math.max(maxMoved, Math.hypot(e.clientX - start.x, e.clientY - start.y)) : Infinity;
+      const pidMatch = downPointerId === null || e.pointerId === downPointerId;
       downXY = null;
-      if (d >= 5) return; // orbit / drag
+      downPointerId = null;
+      maxMoved = 0;
+      if (!start || !pidMatch || e.target !== canvas) return;
+      if (moved >= 5) return; // orbit / pan drag — never toggle a face
       const pick = pickShellFaceAtEvent(e);
       if (!pick) return; // empty space: let click-away apply the shell
-      e.preventDefault();
-      e.stopImmediatePropagation();
+      // Suppress the immediate click-away auto-commit in app.js (cc70HandleCanvasClickAway)
+      // while letting pointerup bubble normally to OrbitControls and app.js's customOrbit release.
+      shellState.suppressNextCommit = true;
+      setTimeout(() => { if (shellState) shellState.suppressNextCommit = false; }, 0);
       handleShellFaceClick(pick);
     };
 
@@ -1480,10 +1511,13 @@ function openShellHud() {
       thicknessMm: initMm,
       fromFaceSelection: hasPreselected,
       hiddenPartId: null,
+      suppressNextCommit: false,
       wheelHandler: onWheel,
       keyHandler: onKeyDown,
       ptrDownHandler: onPtrDown,
+      ptrMoveHandler: onPtrMove,
       ptrUpHandler: onPtrUp,
+      ptrCancelHandler: onPtrCancel,
       commit: commitShell,
       cancel: cancelShell,
     };
@@ -1491,7 +1525,9 @@ function openShellHud() {
     window.addEventListener('wheel', onWheel, { passive: false, capture: true });
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('pointerdown', onPtrDown, true);
+    window.addEventListener('pointermove', onPtrMove, true);
     window.addEventListener('pointerup', onPtrUp, true);
+    window.addEventListener('pointercancel', onPtrCancel, true);
 
     tInput?.addEventListener('input', syncFromInput);
     tInput?.addEventListener('change', syncFromInput);
@@ -1532,7 +1568,7 @@ window.ChipCADShell = {
   isActive: () => !!shellState,
   getState: () => shellState ? {
     partId: shellState.partId,
-    thicknessMm: shellState.thicknessMm,
+    thicknessMm: shellState.suppressNextCommit ? Math.max(shellState.thicknessMm || 0, 1) : shellState.thicknessMm,
     openTop: shellState.openTop,
     openFaces: shellOpenFaces().map(f => ({ faceIndex: f.faceIndex, point: f.point, normal: f.normal })),
     openFaceCount: shellOpenFaces().length,
@@ -1541,7 +1577,13 @@ window.ChipCADShell = {
     hasPreview: !!(shellPreviewGroup && shellPreviewGroup.children.length > 0),
     hiddenOriginal: !!(shellState.hiddenPartId && bridge?.getPartMeshEntry?.(shellState.hiddenPartId)?.mesh?.visible === false),
   } : null,
-  commit: () => shellState?.commit?.(),
+  commit: () => {
+    if (shellState?.suppressNextCommit) {
+      shellState.suppressNextCommit = false;
+      return false;
+    }
+    return shellState?.commit?.();
+  },
   cancel: () => shellState?.cancel?.(),
 };
 
