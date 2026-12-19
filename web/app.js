@@ -6652,7 +6652,7 @@ document.getElementById('btn-clear-dims')?.addEventListener('click', () => {
   showToast('Cleared placed dimensions');
 });
 document.querySelectorAll('[data-unit]').forEach(btn => {
-  btn.onclick = () => { prefs.units = btn.dataset.unit; savePrefs(); syncPrefsUi(); };
+  btn.onclick = () => { prefs.units = btn.dataset.unit; savePrefs(); syncPrefsUi(); fcSyncUnits(); if (activeTool === 'fillet' || activeTool === 'chamfer') renderFilletChamferOverlay(); };
 });
 document.querySelectorAll('[data-mouse]').forEach(btn => {
   btn.onclick = () => { prefs.mouseMode = btn.dataset.mouse; savePrefs(); syncPrefsUi(); };
@@ -7576,27 +7576,134 @@ function pickPartEdgeAtEvent(e) {
 }
 
 // ---- Render Fillet/Chamfer Picked Edges ----
+// v0.1.10: unit-aware Fillet/Chamfer defaults, proportional preview, friendly TooLarge errors
+const FC_DEFAULT_MM = 3.0;          // 3 mm
+const FC_DEFAULT_IN_MM = 3.175;     // 0.125 in (1/8")
+let fcValUnits = null;             // units the fc-val input is currently expressed in
+let fcValEdited = false;           // user typed their own value
+let fcTooLarge = null;             // { maxMm, reqMm, mode } after a backend TooLarge error
+let fcKnownMax = null;             // { maxMm, mode, key } last max the backend reported for this edge selection
+
+function fcSelKey() {
+  return (fcState.partId || '') + '|' + (fcState.allEdges ? 'all' : fcState.edges.map(e => e.mid.map(v => v.toFixed(2)).join(',')).sort().join(';'));
+}
+function fcFmt(mm) {
+  if (prefs.units === 'in') return (mm / MM_PER_IN).toFixed(2) + ' in';
+  return mm.toFixed(2) + ' mm';
+}
+
+function fcDefaultMm() { return prefs.units === 'in' ? FC_DEFAULT_IN_MM : FC_DEFAULT_MM; }
+function fcDefaultText() { return prefs.units === 'in' ? '0.125' : '3'; }
+
+function fcSyncUnits(forceDefault = false) {
+  const inp = document.getElementById('fc-val');
+  if (!inp) return;
+  const prev = fcValUnits;
+  if (forceDefault || !fcValEdited) {
+    inp.value = fcDefaultText();
+    fcValEdited = false;
+  } else if (prev && prev !== prefs.units) {
+    // convert the user's custom value from the previous units to the new units
+    const n = parseDimNumber(String(inp.value).trim());
+    if (Number.isFinite(n)) {
+      const mm = prev === 'in' ? n * MM_PER_IN : n;
+      inp.value = fmtLen(mm);
+    }
+  }
+  fcValUnits = prefs.units;
+  fcUpdateHint();
+}
+
+function fcPartForPreview() {
+  const pid = fcState.partId || selectedPartId || appState?.parts?.[0]?.id;
+  return appState?.parts?.find(p => p.id === pid) || null;
+}
+
+function fcPartMinDim(part) {
+  if (!part || !part.bbox_min || !part.bbox_max) return Infinity;
+  const d = [0, 1, 2].map(i => Math.abs(part.bbox_max[i] - part.bbox_min[i])).filter(v => v > 1e-6);
+  return d.length ? Math.min(...d) : Infinity;
+}
+
+function fcEdgesForPreview() {
+  if (fcState.allEdges) {
+    const part = fcPartForPreview();
+    const e = part?.mesh?.edges;
+    const out = [];
+    if (e) for (let i = 0; i + 5 < e.length; i += 6) {
+      out.push({ a: [e[i], e[i + 1], e[i + 2]], b: [e[i + 3], e[i + 4], e[i + 5]],
+        mid: [(e[i] + e[i + 3]) / 2, (e[i + 1] + e[i + 4]) / 2, (e[i + 2] + e[i + 5]) / 2] });
+    }
+    return out;
+  }
+  return fcState.edges;
+}
+
+function fcRequestedMm() {
+  const v = parseLenMm(document.getElementById('fc-val')?.value || '');
+  return Number.isFinite(v) && v > 0 ? v : fcDefaultMm();
+}
+
+// Returns a warning string if the requested size is too big for the part, else null
+function fcOversizeWarning() {
+  const req = fcRequestedMm();
+  const noun = fcState.mode === 'fillet' ? 'Fillet radius' : 'Chamfer distance';
+  if (fcTooLarge && Math.abs(fcTooLarge.reqMm - req) < 1e-6 && fcTooLarge.mode === fcState.mode) {
+    return fcTooLarge.maxMm
+      ? noun + ' (' + fcFmt(req) + ') is too large — max that fits here is ' + fcFmt(fcTooLarge.maxMm) + '.'
+      : noun + ' (' + fcFmt(req) + ') is too large for the selected edges.';
+  }
+  // If the backend already told us the max for this exact selection, trust it.
+  if (fcKnownMax && fcKnownMax.mode === fcState.mode && fcKnownMax.key === fcSelKey() && fcKnownMax.maxMm) {
+    if (req < fcKnownMax.maxMm) return null;
+    return noun + ' (' + fcFmt(req) + ') is too large — max that fits here is ' + fcFmt(fcKnownMax.maxMm) + '.';
+  }
+  const minDim = fcPartMinDim(fcPartForPreview());
+  if (Number.isFinite(minDim) && req >= minDim - 1e-6 && (fcState.edges.length || fcState.allEdges)) {
+    return noun + ' (' + fcFmt(req) + ') is bigger than the part\'s thinnest side (' + fcFmt(minDim) + ').';
+  }
+  return null;
+}
+
 function renderFilletChamferOverlay(hoverEdge = null) {
   if (activeTool !== 'fillet' && activeTool !== 'chamfer') return;
   clearGroup(v013OverlayGroup);
-  const drawEdge = (ed, col, radius = 0) => {
-    const ln = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...ed.a), new THREE.Vector3(...ed.b)]),
-      new THREE.LineBasicMaterial({ color: col, depthTest: false })
+  const part = fcPartForPreview();
+  const minDim = fcPartMinDim(part);
+  const warn = !!fcOversizeWarning();
+  const req = fcRequestedMm();
+  // Proportional band: follow the requested size, but never grow past ~12% of the
+  // part's thinnest side (and never past 35% of the edge length).
+  const cap = Number.isFinite(minDim) ? Math.max(minDim * 0.12, 0.3) : Infinity;
+  const baseCol = fcState.mode === 'fillet' ? 0x06b6d4 : 0xf59e0b;
+  const drawEdge = (ed, col, hover = false) => {
+    const a = new THREE.Vector3(...ed.a), b = new THREE.Vector3(...ed.b);
+    const dir = b.clone().sub(a);
+    const len = dir.length();
+    if (len < 1e-4) return;
+    const band = Math.max(0.25, Math.min(req * (hover ? 0.8 : 1), cap, len * 0.35));
+    const tube = new THREE.Mesh(
+      new THREE.CylinderGeometry(band, band, len, 14, 1, true),
+      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: hover ? 0.35 : 0.55, depthWrite: false, side: THREE.DoubleSide })
     );
-    ln.renderOrder = 975;
-    v013OverlayGroup.add(ln);
-    const dot = new THREE.Mesh(
-      new THREE.SphereGeometry(Math.max(1.2, radius * 0.35), 10, 10),
+    tube.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+    tube.position.copy(a).add(b).multiplyScalar(0.5);
+    tube.renderOrder = 974;
+    v013OverlayGroup.add(tube);
+    const core = Math.max(band * 0.18, 0.2);
+    const ln = new THREE.Mesh(
+      new THREE.CylinderGeometry(core, core, len, 6, 1, false),
       new THREE.MeshBasicMaterial({ color: col, depthTest: false })
     );
-    dot.position.set(...ed.mid);
-    dot.renderOrder = 976;
-    v013OverlayGroup.add(dot);
+    ln.quaternion.copy(tube.quaternion);
+    ln.position.copy(tube.position);
+    ln.renderOrder = 976;
+    v013OverlayGroup.add(ln);
   };
-  const val = parseLenMm(document.getElementById('fc-val')?.value || '3') || 3;
-  for (const ed of fcState.edges) drawEdge(ed, fcState.mode === 'fillet' ? 0x06b6d4 : 0xf59e0b, val);
-  if (hoverEdge) drawEdge(hoverEdge, 0x38bdf8, val * 0.8);
+  const col = warn ? 0xef4444 : baseCol;
+  for (const ed of fcEdgesForPreview()) drawEdge(ed, col);
+  if (hoverEdge) drawEdge(hoverEdge, warn ? 0xf87171 : 0x38bdf8, true);
+  fcUpdateHint();
 }
 
 // ---- Scale (S) 26-Handle Bounding-Box Cage ----
@@ -7738,6 +7845,57 @@ document.getElementById('arc-segs')?.addEventListener('change', (e) => {
 });
 document.getElementById('arc-close')?.addEventListener('click', () => setTool('select'));
 
+// v0.1.10: inline hint + "Use Max" button inside the Fillet/Chamfer popover
+function fcUpdateHint() {
+  const box = document.getElementById('fc-hint');
+  if (!box) return;
+  const warn = (activeTool === 'fillet' || activeTool === 'chamfer') ? fcOversizeWarning() : null;
+  const txt = document.getElementById('fc-hint-text');
+  const btn = document.getElementById('fc-use-max');
+  if (!warn) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  if (txt) txt.textContent = warn;
+  const showMax = fcTooLarge && fcTooLarge.maxMm && Math.abs(fcTooLarge.reqMm - fcRequestedMm()) < 1e-6 && fcTooLarge.mode === fcState.mode;
+  if (btn) {
+    btn.classList.toggle('hidden', !showMax);
+    if (showMax) btn.textContent = 'Use Max (' + fcMaxUseText(fcTooLarge.maxMm) + ')';
+  }
+}
+
+// Max value to put in the input: slightly under the reported max (0.01 in display units,
+// or 1% if that would reach zero) so Apply is guaranteed to succeed.
+function fcMaxUseMm(maxMm) {
+  const step = prefs.units === 'in' ? 0.01 * MM_PER_IN : 0.01;
+  let v = maxMm - step;
+  if (v <= 0 || v < maxMm * 0.5) v = maxMm * 0.99;
+  return v;
+}
+function fcMaxUseText(maxMm) {
+  const mm = fcMaxUseMm(maxMm);
+  if (prefs.units === 'in') return (Math.floor(mm / MM_PER_IN * 1000 + 1e-9) / 1000).toFixed(3) + ' in';
+  return (Math.floor(mm * 100 + 1e-9) / 100).toFixed(2) + ' mm';
+}
+
+// Turn raw backend errors like:
+//   Chamfer failed (distance may be too large for selected edge): TooLarge("... it builds at a distance of 25.39 mm")
+// into a friendly, unit-aware message. Returns null for unrelated errors.
+function fcFriendlyError(errText, reqMm) {
+  const t = String(errText || '');
+  if (!/TooLarge|too large/i.test(t)) return null;
+  const isFillet = fcState.mode === 'fillet';
+  const noun = isFillet ? 'Fillet radius' : 'Chamfer distance';
+  let maxMm = null;
+  const m = t.match(/builds at a distance of\s*([0-9]*\.?[0-9]+)\s*mm/i)
+    || t.match(/(?:max(?:imum)?|limit)[^0-9]{0,30}([0-9]*\.?[0-9]+)\s*mm/i);
+  if (m) maxMm = parseFloat(m[1]);
+  if (!(maxMm > 0)) maxMm = null;
+  if (maxMm && maxMm >= reqMm) maxMm = null; // nonsense guard
+  const msg = maxMm
+    ? noun + ' (' + fcFmt(reqMm) + ') is too large for the selected edges — max that fits here is ' + fcFmt(maxMm) + '.'
+    : noun + ' (' + fcFmt(reqMm) + ') is too large for the selected edges — try a smaller value.';
+  return { msg, maxMm };
+}
+
 function syncFilletHudUi() {
   document.getElementById('fc-hud-title').textContent = fcState.mode === 'fillet' ? 'Fillet Edges' : 'Chamfer Edges';
   document.getElementById('fc-val-lbl').innerHTML = (fcState.mode === 'fillet' ? 'Radius' : 'Dist') + ' (<span class="u-lbl">' + prefs.units + '</span>)';
@@ -7770,14 +7928,53 @@ async function applyFilletOrChamfer() {
   const body = fcState.mode === 'fillet'
     ? { edge_points: fcState.edges.map(e => e.mid), all_edges: fcState.allEdges, radius: valMm }
     : { edge_points: fcState.edges.map(e => e.mid), all_edges: fcState.allEdges, distance: valMm };
-  const ok = await apiCall(ep, { method: 'POST', body });
+  let ok = null, errText = null;
+  try {
+    const res = await fetch(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) errText = data.error || ('Error ' + res.status);
+    else {
+      if (data.state) applyState(data.state, data.id || (data.ids && data.ids[0]) || null);
+      else if (data.parts) applyState(data);
+      ok = data;
+    }
+  } catch (err) {
+    errText = 'Connection error: ' + err.message;
+  }
   if (ok) {
+    fcTooLarge = null;
     showToast((fcState.mode === 'fillet' ? 'Fillet' : 'Chamfer') + ' (' + fmtLenUnit(valMm) + ') applied');
     fcState.edges = []; fcState.allEdges = false;
     syncFilletHudUi(); renderFilletChamferOverlay();
+  } else if (errText) {
+    const friendly = fcFriendlyError(errText, valMm);
+    if (friendly) {
+      fcTooLarge = { maxMm: friendly.maxMm, reqMm: valMm, mode: fcState.mode };
+      if (friendly.maxMm) fcKnownMax = { maxMm: friendly.maxMm, mode: fcState.mode, key: fcSelKey() };
+      showToast(friendly.msg, true);
+      renderFilletChamferOverlay();
+    } else {
+      showToast(errText, true);
+    }
   }
 }
 document.getElementById('fc-apply')?.addEventListener('click', applyFilletOrChamfer);
+document.getElementById('fc-val')?.addEventListener('input', () => {
+  fcValEdited = true;
+  fcValUnits = prefs.units;
+  renderFilletChamferOverlay();
+});
+document.getElementById('fc-use-max')?.addEventListener('click', () => {
+  if (!fcTooLarge || !fcTooLarge.maxMm) return;
+  const inp = document.getElementById('fc-val');
+  const txt = fcMaxUseText(fcTooLarge.maxMm);
+  inp.value = txt.replace(/ (in|mm)$/, '');
+  fcValEdited = true;
+  fcValUnits = prefs.units;
+  fcTooLarge = null;
+  renderFilletChamferOverlay();
+  inp.focus();
+});
 document.getElementById('fc-close')?.addEventListener('click', () => setTool('select'));
 
 function syncFollowMeHud() {
@@ -7930,6 +8127,9 @@ function onSetToolV013(tool) {
   }
   if (tool === 'fillet' || tool === 'chamfer') {
     fcState.mode = tool;
+    fcTooLarge = null;
+    // Opening Fillet/Chamfer fresh starts from the unit-aware default (3 mm / 0.125 in)
+    fcSyncUnits(true);
     document.getElementById('hud-fillet')?.classList.remove('hidden');
     syncFilletHudUi();
     renderFilletChamferOverlay();

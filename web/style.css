@@ -1579,3 +1579,16 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) [style*="color:#475569"]
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn.cc-ribbon-featured {
   border-color: var(--th-border);
 }
+
+/* v0.1.10: Fillet/Chamfer inline too-large hint */
+.fc-hint {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-top: 8px; padding: 6px 8px; border-radius: 6px;
+  font-size: 12px; line-height: 1.35;
+  background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.55); color: #b91c1c;
+}
+.fc-hint.hidden, .fc-use-max.hidden { display: none; }
+.fc-hint #fc-hint-text { flex: 1 1 160px; }
+.fc-use-max { border-color: #ef4444 !important; color: #b91c1c !important; font-weight: 700; white-space: nowrap; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .fc-hint { color: #fecaca; background: rgba(239, 68, 68, 0.18); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .fc-use-max { color: #fecaca !important; }
