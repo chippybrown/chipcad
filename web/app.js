@@ -13063,6 +13063,8 @@ const ChipCADFiles = (() => {
         else if (a === 'open') openProjectPicker();
         else if (a === 'save') saveProject(false);
         else if (a === 'saveas') saveProject(true);
+        else if (a === 'sheet') window.ChipCADSheets?.openDrawingSheet?.();
+        else if (a === 'sharelan') window.ChipCADSheets?.openShareLan?.();
         else if (a === 'settings') openSettings();
         return;
       }
@@ -13507,3 +13509,6 @@ window.ChipCADFiles = ChipCADFiles;
   window.makeHudDraggable = makeHudDraggable;
   window.ChipCADHudDock = { applyAll, applyOne: (h) => { makeHudDraggable(h); applyDock(h); }, reset: () => { clearPos(); applyAll(); }, getPos: loadPos };
 })();
+
+// CC-83: Load Scaled 2D Drawing Sheets (PDF/SVG), Searchable Settings, and LAN Live View
+import('./sheets.js?v=0.1.34').catch(err => console.error('Failed to load sheets.js:', err));
