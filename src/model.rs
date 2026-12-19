@@ -1154,7 +1154,7 @@ impl AppState {
                                 return Ok(());
                             }
                         }
-                        PartBase::Cylinder { height, origin, .. } => {
+                        PartBase::Cylinder { diameter, height, origin } => {
                             if n[2].abs() > 0.999 {
                                 let nh = *height + d;
                                 if nh < 0.5 {
@@ -1165,6 +1165,19 @@ impl AppState {
                                     origin[2] -= d;
                                 }
                                 *height = nh;
+                                if let Err(e) = self.rebuild_part(part_id) {
+                                    self.undo().ok();
+                                    return Err(e);
+                                }
+                                return Ok(());
+                            } else if n[2].abs() < 0.05 {
+                                // Radial Push/Pull on the curved cylindrical side wall
+                                let nd = *diameter + 2.0 * d;
+                                if nd < 1.0 {
+                                    self.undo_stack.pop();
+                                    return Err("Cylinder diameter cannot shrink below 1.0 mm".into());
+                                }
+                                *diameter = nd;
                                 if let Err(e) = self.rebuild_part(part_id) {
                                     self.undo().ok();
                                     return Err(e);
@@ -2603,6 +2616,65 @@ fn push_pull_through_cut_fallback(
     Ok(current)
 }
 
+/// Find a guaranteed interior surface point on a planar face matching `normal` near `face_point`.
+/// Handles annular / holed faces (e.g., a round column with a center hole) whose geometric centroid
+/// lies in empty air inside the hole rather than on the face itself.
+fn find_planar_face_surface_point(
+    body: &Body,
+    face_point: [f64; 3],
+    normal: [f64; 3],
+) -> Option<Vec3> {
+    let n = normalize3(normal).ok()?;
+    let faces = body.faces(0.1).ok()?;
+    let target_d = dot3(face_point, n);
+    let best_face = faces
+        .into_iter()
+        .filter(|f| {
+            let Some(fnm) = f.plane_normal else { return false };
+            let dot = fnm.x * n[0] + fnm.y * n[1] + fnm.z * n[2];
+            if dot < 0.95 {
+                return false;
+            }
+            let fd = f.centroid.x * n[0] + f.centroid.y * n[1] + f.centroid.z * n[2];
+            (fd - target_d).abs() < 0.5
+        })
+        .min_by(|a, b| {
+            let da = (a.centroid.x - face_point[0]).powi(2)
+                + (a.centroid.y - face_point[1]).powi(2)
+                + (a.centroid.z - face_point[2]).powi(2);
+            let db = (b.centroid.x - face_point[0]).powi(2)
+                + (b.centroid.y - face_point[1]).powi(2)
+                + (b.centroid.z - face_point[2]).powi(2);
+            da.total_cmp(&db)
+        })?;
+    let mesh = body
+        .mesh(&MeshTolerance {
+            chord: 0.25,
+            angle: Some(std::f64::consts::PI / 18.0),
+        })
+        .ok()?;
+    let mut best_tri: Option<(f64, Vec3)> = None;
+    for (ti, &fi) in mesh.tri_face.iter().enumerate() {
+        if fi as usize != best_face.index {
+            continue;
+        }
+        let tri = mesh.triangles[ti];
+        let p0 = mesh.positions[tri[0] as usize];
+        let p1 = mesh.positions[tri[1] as usize];
+        let p2 = mesh.positions[tri[2] as usize];
+        let cx = (p0.x + p1.x + p2.x) / 3.0;
+        let cy = (p0.y + p1.y + p2.y) / 3.0;
+        let cz = (p0.z + p1.z + p2.z) / 3.0;
+        let d2 = (cx - face_point[0]).powi(2)
+            + (cy - face_point[1]).powi(2)
+            + (cz - face_point[2]).powi(2);
+        if best_tri.map_or(true, |(bd, _)| d2 < bd) {
+            best_tri = Some((d2, Vec3::new(cx, cy, cz)));
+        }
+    }
+    best_tri.map(|(_, p)| p)
+}
+
 fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
     match op {
         PartOp::PushPull { face_point, normal, distance, .. } => {
@@ -2613,6 +2685,11 @@ fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
             match offset_faces(body, &[pt], *distance) {
                 Ok(next) => Ok(next),
                 Err(e) => {
+                    if let Some(surf_pt) = find_planar_face_surface_point(body, *face_point, *normal) {
+                        if let Ok(next) = offset_faces(body, &[surf_pt], *distance) {
+                            return Ok(next);
+                        }
+                    }
                     if *distance < 0.0 {
                         if let Ok(cut_body) = push_pull_through_cut_fallback(body, *face_point, *normal, *distance) {
                             return Ok(cut_body);
@@ -3559,5 +3636,57 @@ mod tests {
         assert!((ad.volume - exp_a).abs() < 5.0, "arc profile vol={} exp={}", ad.volume, exp_a);
         let a_tris = ad.mesh.as_ref().unwrap().indices.len() / 3;
         assert!(a_tris >= 50, "arc mesh too coarse: {a_tris} tris");
+    }
+
+    #[test]
+    fn cylinder_push_pull_height_and_radius() {
+        let mut app = AppState::new();
+        let cid = app.add_cylinder(Some("Column".into()), 60.0, 100.0, [0.0, 0.0, 0.0]).unwrap();
+        // Pull top (+Z) by +20 -> height = 120
+        app.apply_op(&cid, PartOp::PushPull {
+            id: "pp_top".into(),
+            face_point: [0.0, 0.0, 100.0],
+            normal: [0.0, 0.0, 1.0],
+            distance: 20.0,
+        }).unwrap();
+        // Pull curved side radially (+X) by +10 -> diameter = 80
+        app.apply_op(&cid, PartOp::PushPull {
+            id: "pp_rad".into(),
+            face_point: [30.0, 0.0, 60.0],
+            normal: [1.0, 0.0, 0.0],
+            distance: 10.0,
+        }).unwrap();
+        // Push curved side inward by -5 -> diameter = 70
+        app.apply_op(&cid, PartOp::PushPull {
+            id: "pp_rad_in".into(),
+            face_point: [40.0, 0.0, 60.0],
+            normal: [0.0, 1.0, 0.0],
+            distance: -5.0,
+        }).unwrap();
+        let d = dto_of(&app, &cid);
+        assert_eq!(d.steps.len(), 0);
+        let exp_vol = std::f64::consts::PI * 35.0 * 35.0 * 120.0;
+        assert!((d.volume - exp_vol).abs() < 20.0, "vol={} exp={}", d.volume, exp_vol);
+    }
+
+    #[test]
+    fn cylinder_with_hole_top_face_push_pull_at_centroid() {
+        let mut app = AppState::new();
+        let cid = app.add_cylinder(Some("HollowCol".into()), 60.0, 80.0, [0.0, 0.0, 0.0]).unwrap();
+        // Cut a center hole (r=10, depth=20) from top -> top face becomes an annulus whose centroid [0,0,80] is inside the hole
+        app.sketch_extrude(
+            SketchShape::Circle { u: 0.0, v: 0.0, radius: 10.0 },
+            [0.0, 0.0, 80.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            -20.0, "cut", Some(cid.clone()), false, None,
+        ).unwrap();
+        // Push/Pull top face using centroid [0,0,80] -> must succeed via surface-point fallback
+        app.apply_op(&cid, PartOp::PushPull {
+            id: "pp_annulus".into(),
+            face_point: [0.0, 0.0, 80.0],
+            normal: [0.0, 0.0, 1.0],
+            distance: 15.0,
+        }).unwrap();
+        let d = dto_of(&app, &cid);
+        assert!((d.bbox_max[2] - 95.0).abs() < 0.2, "expected top at z=95, got {}", d.bbox_max[2]);
     }
 }

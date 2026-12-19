@@ -3,11 +3,11 @@
 A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, and CNC — designed to pair with **ChipCAM**.
 
 <p align="center">
-  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.6/ChipCAD-v0.1.6-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.6 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.6_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.7/ChipCAD-v0.1.7-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.7 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.7_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.6/ChipCAD-v0.1.6-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.6-windows-x64.zip</a></b>
+  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.7/ChipCAD-v0.1.7-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.7-windows-x64.zip</a></b>
   &nbsp;·&nbsp;
   <a href="https://github.com/chippybrown/chipcad/releases/latest">Latest release page</a>
 </p>
@@ -31,7 +31,7 @@ A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, an
 
 ## How to Install (Windows)
 
-1. Download **[ChipCAD-v0.1.6-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.6/ChipCAD-v0.1.6-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
+1. Download **[ChipCAD-v0.1.7-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.7/ChipCAD-v0.1.7-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
 2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
 3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
 
@@ -52,7 +52,7 @@ Everything runs locally on your PC at `http://127.0.0.1:7843` — no internet co
 3. Download the newest zip from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and extract it over your existing `ChipCAD` folder (or into a new folder).
 4. Start ChipCAD again with `Start-ChipCAD.bat`. If you made a Desktop shortcut and moved to a new folder, run `Create-Desktop-Shortcut.bat` again.
 
-The version button in the top-right of ChipCAD (for example `v0.1.6`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
+The version button in the top-right of ChipCAD (for example `v0.1.7`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
 
 ## How to Uninstall / Remove
 
@@ -95,7 +95,7 @@ Feedback, bug reports, and feature ideas are very welcome — please [open an Is
 - **3D tools:** Push/Pull (including through-cuts), Move with copies, Rotate, Scale, Mirror, Follow Me, Fillet/Chamfer, Shell, holes, and woodworking joints with dogbone reliefs.
 - **Dimensions & annotations:** Persistent 3D dimensions and 2D callout labels saved with the project, plus 2D shop drawings and cut lists.
 - **Self-contained parts:** Each part owns its own dimensions and optional step list (or freezes down to a plain solid with no history), avoiding fragile global timelines.
-- **Themes (new in v0.1.6):** Open the Settings gear (⚙) and choose **Light**, **Dark**, **Slate Blue**, or **System** (follows your computer's light/dark setting). The whole app and 3D viewport switch instantly, and your choice is remembered.
+- **Themes (new in v0.1.7):** Open the Settings gear (⚙) and choose **Light**, **Dark**, **Slate Blue**, or **System** (follows your computer's light/dark setting). The whole app and 3D viewport switch instantly, and your choice is remembered.
 - **Maker-first I/O:** Import STEP files and export STEP, STL, or 3MF in one click. Projects save as `.chipcad.json`.
 
 ## Options

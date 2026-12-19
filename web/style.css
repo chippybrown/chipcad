@@ -1564,3 +1564,18 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) [style*="color:#475569"]
 .sp-theme-dot.dark { background: linear-gradient(135deg, #22252d 0 50%, #181a1f 50%); }
 .sp-theme-dot.slate-blue { background: linear-gradient(135deg, #253652 0 50%, #162032 50%); }
 .sp-theme-dot.system { background: linear-gradient(135deg, #ffffff 0 50%, #22252d 50%); }
+
+/* v0.1.7: Prominent Push/Pull pill in top ribbon & left dock */
+.cc-ribbon-btn.cc-ribbon-featured {
+  width: auto;
+  padding: 0 9px 0 7px;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: inherit;
+  border-color: #cbd5e1;
+}
+.cc-ribbon-lbl { white-space: nowrap; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ribbon-btn.cc-ribbon-featured {
+  border-color: var(--th-border);
+}

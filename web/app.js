@@ -2835,7 +2835,9 @@ function getActivePpTarget() {
     return { isSketch: true, origin, normal: sk.normal.clone(), sketch: sk };
   }
   if (activeTool === 'push_pull' && selectedFace && selectedFace.face && selectedFace.face.normal) {
-    const c = selectedFace.face.centroid;
+    const c = selectedFace.isRadialCylinder && selectedFace.hitPoint
+      ? selectedFace.hitPoint
+      : selectedFace.face.centroid;
     const n = selectedFace.face.normal;
     return {
       isSketch: false,
@@ -2844,6 +2846,10 @@ function getActivePpTarget() {
       partId: selectedFace.partId,
       faceIndex: selectedFace.faceIndex,
       face: selectedFace.face,
+      hitPoint: selectedFace.hitPoint || selectedFace.face.centroid,
+      isRadialCylinder: !!selectedFace.isRadialCylinder,
+      cylOrigin: selectedFace.cylOrigin || null,
+      cylRadius: selectedFace.cylRadius || null,
     };
   }
   return null;
@@ -2888,9 +2894,26 @@ function vKey(x, y, z) {
   return `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
 }
 
-function setupLiveMeshStretch(partId, faceIndex) {
+function setupLiveMeshStretch(partId, faceIndex, radialInfo = null) {
   const entry = partMeshes.get(partId);
   if (!entry) return null;
+  if (radialInfo) {
+    const { mesh, edges } = entry;
+    const meshPosAttr = mesh.geometry.getAttribute('position');
+    const meshOrig = new Float32Array(meshPosAttr.array);
+    let edgePosAttr = null, edgeOrig = null;
+    if (edges && edges.geometry) {
+      edgePosAttr = edges.geometry.getAttribute('position');
+      if (edgePosAttr) edgeOrig = new Float32Array(edgePosAttr.array);
+    }
+    return {
+      isRadial: true,
+      ox: radialInfo.cylOrigin[0],
+      oy: radialInfo.cylOrigin[1],
+      r0: Math.max(0.5, radialInfo.cylRadius || 1),
+      meshPosAttr, meshOrig, edgePosAttr, edgeOrig,
+    };
+  }
   const { mesh, edges, triFaces, positions, indices } = entry;
   const faceKeys = new Set();
   for (let t = 0; t < triFaces.length; t++) {
@@ -2925,6 +2948,27 @@ function setupLiveMeshStretch(partId, faceIndex) {
 
 function applyLiveMeshStretch(stretch, normal, deltaMm) {
   if (!stretch) return;
+  if (stretch.isRadial) {
+    const scale = Math.max(0.05, (stretch.r0 + deltaMm) / stretch.r0);
+    const { ox, oy, meshOrig, meshPosAttr, edgeOrig, edgePosAttr } = stretch;
+    const mArr = meshPosAttr.array;
+    for (let i = 0; i < meshOrig.length; i += 3) {
+      mArr[i] = ox + (meshOrig[i] - ox) * scale;
+      mArr[i + 1] = oy + (meshOrig[i + 1] - oy) * scale;
+      mArr[i + 2] = meshOrig[i + 2];
+    }
+    meshPosAttr.needsUpdate = true;
+    if (edgePosAttr && edgeOrig) {
+      const eArr = edgePosAttr.array;
+      for (let i = 0; i < edgeOrig.length; i += 3) {
+        eArr[i] = ox + (edgeOrig[i] - ox) * scale;
+        eArr[i + 1] = oy + (edgeOrig[i + 1] - oy) * scale;
+        eArr[i + 2] = edgeOrig[i + 2];
+      }
+      edgePosAttr.needsUpdate = true;
+    }
+    return;
+  }
   const dx = normal.x * deltaMm, dy = normal.y * deltaMm, dz = normal.z * deltaMm;
   const mArr = stretch.meshPosAttr.array;
   for (const i of stretch.meshMoveIdx) {
@@ -3161,8 +3205,10 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   if (!hits.length) return;
 
   const startT = rayAxisParam(e, tgt.origin, tgt.normal);
-  const isNew = ppMode === 'new' || e.ctrlKey;
-  const stretch = (!tgt.isSketch && !isNew) ? setupLiveMeshStretch(tgt.partId, tgt.faceIndex) : null;
+  const isNew = !tgt.isRadialCylinder && (ppMode === 'new' || e.ctrlKey);
+  const stretch = (!tgt.isSketch && !isNew)
+    ? setupLiveMeshStretch(tgt.partId, tgt.faceIndex, tgt.isRadialCylinder ? { cylOrigin: tgt.cylOrigin, cylRadius: tgt.cylRadius } : null)
+    : null;
   clearHighlights();
 
   ppDrag = {
@@ -3175,9 +3221,11 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
     partId: tgt.partId || null,
     faceIndex: tgt.faceIndex ?? null,
     face: tgt.face || null,
+    hitPoint: tgt.hitPoint || null,
+    isRadialCylinder: !!tgt.isRadialCylinder,
     stretch,
     pointerId: e.pointerId,
-    ctrlNew: e.ctrlKey,
+    ctrlNew: !tgt.isRadialCylinder && e.ctrlKey,
   };
   controls.enabled = false;
   renderer.domElement.setPointerCapture?.(e.pointerId);
@@ -3218,8 +3266,11 @@ window.addEventListener('pointermove', (e) => {
     if (ppDrag.stretch && !ppDrag.ctrlNew) {
       applyLiveMeshStretch(ppDrag.stretch, ppDrag.normal, deltaMm);
     }
-    buildDragPreview(ppDrag.partId, ppDrag.faceIndex, ppDrag.normal, deltaMm);
-    ppDragBadge.textContent = `${deltaMm >= 0 ? '+' : ''}${dispStr} ${prefs.units}${ppDrag.ctrlNew ? ' · New Part' : ''}`;
+    if (!ppDrag.isRadialCylinder) {
+      buildDragPreview(ppDrag.partId, ppDrag.faceIndex, ppDrag.normal, deltaMm);
+    }
+    const radTag = ppDrag.isRadialCylinder ? ' · Radius' : (ppDrag.ctrlNew ? ' · New Part' : '');
+    ppDragBadge.textContent = `${deltaMm >= 0 ? '+' : ''}${dispStr} ${prefs.units}${radTag}`;
     ppDragBadge.style.background = ppDrag.ctrlNew ? '#2563eb' : (deltaMm >= 0 ? '#10b981' : '#ef4444');
   }
   ppDragBadge.style.left = `${e.clientX + 14}px`;
@@ -3260,7 +3311,7 @@ window.addEventListener('pointerup', async (e) => {
   const ok = await apiCall(`/api/parts/${drag.partId}/push_pull`, {
     method: 'POST',
     body: {
-      face_point: drag.face.centroid,
+      face_point: drag.hitPoint || drag.face.centroid,
       normal: drag.face.normal,
       distance: drag.deltaMm,
     },
@@ -5427,8 +5478,39 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   renderPartsList();
   renderInspector();
 
-  if (!hit.face || !hit.face.normal) {
-    showToast('Select a flat (planar) face for Push / Pull.', true);
+  if (!hit.face) {
+    selectedFace = null;
+    selectedFaces = [];
+    hideHuds();
+    refreshHighlights();
+    return;
+  }
+  if (!hit.face.normal) {
+    const part = appState?.parts.find(p => p.id === hit.partId);
+    if (activeTool === 'push_pull' && part && part.base && part.base.kind === 'cylinder' && (!part.steps || part.steps.length === 0)) {
+      const ox = part.base.origin[0], oy = part.base.origin[1];
+      let rx = hit.point.x - ox, ry = hit.point.y - oy;
+      const rLen = Math.hypot(rx, ry);
+      if (rLen > 1e-4) { rx /= rLen; ry /= rLen; } else { rx = 1; ry = 0; }
+      const radialNormal = [rx, ry, 0];
+      selectedFace = {
+        partId: hit.partId,
+        faceIndex: hit.faceIndex,
+        face: { ...hit.face, normal: radialNormal },
+        hitPoint: [hit.point.x, hit.point.y, hit.point.z],
+        isRadialCylinder: true,
+        cylOrigin: [ox, oy, part.base.origin[2]],
+        cylRadius: (part.base.diameter || 20) * 0.5,
+      };
+      selectedFaces = [selectedFace];
+      selectedEdges = [];
+      refreshHighlights();
+      openPushPullHud(selectedFace);
+      statusHintEl.textContent = 'Push/Pull Cylinder Radius: drag arrow outward/inward or type radius change + Enter.';
+      return;
+    }
+    showToast('Curved face: click a flat top/bottom face to Push/Pull height, or edit dimensions in Properties.');
+    statusHintEl.textContent = 'Curved face — click a flat top/bottom face for Push/Pull, or edit Radius/Diameter in Properties.';
     selectedFace = null;
     selectedFaces = [];
     hideHuds();
@@ -5476,7 +5558,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     }
   }
 
-  selectedFace = { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face };
+  selectedFace = { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face, hitPoint: [hit.point.x, hit.point.y, hit.point.z] };
   selectedFaces = [selectedFace];
   selectedEdges = [];
   refreshHighlights();
@@ -5508,8 +5590,8 @@ function syncPpModeUi() {
 }
 
 function openPushPullHud(sel) {
-  ppHudTitle.textContent = 'Push / Pull Face';
-  ppNormalTag.textContent = normalLabel(sel.face.normal);
+  ppHudTitle.textContent = sel.isRadialCylinder ? 'Push / Pull Radius' : 'Push / Pull Face';
+  ppNormalTag.textContent = sel.isRadialCylinder ? 'Radius' : normalLabel(sel.face.normal);
   const defVal = toDisplay(10);
   ppSlider.min = toDisplay(-50);
   ppSlider.max = toDisplay(50);
@@ -5561,7 +5643,7 @@ async function applyPushPull() {
   if (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4) {
     showToast('Enter a non-zero distance', true); return;
   }
-  if (ppMode === 'new') {
+  if (ppMode === 'new' && !selectedFace.isRadialCylinder) {
     const sk = extractFaceRectSketch(selectedFace.partId, selectedFace.faceIndex, selectedFace.face);
     if (sk) {
       await commitSketchExtrude(sk, distMm, true, false);
@@ -5572,7 +5654,7 @@ async function applyPushPull() {
   const ok = await apiCall(`/api/parts/${selectedFace.partId}/push_pull`, {
     method: 'POST',
     body: {
-      face_point: selectedFace.face.centroid,
+      face_point: selectedFace.hitPoint || selectedFace.face.centroid,
       normal: selectedFace.face.normal,
       distance: distMm,
     },

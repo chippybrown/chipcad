@@ -322,15 +322,18 @@ export const LEFT_DOCK = [
   { id: 'rect', variants: ['rot_rect', 'rounded_rect'] },
   { id: 'circle', variants: ['polygon', 'ellipse'] },
   { id: 'arc', variants: [] },
+  { id: 'offset', variants: [] },
+  { sep: true },
+  { id: 'push_pull', variants: [] },
+  { sep: true },
   { id: 'polygon', variants: [] },
   { id: 'spline', variants: [] },
   { id: 'slot', variants: [] },
-  { id: 'offset', variants: [] },
 ];
 
 export const TOP_RIBBON = [
   { label: '3D Create', tools: [
-    { id: 'push_pull' }, { id: 'follow_me' }, { id: 'revolve' }, { id: 'loft' }, { id: 'text_tool' },
+    { id: 'push_pull', featured: true, shortLabel: 'Push/Pull' }, { id: 'follow_me' }, { id: 'revolve' }, { id: 'loft' }, { id: 'text_tool' },
   ] },
   { label: 'Modify', tools: [
     { id: 'fillet', variants: ['chamfer', 'sketch_fillet'] }, { id: 'chamfer' }, { id: 'shell' },
@@ -376,17 +379,17 @@ function closeFlyouts(except) {
   document.querySelectorAll('.cc-flyout').forEach(f => { if (f !== except) f.classList.add('hidden'); });
 }
 
-function makeToolButton(tid, cls, size, variants) {
+function makeToolButton(tid, cls, size, variants, shortLabel) {
   const t = TOOL_MAP.get(tid);
   const wrap = document.createElement('div');
   wrap.className = 'cc-tool-wrap';
   const btn = document.createElement('button');
-  btn.className = cls;
+  btn.className = cls + (shortLabel ? ' cc-ribbon-featured' : '');
   btn.dataset.tool = tid;
   btn.dataset.cat = iconCategory(tid);
   btn.title = t ? tip(t) : tid;
   btn.setAttribute('aria-label', t ? t.name : tid);
-  btn.innerHTML = iconSvg(tid, size);
+  btn.innerHTML = iconSvg(tid, size) + (shortLabel ? '<span class="cc-ribbon-lbl">' + shortLabel + '</span>' : '');
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     closeFlyouts();
@@ -467,7 +470,7 @@ export function renderTopRibbon() {
     g.dataset.label = grp.label;
     const row = document.createElement('div');
     row.className = 'cc-ribbon-row';
-    for (const t of grp.tools) row.appendChild(makeToolButton(t.id, 'cc-ribbon-btn', 20, t.variants));
+    for (const t of grp.tools) row.appendChild(makeToolButton(t.id, 'cc-ribbon-btn', 20, t.variants, t.featured ? t.shortLabel : null));
     const lbl = document.createElement('div');
     lbl.className = 'cc-ribbon-label';
     lbl.textContent = grp.label;
