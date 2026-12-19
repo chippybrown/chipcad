@@ -1685,8 +1685,8 @@ function openAlignHud() {
 
 // ---- 23. ASSEMBLIES & MATES ----
 function openAssembliesHud() {
-  bridge.setHint('Assemblies & Mates: Group parts and test Rigid, Revolute (hinge), or Slider mates.');
-  showHud('Assemblies & Mates', `
+  bridge.setHint('Parts & Mates: Group parts and test Rigid, Revolute (hinge), or Slider mates.');
+  showHud('Parts & Mates', `
     <div class="hud-row"><label class="hud-label">Mate Type</label>
       <select id="v-asm-type" class="v-in"><option value="rigid">Rigid Group</option><option value="revolute">Revolute (Hinge)</option><option value="slider">Slider (Drawer)</option></select>
     </div>
@@ -1738,7 +1738,7 @@ function openAssembliesHud() {
       });
       saveV014Meta();
       renderMates();
-      bridge.showToast('Added assembly mate — drag slider to test motion');
+      bridge.showToast('Added part mate — drag slider to test motion');
     };
   });
 }

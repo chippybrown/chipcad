@@ -8042,7 +8042,7 @@ function hierSetParent(key, parentKey) {
 function hierNewAssembly(parentKey = null, name = null) {
   const n = hier.assemblies.length + 1;
   const id = 'asm' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
-  const asm = { id, name: name || ('Assembly ' + n), parentId: parentKey || null };
+  const asm = { id, name: name || ((parentKey ? 'Subpart ' : 'Part ') + n), parentId: parentKey || null };
   hier.assemblies.push(asm);
   if (parentKey) { hier.parents[ak(id)] = parentKey; delete hier.collapsed[parentKey]; }
   hierSave(); renderPartsList();
@@ -8232,17 +8232,17 @@ function hierAsmRow(key) {
   chev.textContent = kids.length ? (hier.collapsed[key] ? '▸' : '▾') : '';
   if (kids.length) chev.onclick = (e) => { e.stopPropagation(); if (hier.collapsed[key]) delete hier.collapsed[key]; else hier.collapsed[key] = true; hierSave(); renderPartsList(); };
   const icon = document.createElement('span'); icon.className = 'asm-icon'; icon.textContent = '▣';
-  const nm = document.createElement('span'); nm.className = 'part-name asm-name'; nm.textContent = a.name; nm.title = 'Assembly — double-click to rename';
+  const nm = document.createElement('span'); nm.className = 'part-name asm-name'; nm.textContent = a.name; nm.title = (depth ? 'Subpart' : 'Part') + ' — double-click to rename';
   nm.ondblclick = (e) => { e.stopPropagation(); hierStartAsmRename(a, nm); };
   row.append(chev, icon, nm);
-  if (kids.length) { const cnt = document.createElement('span'); cnt.className = 'hier-count'; cnt.textContent = String(hierDescendants(key).filter(k => !isAsmKey(k)).length); cnt.title = 'Parts in assembly'; row.appendChild(cnt); }
-  const ren = document.createElement('button'); ren.className = 'part-icon-btn'; ren.title = 'Rename assembly'; ren.textContent = '✎';
+  if (kids.length) { const cnt = document.createElement('span'); cnt.className = 'hier-count'; cnt.textContent = String(hierDescendants(key).filter(k => !isAsmKey(k)).length); cnt.title = 'Subparts'; row.appendChild(cnt); }
+  const ren = document.createElement('button'); ren.className = 'part-icon-btn'; ren.title = depth ? 'Rename subpart' : 'Rename part'; ren.textContent = '✎';
   ren.onclick = (e) => { e.stopPropagation(); hierStartAsmRename(a, row.querySelector('.part-name')); };
   const vis = document.createElement('button'); vis.className = 'part-icon-btn';
   const shown = hierNodeShown(key);
-  vis.title = shown ? 'Hide assembly' : 'Show assembly'; vis.textContent = shown ? '👁' : '🚫';
+  vis.title = (shown ? 'Hide ' : 'Show ') + (depth ? 'subpart' : 'part'); vis.textContent = shown ? '👁' : '🚫';
   vis.onclick = (e) => { e.stopPropagation(); hierToggleEye(key); };
-  const del = document.createElement('button'); del.className = 'part-icon-btn del'; del.title = 'Delete assembly (contents move up)'; del.textContent = '×';
+  const del = document.createElement('button'); del.className = 'part-icon-btn del'; del.title = 'Delete ' + (depth ? 'subpart' : 'part') + ' (contents move up)'; del.textContent = '×';
   del.onclick = (e) => { e.stopPropagation(); hierDeleteAssembly(key); };
   row.append(ren, vis, del);
   row.onclick = () => hierSelectGroup(key);
@@ -8293,7 +8293,7 @@ function openTreeContextMenu(x, y, key) {
   closePartContextMenu();
   if (key === null) {
     const menu = document.createElement('div'); menu.className = 'ctx-menu tree-ctx-menu';
-    for (const [label, fn] of [['New Assembly', () => hierNewAssembly(null)], ['Auto-Detect Doors & Drawers', () => window.ChipCADInteract?.autoDetectDoorsAndDrawers()], ['Show All', () => hierShowAll()]]) {
+    for (const [label, fn] of [['New Top-Level Part', () => hierNewAssembly(null)], ['Auto-Detect Doors & Drawers', () => window.ChipCADInteract?.autoDetectDoorsAndDrawers()], ['Show All', () => hierShowAll()]]) {
       const b = document.createElement('button'); b.textContent = label; b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); }; menu.appendChild(b);
     }
     document.body.appendChild(menu); menu.style.left = x + 'px'; menu.style.top = y + 'px'; ctxMenuEl = menu;
@@ -8310,12 +8310,12 @@ function openTreeContextMenu(x, y, key) {
   const nested = !!hier.parents[key];
   const part = hierPartOf(key);
   if (part && isLinkedReplica(part)) addItem('Make Unique (Linked ×' + replicaCount(part) + ')', () => makePartUnique(part.id));
-  addItem(isAsmKey(key) || hierChildren(key).length ? 'New Sub-Assembly' : 'New Sub-Assembly', () => hierNewAssembly(key));
-  addItem('New Assembly (Top Level)', () => hierNewAssembly(null));
+  addItem('New Subpart', () => hierNewAssembly(key));
+  addItem('New Top-Level Part', () => hierNewAssembly(null));
   if (nested) addItem('Move to Top Level', () => { hierSetParent(key, null); showToast('Moved ' + hierName(key) + ' to Top Level'); });
   addItem('Isolate', () => hierIsolate(key));
   addItem('Show All', () => hierShowAll());
-  addItem('Select All in Group', () => hierSelectGroup(key));
+  addItem('Select All Subparts', () => hierSelectGroup(key));
   addItem('Motion / Joint…', () => window.ChipCADInteract?.focusMotionForKey(key));
   addItem('Auto-Detect Doors & Drawers', () => window.ChipCADInteract?.autoDetectDoorsAndDrawers());
   addItem('Rename', () => {
@@ -8329,7 +8329,7 @@ function openTreeContextMenu(x, y, key) {
       if (a && row) hierStartAsmRename(a, row);
     }
   });
-  addItem(isAsmKey(key) ? 'Delete Assembly' : 'Delete', () => {
+  addItem(isAsmKey(key) ? (nested ? 'Delete Subpart' : 'Delete Part') : 'Delete', () => {
     if (part) { hierReparentChildrenUp(key); deletePartById(part.id); }
     else hierDeleteAssembly(key);
   }, 'danger');
@@ -8345,7 +8345,7 @@ function hierInitHeaderButton() {
   if (!hdr || document.getElementById('btn-new-assembly')) return;
   const b = document.createElement('button');
   b.id = 'btn-new-assembly'; b.className = 'hier-add-asm'; b.type = 'button';
-  b.textContent = '+ Assembly'; b.title = 'New assembly folder — drag parts into it';
+  b.textContent = '+ Part'; b.title = 'New top-level part — drag subparts into it';
   b.onclick = (e) => { e.stopPropagation(); hierNewAssembly(null); };
   const badge = document.getElementById('part-count');
   hdr.insertBefore(b, badge);
@@ -13511,4 +13511,4 @@ window.ChipCADFiles = ChipCADFiles;
 })();
 
 // CC-83: Load Scaled 2D Drawing Sheets (PDF/SVG), Searchable Settings, and LAN Live View
-import('./sheets.js?v=0.1.34').catch(err => console.error('Failed to load sheets.js:', err));
+import('./sheets.js?v=0.1.36').catch(err => console.error('Failed to load sheets.js:', err));

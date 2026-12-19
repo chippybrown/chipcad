@@ -520,7 +520,7 @@
     return {
       projectName: st?.name || window.ChipCADFiles?.getCurrentFile?.()?.replace(/\.chipcad\.json$/i, '') || 'Untitled Project',
       partCount: parts.length,
-      selectedName: parts.length === 1 ? parts[0].name : (st?.name || 'Assembly'),
+      selectedName: parts.length === 1 ? parts[0].name : (st?.name || 'Part'),
       W, D, H,
       cutList,
       views: { front, top, right, iso },
@@ -786,7 +786,7 @@
 
     // Row 2: Part / Drawing Title & Drawn By
     ctx.text('PART / VIEW', tbX + 2.2, tbY + 12.3, { sizePt: 5.5, bold: true, color: '#64748b' });
-    const partTitle = (cfg.partTitle || model.selectedName || 'Assembly').slice(0, 32);
+    const partTitle = (cfg.partTitle || model.selectedName || 'Part').slice(0, 32);
     ctx.text(partTitle, tbX + 2.2, tbY + 16.3, { sizePt: 7.8, bold: true, color: '#1e293b' });
     ctx.text('DRAWN BY', tbX + tbW - 2.2, tbY + 12.3, { sizePt: 5.5, bold: true, align: 'right', color: '#64748b' });
     ctx.text((cfg.drawnBy || 'ChipCAD').slice(0, 16), tbX + tbW - 2.2, tbY + 16.3, { sizePt: 7.2, align: 'right', color: '#334155' });

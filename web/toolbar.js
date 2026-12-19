@@ -86,7 +86,7 @@ export const TOOL_GROUPS = [
       { id: 'mirror_3d', name: 'Mirror', key: '', desc: 'Mirror selected part(s) across X/Y/Z or custom plane' },
       { id: 'pattern_3d', name: 'Pattern', key: '', desc: 'Linear, Circular, or Path part arrays' },
       { id: 'align', name: 'Align', key: '', desc: 'Snap source face of Part A flush onto target face of Part B' },
-      { id: 'assemblies', name: 'Assemblies & Mates', key: '', desc: 'Group parts & test Rigid, Revolute (hinge), and Slider mates' },
+      { id: 'assemblies', name: 'Parts & Mates', key: '', desc: 'Group parts & test Rigid, Revolute (hinge), and Slider mates' },
     ],
   },
   {

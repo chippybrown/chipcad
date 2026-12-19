@@ -49,7 +49,7 @@ const HK_DEFS = [
   ['mirror_3d', 'Mirror', 'Transform', '', ''],
   ['pattern_3d', 'Pattern', 'Transform', '', 'array'],
   ['align', 'Align', 'Transform', '', ''],
-  ['assemblies', 'Assemblies & Mates', 'Transform', '', ''],
+  ['assemblies', 'Parts & Mates', 'Transform', '', ''],
   ['tape', 'Tape Measure', 'Measure & Inspect', 't', 'measure guide'],
   ['dim', 'Dimension', 'Measure & Inspect', 'd', ''],
   ['protractor', 'Protractor', 'Measure & Inspect', '', ''],

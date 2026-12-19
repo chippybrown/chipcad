@@ -703,7 +703,7 @@
     }
 
     if (hingesAdded === 0 && slidesAdded === 0) {
-      api.showToast?.('No parts or assemblies named Door / Drawer / Lid found.', true);
+      api.showToast?.('No parts or subparts named Door / Drawer / Lid found.', true);
       return { hinges: 0, slides: 0 };
     }
 
@@ -748,9 +748,9 @@
       container.innerHTML =
         '<div class="insp-section motion-section">' +
           '<div class="insp-title"><span>Motion / Joint</span>' +
-            '<button type="button" id="btn-motion-autodetect" class="motion-mini-btn" title="Auto-detect Door &amp; Drawer parts/assemblies">Auto-Detect</button>' +
+            '<button type="button" id="btn-motion-autodetect" class="motion-mini-btn" title="Auto-detect Door &amp; Drawer parts/subparts">Auto-Detect</button>' +
           '</div>' +
-          '<div class="motion-hint">Select a part or assembly to attach a Hinge or Drawer Slide, or click Auto-Detect.</div>' +
+          '<div class="motion-hint">Select a part or subpart to attach a Hinge or Drawer Slide, or click Auto-Detect.</div>' +
         '</div>';
       const ad = container.querySelector('#btn-motion-autodetect');
       if (ad) ad.onclick = () => autoDetectDoorsAndDrawers();
@@ -819,7 +819,7 @@
       bodyHtml =
         '<div class="motion-inherited">' +
           'Moves with <strong>' + escapeHtml(pName) + '</strong> (' + (pCfg.type === 'hinge' ? 'Hinge' : 'Drawer Slide') + ')' +
-          ' <button type="button" id="motion-select-parent" class="motion-link-btn">Edit group</button>' +
+          ' <button type="button" id="motion-select-parent" class="motion-link-btn">Edit parent part</button>' +
         '</div>';
     }
 
@@ -838,10 +838,10 @@
       '<div class="insp-section motion-section">' +
         '<div class="insp-title">' +
           '<span>Motion / Joint</span>' +
-          '<button type="button" id="btn-motion-autodetect" class="motion-mini-btn" title="Auto-detect Door &amp; Drawer parts/assemblies">Auto-Detect</button>' +
+          '<button type="button" id="btn-motion-autodetect" class="motion-mini-btn" title="Auto-detect Door &amp; Drawer parts/subparts">Auto-Detect</button>' +
         '</div>' +
         '<div class="motion-target">' +
-          '<span class="motion-target-pill">' + (isAsm ? 'Assembly' : 'Part') + '</span>' +
+          '<span class="motion-target-pill">' + (isAsm && h.hierParent && h.hierParent(targetKey) ? 'Subpart' : 'Part') + '</span>' +
           '<span class="motion-target-name" title="' + escapeHtml(targetName) + '">' + escapeHtml(targetName) + '</span>' +
         '</div>' +
         '<div class="seg-toggle full-width motion-type-seg">' +
