@@ -739,6 +739,31 @@ impl AppState {
         Ok(())
     }
 
+    /// CC-68: non-destructive Push/Pull preview. Evaluates the Push/Pull on a private
+    /// clone of the project and returns the resulting state without touching the real
+    /// project, undo stack, or redo stack.
+    pub fn preview_push_pull(&self, part_id: &str, face_point: [f64; 3], normal: [f64; 3], distance: f64) -> Result<StateDto, String> {
+        let mut tmp = AppState {
+            project: self.project.clone(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            cache: self.cache.clone(),
+        };
+        if !tmp.project.parts.iter().any(|p| p.id == part_id) {
+            return Err(format!("Part not found: {part_id}"));
+        }
+        if distance.abs() >= 1e-6 {
+            let op = PartOp::PushPull {
+                id: "preview".to_string(),
+                face_point,
+                normal,
+                distance,
+            };
+            tmp.apply_op(part_id, op)?;
+        }
+        Ok(tmp.state_dto())
+    }
+
     pub fn rebuild_all(&mut self) {
         self.cache.clear();
         for part in &self.project.parts {

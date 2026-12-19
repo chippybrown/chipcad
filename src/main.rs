@@ -1394,6 +1394,19 @@ fn handle_request(
                     }
                 }
 
+                // CC-68: read-only live Push/Pull preview (real B-Rep result, no undo entry)
+                (Method::Post, [part_id, "push_pull_preview"]) => {
+                    let body: PushPullReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let st = state.lock().unwrap();
+                    match st.preview_push_pull(part_id, body.face_point, body.normal, body.distance) {
+                        Ok(dto) => json_ok(&dto),
+                        Err(e) => json_err(400, if e.starts_with("Push/Pull failed") { e } else { format!("Push/Pull failed: {e}") }),
+                    }
+                }
+
                 (Method::Post, [part_id, "transform"]) => {
                     let body: TransformReq = match read_json(req) {
                         Ok(v) => v,
