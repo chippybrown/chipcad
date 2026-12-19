@@ -1160,7 +1160,6 @@ const toastEl = document.getElementById('toast');
 const hudPushPull = document.getElementById('hud-pushpull');
 const ppHudTitle = document.getElementById('pp-hud-title');
 const ppNormalTag = document.getElementById('pp-normal-tag');
-const ppSlider = document.getElementById('pp-slider');
 const ppDistInput = document.getElementById('pp-dist');
 const ppThroughRow = document.getElementById('pp-through-row');
 const ppThroughInput = document.getElementById('pp-through');
@@ -3193,58 +3192,177 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
   return ok;
 }
 
-renderer.domElement.addEventListener('pointerdown', (e) => {
-  const tgt = getActivePpTarget();
-  if (e.button !== 0 || !ppGizmoGroup.visible || !tgt || ppDrag) return;
-  const rect = renderer.domElement.getBoundingClientRect();
-  const ndc = new THREE.Vector2(
-    ((e.clientX - rect.left) / rect.width) * 2 - 1,
-    -((e.clientY - rect.top) / rect.height) * 2 + 1
-  );
-  raycaster.setFromCamera(ndc, camera);
-  const hits = raycaster.intersectObjects(ppGizmoHandles, false);
-  if (!hits.length) return;
-  ppBeginDrag(tgt, e, false);
-  renderer.domElement.setPointerCapture?.(e.pointerId);
-  e.stopImmediatePropagation();
-  e.preventDefault();
-}, true);
-
-window.addEventListener('pointermove', (e) => {
-  if (!ppDrag || ppDrag.sticky) return;
-  ppUpdateFromPointer(e);
-});
-
-window.addEventListener('pointerup', async (e) => {
-  if (!ppDrag || ppDrag.sticky || e.pointerId !== ppDrag.pointerId) return;
-  const drag = ppDrag;
-  renderer.domElement.releasePointerCapture?.(e.pointerId);
-  const movedPx = Math.hypot(e.clientX - (drag.downX ?? e.clientX), e.clientY - (drag.downY ?? e.clientY));
-  if (Math.abs(drag.deltaMm) < 0.05 && movedPx < 5) {
-    // CC-61: a plain click on the Push/Pull arrow starts click-move-click mode (SketchUp style).
-    drag.sticky = true;
-    drag.stickyBaseT = rayAxisParam(e, drag.origin, drag.normal);
-    controls.enabled = false;
-    ppStickyHint(drag);
-    return;
-  }
-  await ppCommitDrag(drag);
-});
-
-
-// ==== CC-61: Push/Pull "Up To" reference snapping + mouse-wheel fine control ====
+// ==== CC-63: Wheel-first Push/Pull + Up-To Inference + Live Parametric Surface Links ====
 const ppUpToGroup = new THREE.Group();
 ppUpToGroup.renderOrder = 980;
 scene.add(ppUpToGroup);
 let ppSuppressNextClick = false;
+let upToLinks = [];
+let _upToPropagating = false;
 
-function ppBeginDrag(tgt, e, sticky) {
-  const startT = rayAxisParam(e, tgt.origin, tgt.normal);
-  const isNew = !tgt.isRadialCylinder && (ppMode === 'new' || e.ctrlKey);
+function upToDot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+function upToSameNormal(a, b) {
+  return !!(a && b && upToDot(a, b) > 0.98);
+}
+function upToParallelNormal(a, b) {
+  return !!(a && b && Math.abs(upToDot(a, b)) > 0.98);
+}
+
+function saveUpToLinksMeta() {
+  const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
+  cur.upToLinks = upToLinks.map(l => ({ ...l }));
+  if (appState) appState.scene_meta = cur;
+  fetch('/api/scene/meta', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cur),
+  }).catch(() => {});
+}
+
+function upToFindPartFace(partId, normalArr, hintCoord = null) {
+  const part = appState?.parts?.find(p => p.id === partId);
+  if (!part || !Array.isArray(part.faces)) return null;
+  let best = null;
+  let bestScore = -Infinity;
+  for (const f of part.faces) {
+    if (!f.normal || !f.centroid) continue;
+    if (!upToSameNormal(f.normal, normalArr)) continue;
+    const coord = upToDot(f.centroid, normalArr);
+    const score = hintCoord != null ? -Math.abs(coord - hintCoord) : coord;
+    if (score > bestScore) {
+      bestScore = score;
+      best = { part, face: f, coord };
+    }
+  }
+  return best;
+}
+
+function upToWouldCycle(followerPartId, followerNormal, targetPartId) {
+  if (followerPartId === targetPartId) return true;
+  const visited = new Set([followerPartId]);
+  const queue = [targetPartId];
+  while (queue.length) {
+    const cur = queue.shift();
+    if (visited.has(cur)) return true;
+    visited.add(cur);
+    for (const l of upToLinks) {
+      if (l.followerPartId === cur && upToParallelNormal(l.followerNormal, followerNormal)) {
+        queue.push(l.targetPartId);
+      }
+    }
+  }
+  return false;
+}
+
+function upToResolveTargetFace(drag, ref) {
+  if (!ref || !ref.partId || !drag || !drag.partId || ref.partId === drag.partId) return null;
+  if (drag.isSketch || drag.isRadialCylinder || !drag.face || !drag.face.normal) return null;
+  const fNorm = drag.face.normal;
+  if (ref.faceNormal) {
+    const tn = [ref.faceNormal.x, ref.faceNormal.y, ref.faceNormal.z];
+    if (upToParallelNormal(tn, fNorm)) {
+      return { targetPartId: ref.partId, targetNormal: tn };
+    }
+  }
+  const tPart = appState?.parts?.find(p => p.id === ref.partId);
+  if (tPart && Array.isArray(tPart.faces)) {
+    const refCoord = ref.pos.x * fNorm[0] + ref.pos.y * fNorm[1] + ref.pos.z * fNorm[2];
+    let best = null, bestErr = 0.2;
+    for (const f of tPart.faces) {
+      if (!f.normal || !f.centroid || !upToParallelNormal(f.normal, fNorm)) continue;
+      const c = upToDot(f.centroid, fNorm);
+      const err = Math.abs(c - refCoord);
+      if (err < bestErr) {
+        bestErr = err;
+        best = { targetPartId: ref.partId, targetNormal: [...f.normal] };
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+function recordUpToLink(followerPartId, followerNormal, targetPartId, targetNormal) {
+  if (!followerPartId || !targetPartId || followerPartId === targetPartId) return false;
+  if (upToWouldCycle(followerPartId, followerNormal, targetPartId)) return false;
+  upToLinks = upToLinks.filter(l => !(l.followerPartId === followerPartId && upToSameNormal(l.followerNormal, followerNormal)));
+  upToLinks.push({
+    followerPartId,
+    followerNormal: [...followerNormal],
+    targetPartId,
+    targetNormal: [...targetNormal],
+    offset: 0,
+  });
+  saveUpToLinksMeta();
+  const tPart = appState?.parts?.find(p => p.id === targetPartId);
+  const tName = tPart?.name || 'Part';
+  showToast(`Linked ${normalLabel(followerNormal)} face to ${tName} (${normalLabel(targetNormal)})`);
+  return true;
+}
+
+function unlinkUpToFollower(followerPartId, followerNormal) {
+  const before = upToLinks.length;
+  upToLinks = upToLinks.filter(l => !(l.followerPartId === followerPartId && upToSameNormal(l.followerNormal, followerNormal)));
+  if (upToLinks.length !== before) saveUpToLinksMeta();
+}
+
+async function propagateUpToLinks(changedPartId, changedNormal = null) {
+  if (_upToPropagating || !upToLinks.length) return 0;
+  _upToPropagating = true;
+  let synced = 0;
+  try {
+    const queue = [{ partId: changedPartId, normal: changedNormal }];
+    const visited = new Set();
+    while (queue.length) {
+      const item = queue.shift();
+      const vKeyStr = item.partId + ':' + (item.normal ? normalLabel(item.normal) : '*');
+      if (visited.has(vKeyStr)) continue;
+      visited.add(vKeyStr);
+      const matching = upToLinks.filter(l =>
+        l.targetPartId === item.partId &&
+        (!item.normal || upToParallelNormal(l.targetNormal, item.normal))
+      );
+      for (const link of matching) {
+        const tInfo = upToFindPartFace(link.targetPartId, link.targetNormal);
+        const fInfo = upToFindPartFace(link.followerPartId, link.followerNormal);
+        if (!tInfo || !fInfo) continue;
+        const fn = link.followerNormal;
+        const tCoord = upToDot(tInfo.face.centroid, fn);
+        const fCoord = upToDot(fInfo.face.centroid, fn);
+        const delta = (tCoord + (link.offset || 0)) - fCoord;
+        if (Math.abs(delta) < 0.02) continue;
+        const ok = await apiCall('/api/parts/' + link.followerPartId + '/push_pull', {
+          method: 'POST',
+          body: {
+            face_point: fInfo.face.centroid,
+            normal: fInfo.face.normal,
+            distance: delta,
+          },
+        });
+        if (ok) {
+          synced++;
+          queue.push({ partId: link.followerPartId, normal: link.followerNormal });
+        }
+      }
+    }
+    if (synced > 0) {
+      showToast(`Synced ${synced} linked face${synced === 1 ? '' : 's'}`);
+    }
+  } finally {
+    _upToPropagating = false;
+  }
+  return synced;
+}
+
+function ppBeginDrag(tgt, e, wheelMode) {
+  const startT = e ? rayAxisParam(e, tgt.origin, tgt.normal) : 0;
+  const isNew = !tgt.isRadialCylinder && (ppMode === 'new' || !!(e && e.ctrlKey));
   const stretch = (!tgt.isSketch && !isNew)
     ? setupLiveMeshStretch(tgt.partId, tgt.faceIndex, tgt.isRadialCylinder ? { cylOrigin: tgt.cylOrigin, cylRadius: tgt.cylRadius } : null)
     : null;
-  clearHighlights();
+  if (!wheelMode) clearHighlights();
   ppDrag = {
     isSketch: tgt.isSketch,
     sketch: tgt.sketch || null,
@@ -3252,6 +3370,7 @@ function ppBeginDrag(tgt, e, sticky) {
     normal: tgt.normal,
     startT,
     deltaMm: 0,
+    wheelDeltaMm: 0,
     partId: tgt.partId || null,
     faceIndex: tgt.faceIndex ?? null,
     face: tgt.face || null,
@@ -3260,20 +3379,22 @@ function ppBeginDrag(tgt, e, sticky) {
     cylOrigin: tgt.cylOrigin || null,
     cylRadius: tgt.cylRadius || null,
     stretch,
-    pointerId: e.pointerId,
-    ctrlNew: !tgt.isRadialCylinder && e.ctrlKey,
-    sticky: !!sticky,
-    downX: e.clientX,
-    downY: e.clientY,
-    wheelLock: null,
+    pointerId: e ? e.pointerId : null,
+    ctrlNew: !tgt.isRadialCylinder && !!(e && e.ctrlKey),
+    sticky: !!wheelMode,
+    draggingArrow: !wheelMode,
+    dragStartT: startT,
+    dragBaseDeltaMm: 0,
+    downX: e ? e.clientX : 0,
+    downY: e ? e.clientY : 0,
     upTo: null,
+    upToRef: null,
     refs: null,
   };
   ppSnapshotRefs(ppDrag);
-  controls.enabled = false;
+  controls.enabled = !!wheelMode;
 }
 
-// Snapshot reference geometry (endpoints / midpoints / edges) BEFORE the live stretch moves vertices.
 function ppSnapshotRefs(drag) {
   try { rebuildSnapCache(); } catch (_) {}
   const movingKeys = new Set();
@@ -3316,7 +3437,6 @@ function ppSegScreenDist(mx, my, a, b) {
   return { dist: Math.hypot(mx - (a.x + dx * t), my - (a.y + dy * t)), t };
 }
 
-// Temporarily restore the dragged part's un-stretched geometry so raycasts see the original faces.
 function ppWithOriginalGeometry(drag, fn) {
   const st = drag.stretch;
   if (!st) return fn();
@@ -3339,31 +3459,27 @@ function ppFindUpToRef(e, drag) {
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
   if (mx < 0 || my < 0 || mx > rect.width || my > rect.height) return null;
   const refs = drag.refs;
-  // 1. Vertex / endpoint
   let best = null, bd = 12;
   for (const ep of refs.eps) {
     const sc = ppScreenOf(ep.pos, rect); if (!sc) continue;
     const d = Math.hypot(sc.x - mx, sc.y - my);
-    if (d < bd) { bd = d; best = { kind: 'Vertex', pos: ep.pos.clone() }; }
+    if (d < bd) { bd = d; best = { kind: 'Vertex', pos: ep.pos.clone(), partId: ep.partId || null }; }
   }
   if (best) return best;
-  // 2. Midpoint
   bd = 11;
   for (const mp of refs.mids) {
     const sc = ppScreenOf(mp.pos, rect); if (!sc) continue;
     const d = Math.hypot(sc.x - mx, sc.y - my);
-    if (d < bd) { bd = d; best = { kind: 'Midpoint', pos: mp.pos.clone() }; }
+    if (d < bd) { bd = d; best = { kind: 'Midpoint', pos: mp.pos.clone(), partId: mp.partId || null }; }
   }
   if (best) return best;
-  // 3. Edge
   bd = 8;
   for (const s of refs.segs) {
     const sa = ppScreenOf(s.a, rect), sb = ppScreenOf(s.b, rect); if (!sa || !sb) continue;
     const r = ppSegScreenDist(mx, my, sa, sb);
-    if (r.dist < bd) { bd = r.dist; best = { kind: 'Edge', pos: s.a.clone().lerp(s.b, r.t) }; }
+    if (r.dist < bd) { bd = r.dist; best = { kind: 'Edge', pos: s.a.clone().lerp(s.b, r.t), partId: s.partId || null }; }
   }
   if (best) return best;
-  // 4. Face under cursor (original geometry)
   const fh = ppWithOriginalGeometry(drag, () => pickFaceAtEvent(e));
   if (fh && fh.point) {
     if (!drag.isSketch && fh.partId === drag.partId && fh.faceIndex === drag.faceIndex) return null;
@@ -3371,7 +3487,13 @@ function ppFindUpToRef(e, drag) {
         Math.abs(new THREE.Vector3(...fh.face.normal).dot(drag.normal)) > 0.999 &&
         Math.abs(fh.point.clone().sub(drag.origin).dot(drag.normal)) < 0.01) return null;
     const label = (fh.face && !fh.face.normal) ? 'Surface' : 'Face';
-    return { kind: label, pos: fh.point.clone(), faceNormal: fh.face && fh.face.normal ? new THREE.Vector3(...fh.face.normal) : null };
+    return {
+      kind: label,
+      pos: fh.point.clone(),
+      partId: fh.partId || null,
+      faceIndex: fh.faceIndex ?? null,
+      faceNormal: fh.face && fh.face.normal ? new THREE.Vector3(...fh.face.normal) : null,
+    };
   }
   return null;
 }
@@ -3397,7 +3519,6 @@ function ppDrawUpToVisual(drag, ref) {
   if (drag.isRadialCylinder) {
     anchor = drag.origin.clone().addScaledVector(drag.normal, drag.deltaMm);
   } else {
-    // anchor: point on the moved face plane closest to the reference (projection)
     const moved = drag.origin.clone().addScaledVector(drag.normal, drag.deltaMm);
     const off = ref.pos.clone().sub(moved);
     anchor = ref.pos.clone().addScaledVector(drag.normal, -off.dot(drag.normal));
@@ -3426,13 +3547,18 @@ function ppWheelStepInfo(e) {
   return { mm: inches ? 25.4 / 16 : 1, label: inches ? '1/16"' : '1 mm' };
 }
 
-// Apply a distance to the live preview, inputs and badge.
 function ppApplyDeltaToPreview(drag, e, labelPrefix) {
   const deltaMm = drag.deltaMm;
+  if (Math.abs(deltaMm) < 1e-6 && !labelPrefix) {
+    ppDistInput.value = fmtLen(0);
+    if (drag.stretch && !drag.ctrlNew) applyLiveMeshStretch(drag.stretch, drag.normal, 0);
+    clearPpPreview();
+    updatePushPullGizmo();
+    return;
+  }
   const dispVal = toDisplay(deltaMm);
   const dispStr = prefs.units === 'in' ? dispVal.toFixed(3) : dispVal.toFixed(1);
   ppDistInput.value = dispStr;
-  ppSlider.value = dispVal;
   let tag = '';
   if (drag.isSketch) {
     buildSketchExtrudePreview(drag.sketch, deltaMm, drag.ctrlNew);
@@ -3462,53 +3588,72 @@ function ppApplyDeltaToPreview(drag, e, labelPrefix) {
     ppDragBadge.style.top = (e.clientY - 26) + 'px';
   }
   ppDragBadge.style.display = 'block';
+  updatePushPullGizmo();
 }
 
 function ppStickyHint(drag) {
   const st = ppWheelStepInfo(null).label;
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : '') +
-    ' — hover a face/edge/point to snap Up To · Wheel ±' + st + ' (Shift ±' + fine + ') · Click or Enter to apply · Esc cancels';
+    ' — Roll wheel ±' + st + ' (Shift ±' + fine + ') · hover a face/edge/point to snap Up To · Enter/Apply commits · Esc cancels';
 }
 
-function ppUpdateFromPointer(e) {
+function ppUpdateFromArrowDrag(e) {
   const drag = ppDrag;
-  if (!drag) return;
-  if (drag.wheelLock) {
-    if (Math.hypot(e.clientX - drag.wheelLock.x, e.clientY - drag.wheelLock.y) <= 5) {
-      // keep the wheel-dialed distance; just move the badge with the cursor
-      ppDragBadge.style.left = (e.clientX + 14) + 'px';
-      ppDragBadge.style.top = (e.clientY - 26) + 'px';
-      return;
-    }
-    drag.wheelLock = null;
-  }
+  if (!drag || !drag.draggingArrow) return;
   const ref = ppFindUpToRef(e, drag);
   if (ref) {
     const d = ppUpToDistance(drag, ref);
     if (Number.isFinite(d)) {
       drag.deltaMm = Math.round(d * 1e6) / 1e6;
       drag.upTo = 'Up to ' + ref.kind;
+      drag.upToRef = ref;
       ppApplyDeltaToPreview(drag, e, drag.upTo);
       ppDrawUpToVisual(drag, ref);
-      if (drag.sticky) ppStickyHint(drag);
-      else statusHintEl.textContent = 'Push/Pull: ' + drag.upTo + ' (' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + ') — release to apply';
+      statusHintEl.textContent = 'Push/Pull: ' + drag.upTo + ' (' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + ') — release to apply';
       return;
     }
   }
   drag.upTo = null;
+  drag.upToRef = null;
   ppClearUpToVisual();
   const t = rayAxisParam(e, drag.origin, drag.normal);
-  let deltaMm = t - drag.startT;
-  if (drag.sticky) deltaMm = t - drag.stickyBaseT;
+  let deltaMm = (drag.dragBaseDeltaMm || 0) + (t - drag.dragStartT);
   if (!e.altKey) {
     const stepMm = prefs.units === 'in' ? 3.175 : 1.0;
     deltaMm = Math.round(deltaMm / stepMm) * stepMm;
   }
   drag.deltaMm = deltaMm;
+  drag.wheelDeltaMm = deltaMm;
   drag.ctrlNew = drag.isRadialCylinder ? false : (e.ctrlKey || ppMode === 'new');
   ppApplyDeltaToPreview(drag, e, null);
-  if (drag.sticky) ppStickyHint(drag);
+  ppStickyHint(drag);
+}
+
+function ppUpdateFromHover(e) {
+  const drag = ppDrag;
+  if (!drag || drag.draggingArrow) return;
+  const ref = ppFindUpToRef(e, drag);
+  if (ref) {
+    const d = ppUpToDistance(drag, ref);
+    if (Number.isFinite(d)) {
+      drag.deltaMm = Math.round(d * 1e6) / 1e6;
+      drag.upTo = 'Up to ' + ref.kind;
+      drag.upToRef = ref;
+      ppApplyDeltaToPreview(drag, e, drag.upTo);
+      ppDrawUpToVisual(drag, ref);
+      ppStickyHint(drag);
+      return;
+    }
+  }
+  if (drag.upTo) {
+    drag.upTo = null;
+    drag.upToRef = null;
+    ppClearUpToVisual();
+    drag.deltaMm = drag.wheelDeltaMm || 0;
+    ppApplyDeltaToPreview(drag, e, null);
+    ppStickyHint(drag);
+  }
 }
 
 async function ppCommitDrag(drag) {
@@ -3518,6 +3663,8 @@ async function ppCommitDrag(drag) {
   ppClearUpToVisual();
   if (Math.abs(drag.deltaMm) < 0.05) {
     applyLiveMeshStretch(drag.stretch, drag.normal, 0);
+    selectedFace = null;
+    hideHuds();
     refreshHighlights();
     return;
   }
@@ -3533,6 +3680,7 @@ async function ppCommitDrag(drag) {
       return;
     }
   }
+  const resolvedLink = drag.upToRef ? upToResolveTargetFace(drag, drag.upToRef) : null;
   const dispVal = toDisplay(drag.deltaMm);
   const dispStr = prefs.units === 'in' ? dispVal.toFixed(3) : dispVal.toFixed(1);
   const ok = await apiCall('/api/parts/' + drag.partId + '/push_pull', {
@@ -3547,49 +3695,129 @@ async function ppCommitDrag(drag) {
     selectedFace = null;
     hideHuds();
     showToast('Push / Pull ' + (drag.deltaMm >= 0 ? '+' : '') + dispStr + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : ''));
+    if (drag.face && drag.face.normal && !drag.isRadialCylinder) {
+      if (resolvedLink) {
+        recordUpToLink(drag.partId, drag.face.normal, resolvedLink.targetPartId, resolvedLink.targetNormal);
+      } else {
+        unlinkUpToFollower(drag.partId, drag.face.normal);
+      }
+      await propagateUpToLinks(drag.partId, drag.face.normal);
+    }
   } else {
     applyLiveMeshStretch(drag.stretch, drag.normal, 0);
     refreshHighlights();
   }
 }
 
-function ppCancelDrag() {
-  if (!ppDrag) return;
-  const drag = ppDrag;
-  ppDrag = null;
-  controls.enabled = true;
-  applyLiveMeshStretch(drag.stretch, drag.normal, 0);
-  clearPpPreview();
-  ppClearUpToVisual();
+function ppCancelDrag(clearSelection = false) {
+  if (ppDrag) {
+    const drag = ppDrag;
+    ppDrag = null;
+    controls.enabled = true;
+    applyLiveMeshStretch(drag.stretch, drag.normal, 0);
+    clearPpPreview();
+    ppClearUpToVisual();
+  }
+  if (clearSelection) {
+    selectedFace = null;
+    clearActiveSketch();
+    hideHuds();
+  }
   refreshHighlights();
   updatePushPullGizmo();
 }
 
-// Enter sticky (click-move-click) Push/Pull: the face follows the mouse until the next click.
-function ppStartSticky(tgt, e) {
+function ppStartWheelMode(tgt, e) {
+  if (ppDrag) ppCancelDrag(false);
   ppBeginDrag(tgt, e, true);
-  ppDrag.stickyBaseT = rayAxisParam(e, tgt.origin, tgt.normal);
   ppDrag.deltaMm = 0;
+  ppDrag.wheelDeltaMm = 0;
+  ppDistInput.value = fmtLen(0);
   ppStickyHint(ppDrag);
+  updatePushPullGizmo();
 }
 
-// Sticky: a click commits.
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (!ppDrag || !ppDrag.sticky || e.button !== 0) return;
-  e.stopImmediatePropagation();
-  e.preventDefault();
-  ppSuppressNextClick = true;
-  const drag = ppDrag;
-  ppCommitDrag(drag);
+  if (e.button !== 0) return;
+  const tgt = getActivePpTarget();
+  if (ppGizmoGroup.visible && tgt) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(ppGizmoHandles, false);
+    if (hits.length) {
+      if (!ppDrag) {
+        ppBeginDrag(tgt, e, false);
+      } else {
+        ppDrag.draggingArrow = true;
+        ppDrag.dragStartT = rayAxisParam(e, ppDrag.origin, ppDrag.normal);
+        ppDrag.dragBaseDeltaMm = ppDrag.deltaMm || 0;
+        ppDrag.pointerId = e.pointerId;
+        ppDrag.downX = e.clientX;
+        ppDrag.downY = e.clientY;
+        controls.enabled = false;
+      }
+      renderer.domElement.setPointerCapture?.(e.pointerId);
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      return;
+    }
+  }
+  if (ppDrag && ppDrag.sticky && !ppDrag.draggingArrow) {
+    const ref = ppFindUpToRef(e, ppDrag);
+    if (ref) {
+      const d = ppUpToDistance(ppDrag, ref);
+      if (Number.isFinite(d)) {
+        ppDrag.deltaMm = Math.round(d * 1e6) / 1e6;
+        ppDrag.upTo = 'Up to ' + ref.kind;
+        ppDrag.upToRef = ref;
+      }
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
+      const drag = ppDrag;
+      ppCommitDrag(drag);
+      return;
+    }
+    if (Math.abs(ppDrag.deltaMm) >= 0.05) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
+      const drag = ppDrag;
+      ppCommitDrag(drag);
+      return;
+    }
+    ppCancelDrag(false);
+  }
 }, true);
 
-// Sticky: hover follows the mouse with no button held.
 window.addEventListener('pointermove', (e) => {
-  if (!ppDrag || !ppDrag.sticky) return;
-  ppUpdateFromPointer(e);
+  if (!ppDrag) return;
+  if (ppDrag.draggingArrow) {
+    ppUpdateFromArrowDrag(e);
+  } else if (ppDrag.sticky) {
+    ppUpdateFromHover(e);
+  }
 });
 
-// Capture-phase wheel: while Push/Pull is engaged, the wheel nudges the distance instead of zooming.
+window.addEventListener('pointerup', async (e) => {
+  if (!ppDrag || !ppDrag.draggingArrow || e.pointerId !== ppDrag.pointerId) return;
+  const drag = ppDrag;
+  renderer.domElement.releasePointerCapture?.(e.pointerId);
+  drag.draggingArrow = false;
+  controls.enabled = true;
+  const movedPx = Math.hypot(e.clientX - (drag.downX ?? e.clientX), e.clientY - (drag.downY ?? e.clientY));
+  if (movedPx < 5 && Math.abs(drag.deltaMm) < 0.05) {
+    drag.sticky = true;
+    ppStickyHint(drag);
+    return;
+  }
+  await ppCommitDrag(drag);
+});
+
 window.addEventListener('wheel', (e) => {
   if (!ppDrag) return;
   if (e.target && e.target.closest && e.target.closest('input, textarea, select, .hud, #hud-pushpull')) return;
@@ -3600,24 +3828,25 @@ window.addEventListener('wheel', (e) => {
   if (!dy) return;
   const step = ppWheelStepInfo(e);
   const dir = dy < 0 ? 1 : -1;
-  let next = ppDrag.deltaMm + dir * step.mm;
-  ppDrag.deltaMm = Math.round(next * 1e6) / 1e6;
+  const base = (ppDrag.upTo ? ppDrag.deltaMm : (ppDrag.wheelDeltaMm ?? ppDrag.deltaMm)) || 0;
+  const next = Math.round((base + dir * step.mm) * 1e6) / 1e6;
+  ppDrag.wheelDeltaMm = next;
+  ppDrag.deltaMm = next;
   ppDrag.upTo = null;
+  ppDrag.upToRef = null;
   ppClearUpToVisual();
-  ppDrag.wheelLock = { x: e.clientX, y: e.clientY };
   ppApplyDeltaToPreview(ppDrag, e, null);
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   const coarse = ppWheelStepInfo({ ctrlKey: true }).label;
-  statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(ppDrag.deltaMm) + ' ' + prefs.units + ' (Wheel ±' + step.label + ' · Shift ±' + fine + ' · Ctrl ±' + coarse + ' · Click or Enter to apply)';
+  statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(ppDrag.deltaMm) + ' ' + prefs.units + ' (Wheel ±' + step.label + ' · Shift ±' + fine + ' · Ctrl ±' + coarse + ' · Enter/Apply commits · Esc cancels)';
 }, { passive: false, capture: true });
 
-// Enter commits / Esc cancels an engaged Push/Pull (capture so other shortcuts don't run first).
 window.addEventListener('keydown', (e) => {
   if (!ppDrag) return;
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
   if (e.key === 'Escape') {
     e.preventDefault(); e.stopImmediatePropagation();
-    ppCancelDrag();
+    ppCancelDrag(true);
     statusHintEl.textContent = 'Push/Pull cancelled.';
   } else if (e.key === 'Enter' && ppDrag.sticky && !vcbBuffer.length) {
     e.preventDefault(); e.stopImmediatePropagation();
@@ -3628,11 +3857,14 @@ window.addEventListener('keydown', (e) => {
 window.ChipCADPP = {
   isActive: () => !!ppDrag,
   isSticky: () => !!(ppDrag && ppDrag.sticky),
+  isDraggingArrow: () => !!(ppDrag && ppDrag.draggingArrow),
   getDelta: () => (ppDrag ? ppDrag.deltaMm : null),
+  getWheelDelta: () => (ppDrag ? ppDrag.wheelDeltaMm : null),
   getUpTo: () => (ppDrag ? ppDrag.upTo : null),
   getBadge: () => ppDragBadge.textContent,
+  getUpToLinks: () => upToLinks.map(l => ({ ...l })),
 };
-// ==== end CC-61 ====
+// ==== end CC-63 ====
 
 // ---- Draw Rectangle (R) & Circle (C) State ----
 let drawState = null;
@@ -3971,6 +4203,9 @@ async function commitMove(delta) {
       v014Ctrl.recordMoveCopy({ partId: res.id || st.partId, dx: delta.x, dy: delta.y, dz: delta.z });
     }
     showToast(`${st.copy ? 'Copied' : 'Moved'} ${fmtLenUnit(delta.length())}`);
+    if (!st.copy) {
+      await propagateUpToLinks(st.partId, null);
+    }
   }
 }
 
@@ -5795,8 +6030,6 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     refreshHighlights();
     return;
   }
-  const cc61RadialSecond = activeTool === 'push_pull' && !ppDrag && selectedFace && selectedFace.isRadialCylinder && hit.face && !hit.face.normal &&
-    selectedFace.partId === hit.partId;
   if (!hit.face.normal) {
     const part = appState?.parts.find(p => p.id === hit.partId);
     if (activeTool === 'push_pull' && part && part.base && part.base.kind === 'cylinder' && (!part.steps || part.steps.length === 0)) {
@@ -5818,11 +6051,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       selectedEdges = [];
       refreshHighlights();
       openPushPullHud(selectedFace);
-      statusHintEl.textContent = 'Push/Pull Cylinder Radius: drag arrow outward/inward or type radius change + Enter.';
-      if (cc61RadialSecond) {
-        const tgt = getActivePpTarget();
-        if (tgt) ppStartSticky(tgt, e);
-      }
+      const tgt = getActivePpTarget();
+      if (tgt) ppStartWheelMode(tgt, e);
       return;
     }
     showToast('Curved face: click a flat top/bottom face to Push/Pull height, or edit dimensions in Properties.');
@@ -5867,24 +6097,20 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       activeSketch = sk;
       refreshHighlights();
       openPushPullHudForSketch(sk);
-      statusHintEl.textContent = splitHit.region === 'inner'
-        ? 'Push/Pull Inner Face: drag arrow or type distance + Enter.'
-        : 'Push/Pull Outer Ring: drag arrow or type distance + Enter.';
+      const splitTgt = getActivePpTarget();
+      if (splitTgt) ppStartWheelMode(splitTgt, e);
       return;
     }
   }
 
-  // CC-61: clicking the already-selected Push/Pull face again starts click-move-click Push/Pull.
-  const cc61SecondClick = activeTool === 'push_pull' && !ppDrag && selectedFace && selectedFace.face && selectedFace.face.normal &&
-    selectedFace.partId === hit.partId && selectedFace.faceIndex === hit.faceIndex && !activeSketch;
   selectedFace = { partId: hit.partId, faceIndex: hit.faceIndex, face: hit.face, hitPoint: [hit.point.x, hit.point.y, hit.point.z] };
   selectedFaces = [selectedFace];
   selectedEdges = [];
   refreshHighlights();
-  if (activeTool === 'push_pull') openPushPullHud(selectedFace);
-  if (cc61SecondClick) {
+  if (activeTool === 'push_pull') {
+    openPushPullHud(selectedFace);
     const tgt = getActivePpTarget();
-    if (tgt) ppStartSticky(tgt, e);
+    if (tgt) ppStartWheelMode(tgt, e);
   }
 });
 
@@ -5915,12 +6141,7 @@ function syncPpModeUi() {
 function openPushPullHud(sel) {
   ppHudTitle.textContent = sel.isRadialCylinder ? 'Push / Pull Radius' : 'Push / Pull Face';
   ppNormalTag.textContent = sel.isRadialCylinder ? 'Radius' : normalLabel(sel.face.normal);
-  const defVal = toDisplay(10);
-  ppSlider.min = toDisplay(-50);
-  ppSlider.max = toDisplay(50);
-  ppSlider.step = prefs.units === 'in' ? 0.05 : 1;
-  ppSlider.value = defVal;
-  ppDistInput.value = fmtLen(10);
+  ppDistInput.value = fmtLen(0);
   ppThroughRow.classList.add('hidden');
   ppThroughInput.checked = false;
   syncPpModeUi();
@@ -5930,12 +6151,7 @@ function openPushPullHud(sel) {
 function openPushPullHudForSketch(sk) {
   ppHudTitle.textContent = sk.kind === 'rect' ? 'Push / Pull Rect' : sk.kind === 'circle' ? 'Push / Pull Circle' : 'Push / Pull Profile';
   ppNormalTag.textContent = normalLabel([sk.normal.x, sk.normal.y, sk.normal.z]);
-  const defVal = toDisplay(10);
-  ppSlider.min = toDisplay(-50);
-  ppSlider.max = toDisplay(50);
-  ppSlider.step = prefs.units === 'in' ? 0.05 : 1;
-  ppSlider.value = defVal;
-  ppDistInput.value = fmtLen(10);
+  ppDistInput.value = fmtLen(0);
   ppThroughRow.classList.add('hidden');
   if (sk.targetPartId || ppMode === 'cut') ppThroughRow.classList.remove('hidden');
   ppThroughInput.checked = false;
@@ -5947,18 +6163,30 @@ document.querySelectorAll('[data-ppmode]').forEach(btn => {
   btn.onclick = () => { ppMode = btn.dataset.ppmode; syncPpModeUi(); };
 });
 
-ppSlider.addEventListener('input', () => { ppDistInput.value = ppSlider.value; });
 ppDistInput.addEventListener('input', () => {
-  const v = parseFloat(ppDistInput.value);
-  if (!Number.isNaN(v)) ppSlider.value = Math.max(parseFloat(ppSlider.min), Math.min(parseFloat(ppSlider.max), v));
+  if (!ppDrag) return;
+  const d = parseLenMm(ppDistInput.value);
+  if (Number.isFinite(d)) {
+    ppDrag.deltaMm = d;
+    ppDrag.wheelDeltaMm = d;
+    ppDrag.upTo = null;
+    ppDrag.upToRef = null;
+    ppClearUpToVisual();
+    if (ppDrag.stretch && !ppDrag.ctrlNew) applyLiveMeshStretch(ppDrag.stretch, ppDrag.normal, d);
+    if (!ppDrag.isRadialCylinder && !ppDrag.isSketch) buildDragPreview(ppDrag.partId, ppDrag.faceIndex, ppDrag.normal, d);
+    else if (ppDrag.isSketch) buildSketchExtrudePreview(ppDrag.sketch, d, ppDrag.ctrlNew);
+    updatePushPullGizmo();
+  }
 });
 
 async function applyPushPull() {
   const distMm = parseLenMm(ppDistInput.value);
+  const activeDrag = ppDrag;
   if (activeSketch) {
     if (!ppThroughInput.checked && (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4)) {
       showToast('Enter a non-zero distance', true); return;
     }
+    if (ppDrag) { ppDrag = null; controls.enabled = true; clearPpPreview(); ppClearUpToVisual(); }
     await commitSketchExtrude(activeSketch, Number.isFinite(distMm) ? distMm : -10, ppMode === 'new', ppThroughInput.checked);
     return;
   }
@@ -5966,19 +6194,29 @@ async function applyPushPull() {
   if (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4) {
     showToast('Enter a non-zero distance', true); return;
   }
-  if (ppMode === 'new' && !selectedFace.isRadialCylinder) {
-    const sk = extractFaceRectSketch(selectedFace.partId, selectedFace.faceIndex, selectedFace.face);
+  const faceSel = selectedFace;
+  if (ppDrag) {
+    const st = ppDrag.stretch, norm = ppDrag.normal;
+    ppDrag = null;
+    controls.enabled = true;
+    applyLiveMeshStretch(st, norm, 0);
+    clearPpPreview();
+    ppClearUpToVisual();
+  }
+  if (ppMode === 'new' && !faceSel.isRadialCylinder) {
+    const sk = extractFaceRectSketch(faceSel.partId, faceSel.faceIndex, faceSel.face);
     if (sk) {
       await commitSketchExtrude(sk, distMm, true, false);
       selectedFace = null;
       return;
     }
   }
-  const ok = await apiCall(`/api/parts/${selectedFace.partId}/push_pull`, {
+  const resolvedLink = (activeDrag && activeDrag.upToRef) ? upToResolveTargetFace(activeDrag, activeDrag.upToRef) : null;
+  const ok = await apiCall(`/api/parts/${faceSel.partId}/push_pull`, {
     method: 'POST',
     body: {
-      face_point: selectedFace.hitPoint || selectedFace.face.centroid,
-      normal: selectedFace.face.normal,
+      face_point: faceSel.hitPoint || faceSel.face.centroid,
+      normal: faceSel.face.normal,
       distance: distMm,
     },
   });
@@ -5986,6 +6224,14 @@ async function applyPushPull() {
     selectedFace = null;
     hideHuds();
     showToast(`Push / Pull ${distMm > 0 ? '+' : ''}${fmtLenUnit(distMm)}`);
+    if (faceSel.face && faceSel.face.normal && !faceSel.isRadialCylinder) {
+      if (resolvedLink) {
+        recordUpToLink(faceSel.partId, faceSel.face.normal, resolvedLink.targetPartId, resolvedLink.targetNormal);
+      } else {
+        unlinkUpToFollower(faceSel.partId, faceSel.face.normal);
+      }
+      await propagateUpToLinks(faceSel.partId, faceSel.face.normal);
+    }
   }
 }
 
@@ -6506,6 +6752,9 @@ function applyState(state, focusPartId = null) {
   if (appState?.scene_meta?.v014 && v014Ctrl) {
     v014Ctrl.loadMeta(appState.scene_meta.v014);
   }
+  if (Array.isArray(appState?.scene_meta?.upToLinks)) {
+    upToLinks = appState.scene_meta.upToLinks.map(l => ({ ...l }));
+  }
   if (focusPartId) {
     selectedPartId = focusPartId;
   } else if (!selectedPartId || !appState.parts.some(p => p.id === selectedPartId)) {
@@ -6555,6 +6804,7 @@ function cancelActiveToolOp() {
   if (inferenceEngine) inferenceEngine.unlockAll();
   drawState = null;
   if (typeof cancelV013ToolState === 'function') cancelV013ToolState();
+  if (typeof ppCancelDrag === 'function' && ppDrag) ppCancelDrag(false);
   resetMovePreview(); moveState = null;
   resetRotatePreview(); rotState = null;
   tapeState = null;
@@ -6587,7 +6837,7 @@ function setTool(tool) {
   } else if (tool === 'circle') {
     statusHintEl.textContent = 'Circle (C): Click center on ground or any face, drag & click (or type radius + Enter).';
   } else if (tool === 'push_pull') {
-    statusHintEl.textContent = 'Push / Pull (P): Click any flat face or drawn shape, drag Green (+) or Red (-) arrow.';
+    statusHintEl.textContent = 'Push / Pull (P): Click any face, then roll mouse wheel to push/pull, hover another face to snap Up To, or drag an arrow.';
   } else if (tool === 'move') {
     statusHintEl.textContent = 'Move (M): Click base point on a part, drag to snap (Arrow keys lock X/Y/Z, Ctrl = Copy).';
   } else if (tool === 'rotate') {
@@ -6737,10 +6987,10 @@ document.getElementById('btn-fit').onclick = () => fitView();
 
 // HUD buttons
 document.getElementById('pp-apply').onclick = applyPushPull;
-document.getElementById('pp-cancel').onclick = () => { selectedFace = null; clearActiveSketch(); hideHuds(); refreshHighlights(); };
+document.getElementById('pp-cancel').onclick = () => { ppCancelDrag(true); };
 ppDistInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') applyPushPull();
-  if (e.key === 'Escape') { selectedFace = null; clearActiveSketch(); hideHuds(); refreshHighlights(); }
+  if (e.key === 'Escape') { ppCancelDrag(true); }
 });
 
 // Export dropdown
