@@ -7022,6 +7022,11 @@ async function cc70HandleCanvasClickAway(e) {
         return false;
       }
     }
+    // CC-115: plain click on an already-selected edge removes just that edge (chain stays otherwise)
+    if (hasEdges && !fcState.allEdges) {
+      const edSel = pickPartEdgeAtEvent(e);
+      if (edSel && cc115FindSelectedIdx(edSel) >= 0) return false;
+    }
     cc70AutoApplying = true;
     try {
       const valMm = parseLenMm(document.getElementById('fc-val')?.value || '');
@@ -11115,17 +11120,22 @@ function renderFilletChamferOverlay(hoverEdge = null) {
   const baseCol = fcState.mode === 'fillet' ? 0x0891b2 : 0xd97706;
   // CC-72: crisp thin accent line on picked edges (no fat translucent tubes, no giant arrows)
   const drawEdge = (ed, col, hover = false) => {
-    const a = new THREE.Vector3(...ed.a), b = new THREE.Vector3(...ed.b);
-    const eh = buildEdgeHighlight(a, b, col, hover ? 1.3 : 1.9);
-    if (!eh) return;
-    eh.traverse(o => { if (o.material) { o.material.depthTest = false; o.renderOrder = hover ? 975 : 977; } });
-    v013OverlayGroup.add(eh);
+    const pieces = (!hover && Array.isArray(ed.segs) && ed.segs.length) ? ed.segs : [{ a: ed.a, b: ed.b }];
+    for (const pc of pieces) {
+      const a = new THREE.Vector3(...pc.a), b = new THREE.Vector3(...pc.b);
+      const eh = buildEdgeHighlight(a, b, col, hover ? 1.3 : 1.9);
+      if (!eh) continue;
+      eh.traverse(o => { if (o.material) { o.material.depthTest = false; o.renderOrder = hover ? 975 : 977; } });
+      v013OverlayGroup.add(eh);
+    }
   };
   const col = warn ? 0xef4444 : baseCol;
   // CC-72: once the real B-Rep preview is on screen the picked edges are consumed by the
   // round/bevel, so don't leave floating accent lines where the old sharp edges were.
   const previewShown = !!(fcBrep.group && fcBrep.shownKey);
-  if (!previewShown || warn) for (const ed of fcEdgesForPreview()) drawEdge(ed, col);
+  // CC-115: keep every picked edge accent visible even while the live B-Rep preview shows,
+  // so a chained loop clearly shows exactly which edges are selected.
+  for (const ed of fcEdgesForPreview()) drawEdge(ed, col);
   if (hoverEdge) drawEdge(hoverEdge, warn ? 0xf87171 : 0x38bdf8, true);
   fcUpdateHint();
   if (!fcRedrawOverlayOnly) scheduleFcBrepPreview();
@@ -11552,13 +11562,78 @@ function fcFriendlyError(errText, reqMm) {
   return { msg, maxMm };
 }
 
+// ---- CC-115: Tangent Chain edge selection (Fillet / Chamfer) ----
+let cc115ChainOn = (() => { try { return localStorage.getItem('chipcad.fcTangentChain') !== '0'; } catch { return true; } })();
+function cc115Part(pid) { return appState?.parts?.find(p => p.id === pid) || null; }
+function cc115CurveOf(rec) {
+  const TC = window.ChipCADTangentChain;
+  const part = cc115Part(rec.partId || fcState.partId);
+  if (!TC || !part) return null;
+  const c = TC.curveOfRecord(part, rec);
+  return c >= 0 ? c : null;
+}
+function cc115FindSelectedIdx(ed) {
+  const cEd = cc115CurveOf(ed);
+  return fcState.edges.findIndex(x => {
+    if (x.partId && ed.partId && x.partId !== ed.partId) return false;
+    if (cEd !== null) { const cx = cc115CurveOf(x); if (cx !== null) return cx === cEd; }
+    return Math.hypot(x.mid[0] - ed.mid[0], x.mid[1] - ed.mid[1], x.mid[2] - ed.mid[2]) < 1.0;
+  });
+}
+function cc115HandleEdgeClick(ed) {
+  const TC = window.ChipCADTangentChain;
+  const part = cc115Part(ed.partId);
+  const idx = cc115FindSelectedIdx(ed);
+  if (idx >= 0) {
+    // Clicking a selected edge removes just that one edge (even in Tangent Chain mode)
+    fcState.edges.splice(idx, 1);
+    cc115LastChain = null;
+  } else {
+    let add, kind = 'single';
+    if (TC && part && cc115ChainOn) {
+      camera.getWorldDirection(_cc115Dir);
+      const res = TC.chainFor(part, ed, [_cc115Dir.x, _cc115Dir.y, _cc115Dir.z]);
+      add = res.edges; kind = res.kind;
+    } else if (TC && part) {
+      add = [TC.wholeEdge(part, ed)];
+    } else {
+      add = [ed];
+    }
+    for (const rec of add) {
+      rec.partId = ed.partId;
+      if (cc115FindSelectedIdx(rec) < 0) fcState.edges.push(rec);
+    }
+    cc115LastChain = add.length > 1 ? { kind, n: add.length } : null;
+  }
+  if (!fcState.edges.length) fcState.partId = null;
+}
+let cc115LastChain = null;
+const _cc115Dir = new THREE.Vector3();
+document.querySelectorAll('[data-fcchain]').forEach(b => {
+  b.addEventListener('click', () => {
+    cc115ChainOn = b.dataset.fcchain === '1';
+    try { localStorage.setItem('chipcad.fcTangentChain', cc115ChainOn ? '1' : '0'); } catch {}
+    syncFilletHudUi();
+    statusHintEl.textContent = cc115ChainOn
+      ? 'Tangent Chain on: click an edge to select its whole tangent chain or closed face loop; click a selected edge to remove just that edge.'
+      : 'Single Edge: click edges one at a time; click a selected edge to remove it.';
+  });
+});
+
 function syncFilletHudUi() {
   document.getElementById('fc-hud-title').textContent = fcState.mode === 'fillet' ? 'Fillet Edges' : 'Chamfer Edges';
   document.getElementById('fc-val-lbl').innerHTML = (fcState.mode === 'fillet' ? 'Radius' : 'Dist') + ' (<span class="u-lbl">' + prefs.units + '</span>)';
   document.getElementById('fc-mode-fillet')?.classList.toggle('active', fcState.mode === 'fillet');
   document.getElementById('fc-mode-chamfer')?.classList.toggle('active', fcState.mode === 'chamfer');
   const cnt = fcState.allEdges ? 'All edges selected' : fcState.edges.length + ' edge' + (fcState.edges.length === 1 ? '' : 's') + ' picked';
-  document.getElementById('fc-count').textContent = cnt;
+  const cntEl = document.getElementById('fc-count');
+  if (cntEl) {
+    cntEl.textContent = cnt;
+    cntEl.classList.add('fc-count-badge');
+    cntEl.classList.toggle('has-edges', fcState.allEdges || fcState.edges.length > 0);
+  }
+  document.getElementById('fc-chain-on')?.classList.toggle('active', cc115ChainOn);
+  document.getElementById('fc-chain-off')?.classList.toggle('active', !cc115ChainOn);
 }
 document.querySelectorAll('[data-fcmode]').forEach(b => {
   b.onclick = () => {
@@ -12733,13 +12808,10 @@ async function handleV013PointerUp(e) {
   if (activeTool === 'fillet' || activeTool === 'chamfer') {
     const ed = pickPartEdgeAtEvent(e);
     if (!ed) return true;
+    if (fcState.partId && fcState.partId !== ed.partId) fcState.edges = [];
     fcState.partId = ed.partId;
     fcState.allEdges = false;
-    const existIdx = fcState.edges.findIndex(x =>
-      Math.hypot(x.mid[0] - ed.mid[0], x.mid[1] - ed.mid[1], x.mid[2] - ed.mid[2]) < 1.0
-    );
-    if (existIdx >= 0) fcState.edges.splice(existIdx, 1);
-    else fcState.edges.push(ed);
+    cc115HandleEdgeClick(ed);
     fcTooLarge = null;
     if (!fcValEdited) fcAutoFitSize();
     syncFilletHudUi();

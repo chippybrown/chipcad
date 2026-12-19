@@ -496,6 +496,13 @@
           <input id="fc-val" type="text" inputmode="decimal" step="any" value="3" class="hud-input" />
           <button id="fc-apply" class="btn-primary">Apply</button>
         </div>
+        <div class="hud-row fc-chain-row" style="justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+          <span class="hud-label" style="font-size:12px;">Edge Select</span>
+          <div class="seg-toggle" id="fc-chain-toggle" role="group" aria-label="Edge selection mode">
+            <button type="button" id="fc-chain-on" class="seg-btn active" data-fcchain="1" title="Tangent Chain (default): click one edge to select the whole tangent chain, or the closed face loop around a box/polygon face. Click a selected edge to drop just that edge.">Tangent Chain</button>
+            <button type="button" id="fc-chain-off" class="seg-btn" data-fcchain="0" title="Single Edge: click edges one at a time">Single Edge</button>
+          </div>
+        </div>
         <div class="hud-row" style="justify-content:space-between;font-size:12px;">
           <span id="fc-count">0 edges picked</span>
           <div style="display:flex;gap:4px;">
@@ -507,7 +514,7 @@
           <span id="fc-hint-text"></span>
           <button id="fc-use-max" class="tb-btn chip-btn fc-use-max hidden">Use Max</button>
         </div>
-        <div class="hud-row" style="font-size:11px;opacity:.75;margin-top:2px;">Wheel adjusts · Ctrl/Shift+click adds edges · Click away to apply · Esc cancels</div>
+        <div class="hud-row" style="font-size:11px;opacity:.75;margin-top:2px;">Wheel adjusts · Ctrl/Shift+click adds edges · Click a selected edge to remove it · Click away to apply · Esc cancels</div>
       </div>
 
       <!-- Floating Follow Me / Sweep HUD -->
@@ -570,6 +577,7 @@
   <script src="/interact.js?v=0.1.38"></script>
   <script src="/shapes-library.js?v=0.1.38-cc110"></script>
   <script src="/catalog.js?v=0.1.38"></script>
+  <script src="/tangent-chain.js?v=0.1.38-cc115"></script>
   <script type="module" src="/app.js?v=0.1.38-cc92"></script>
   <script type="module" src="/views.js?v=0.1.38"></script>
   <script type="module" src="/adaptive-grid.js?v=0.1.38-cc98"></script>
