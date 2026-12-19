@@ -8001,6 +8001,45 @@ function fcOversizeWarning() {
   return null;
 }
 
+
+// CC-66: inward bisector arrow for Fillet/Chamfer direction
+function cc66DrawFcArrow(ed, part, color, reqMm) {
+  if (!part || !part.faces) return;
+  const a = new THREE.Vector3(...ed.a), b = new THREE.Vector3(...ed.b);
+  const dir = b.clone().sub(a);
+  if (dir.length() < 1e-4) return;
+  dir.normalize();
+  const mid = a.clone().add(b).multiplyScalar(0.5);
+  const adj = [];
+  for (const f of part.faces) {
+    if (!f.normal || !f.centroid) continue;
+    const n = new THREE.Vector3(...f.normal).normalize();
+    if (Math.abs(n.dot(dir)) > 0.05) continue; // edge must lie in the face plane
+    const c = new THREE.Vector3(...f.centroid);
+    if (Math.abs(n.dot(a.clone().sub(c))) > 0.05 || Math.abs(n.dot(b.clone().sub(c))) > 0.05) continue;
+    adj.push({ n, c });
+  }
+  let inward;
+  if (adj.length >= 2) {
+    inward = adj[0].n.clone().add(adj[1].n).negate();
+  } else if (adj.length === 1) {
+    inward = adj[0].n.clone().negate();
+  } else {
+    const pc = new THREE.Vector3(...part.bbox_min).add(new THREE.Vector3(...part.bbox_max)).multiplyScalar(0.5);
+    inward = pc.sub(mid);
+  }
+  inward.addScaledVector(dir, -inward.dot(dir));
+  if (inward.length() < 1e-4) return;
+  inward.normalize();
+  const size = Math.max(camera.position.distanceTo(mid) * 0.13, 14);
+  // Start outside the solid and point inward toward the edge (cut direction)
+  const start = mid.clone().addScaledVector(inward, -size);
+  const arrow = new THREE.ArrowHelper(inward.clone(), start, size * 0.92, color, size * 0.38, size * 0.22);
+  arrow.traverse(o => { if (o.material) { o.material.depthTest = false; o.material.transparent = true; } o.renderOrder = 982; });
+  if (arrow.line?.material) arrow.line.material.linewidth = 3;
+  v013OverlayGroup.add(arrow);
+}
+
 function renderFilletChamferOverlay(hoverEdge = null) {
   if (activeTool !== 'fillet' && activeTool !== 'chamfer') return;
   clearGroup(v013OverlayGroup);
@@ -8039,6 +8078,8 @@ function renderFilletChamferOverlay(hoverEdge = null) {
   const col = warn ? 0xef4444 : baseCol;
   for (const ed of fcEdgesForPreview()) drawEdge(ed, col);
   if (hoverEdge) drawEdge(hoverEdge, warn ? 0xf87171 : 0x38bdf8, true);
+  // CC-66: directional arrow on each picked edge, pointing inward along the bisector of its two faces
+  for (const ed of fcEdgesForPreview()) cc66DrawFcArrow(ed, part, warn ? 0xef4444 : (fcState.mode === 'fillet' ? 0x0891b2 : 0xea580c), req);
   fcUpdateHint();
 }
 
@@ -8281,7 +8322,15 @@ async function applyFilletOrChamfer() {
     fcTooLarge = null;
     showToast((fcState.mode === 'fillet' ? 'Fillet' : 'Chamfer') + ' (' + fmtLenUnit(valMm) + ') applied');
     fcState.edges = []; fcState.allEdges = false;
+    // CC-66: drop stale selection/hover highlights of the consumed sharp edges so no
+    // ghost line hangs where the old edge used to be.
+    selectedEdges = [];
+    selectedVertex = null;
+    hoveredSubEntity = null;
+    hoveredFace = null;
+    clearHighlights();
     syncFilletHudUi(); renderFilletChamferOverlay();
+    refreshHighlights();
   } else if (errText) {
     const friendly = fcFriendlyError(errText, valMm);
     if (friendly) {
@@ -8312,6 +8361,10 @@ document.getElementById('fc-use-max')?.addEventListener('click', () => {
   inp.focus();
 });
 document.getElementById('fc-close')?.addEventListener('click', () => setTool('select'));
+// CC-66: Enter in the Fillet/Chamfer value box applies
+document.getElementById('fc-val')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); applyFilletOrChamfer(); }
+});
 
 function syncFollowMeHud() {
   const st = document.getElementById('fm-status');
