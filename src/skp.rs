@@ -1078,7 +1078,7 @@ mod tests {
 
     #[test]
     fn test_dae_collada_import() {
-        let dae = r#"<?xml version="1.0" encoding="utf-8"?>
+        let dae = r##"<?xml version="1.0" encoding="utf-8"?>
 <COLLADA version="1.4.1">
   <asset><unit meter="0.0254" name="inch"/></asset>
   <library_geometries>
@@ -1095,7 +1095,7 @@ mod tests {
       </mesh>
     </geometry>
   </library_geometries>
-</COLLADA>"#;
+</COLLADA>"##;
         let res = parse_dae(dae).expect("COLLADA .dae should parse");
         assert_eq!(res.triangle_count, 2);
         assert!((res.mesh.bbox_max[0] - 50.8).abs() < 1e-3);
