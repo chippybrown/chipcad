@@ -7815,6 +7815,23 @@ function zoomToSelection() {
   animateCameraTo(center.clone().addScaledVector(dir, dist), center, new THREE.Vector3(0, 0, 1));
 }
 
+// ==== CC-92: Viewport right-click Isolate / Unisolate / Show All ====
+function cc92AnyPartHidden() {
+  if (isoState.active) return true;
+  if ((appState?.parts || []).some(p => p.visible === false)) return true;
+  return Object.keys(hier.hidden || {}).length > 0;
+}
+function cc92AddIsolateItems(addItem, divider, partId) {
+  const active = !!isoState.active;
+  const isThis = active && partId != null && isoState.keep.has(partId);
+  const anyHidden = cc92AnyPartHidden();
+  if (!active && partId == null && !anyHidden) return;
+  divider();
+  if (active) addItem('Unisolate', () => isoUnisolate(), { id: 'unisolate' });
+  if (partId != null && !isThis) addItem('Isolate', () => hierIsolate('p:' + partId), { id: 'isolate' });
+  if (anyHidden) addItem('Show All', () => hierShowAll(), { id: 'show_all' });
+}
+
 function openContextMenu(clientX, clientY, kind, partId) {
   closePartContextMenu();
   const menu = document.createElement('div');
@@ -7859,6 +7876,7 @@ function openContextMenu(clientX, clientY, kind, partId) {
     if (part && isLinkedReplica(part)) addItem('Make Unique (Linked ×' + replicaCount(part) + ')', () => makePartUnique(part.id), { id: 'make_unique' });
     addItem('Rename', () => cc71RenamePart(partId), { id: 'rename' });
     addItem('Hide', () => cc71HidePart(partId), { id: 'hide' });
+    cc92AddIsolateItems(addItem, divider, partId);
     addItem('Delete', () => deletePartById(partId), { id: 'delete', danger: true });
   } else if (kind === 'edge') {
     const n = selectedEdges.length;
@@ -7870,6 +7888,7 @@ function openContextMenu(clientX, clientY, kind, partId) {
     divider();
     addItem('Zoom to Selection', () => zoomToSelection(), { id: 'zoom_sel' });
     addItem('Rename Part', () => cc71RenamePart(partId), { id: 'rename' });
+    cc92AddIsolateItems(addItem, divider, partId);
     addItem('Delete Part', () => deletePartById(partId), { id: 'delete', danger: true });
   } else if (kind === 'corner') {
     header('Corner · ' + pname);
@@ -7880,7 +7899,13 @@ function openContextMenu(clientX, clientY, kind, partId) {
     addItem('Measure', () => cc66HandleContextAction('corner', 'cc66_measure_corner'), { id: 'measure' });
     divider();
     addItem('Zoom to Selection', () => zoomToSelection(), { id: 'zoom_sel' });
+    cc92AddIsolateItems(addItem, divider, partId);
   } else {
+    if (isoState.active || cc92AnyPartHidden()) {
+      if (isoState.active) addItem('Unisolate', () => isoUnisolate(), { id: 'unisolate' });
+      if (cc92AnyPartHidden()) addItem('Show All', () => hierShowAll(), { id: 'show_all' });
+      divider();
+    }
     addItem('Zoom to Fit All', () => fitView(), { id: 'fit_all' });
     addItem('Reset View', () => snapView('home'), { id: 'reset_view' });
     addItem('Toggle Grid', () => document.getElementById('toggle-grid')?.click(), { id: 'toggle_grid' });
