@@ -1825,3 +1825,128 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-rb-banner-sub { co
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* ---- CC-74: Visual Material Swatch Picker ---- */
+.insp-mat-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 2px 6px 2px 3px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel, #fff);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .12s, box-shadow .12s;
+}
+.insp-mat-trigger:hover { border-color: var(--accent); }
+.insp-mat-trigger.open,
+.insp-mat-trigger:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25); outline: none; }
+.insp-mat-tile {
+  display: block;
+  background-size: cover;
+  background-position: center;
+  border-radius: 3px;
+  border: 1px solid rgba(15, 23, 42, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 1px 1px rgba(0,0,0,0.08);
+  flex: none;
+}
+.insp-mat-trigger-tile { width: 30px; height: 20px; }
+.insp-mat-trigger-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.insp-mat-chevron { display: flex; align-items: center; color: var(--muted); flex: none; transition: transform .15s; }
+.insp-mat-trigger.open .insp-mat-chevron { transform: rotate(180deg); }
+
+.insp-mat-popover {
+  position: fixed;
+  z-index: 10050;
+  width: 312px;
+  max-width: calc(100vw - 16px);
+  padding: 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel, #fff);
+  color: var(--text);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.10);
+  font-size: 12px;
+  animation: inspMatPop .12s ease-out;
+}
+@keyframes inspMatPop { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.insp-mat-pop-head {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  padding: 0 2px 6px;
+}
+.insp-mat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.insp-mat-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 4px 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+.insp-mat-card:hover,
+.insp-mat-card:focus-visible { background: var(--accent-soft); border-color: var(--accent); outline: none; }
+.insp-mat-card.active { border-color: var(--accent); background: var(--accent-soft); }
+.insp-mat-card .insp-mat-tile { width: 36px; height: 26px; }
+.insp-mat-card-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  line-height: 1.2;
+  font-weight: 500;
+}
+.insp-mat-check {
+  position: absolute;
+  top: 2px;
+  left: 29px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9px;
+  line-height: 13px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--panel, #fff);
+}
+.insp-mat-pop-foot {
+  padding: 6px 2px 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  text-align: center;
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-mat-trigger { background: var(--th-input); border-color: var(--th-border-strong); color: var(--text); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-mat-popover { background: var(--th-surface); border-color: var(--th-border-strong); box-shadow: 0 14px 36px rgba(0,0,0,0.6); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-mat-card:hover,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-mat-card:focus-visible,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-mat-card.active { background: var(--th-hover); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-mat-card.active { border-color: var(--th-active-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .insp-mat-tile { border-color: rgba(255,255,255,0.22); }

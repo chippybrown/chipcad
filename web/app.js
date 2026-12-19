@@ -2072,7 +2072,7 @@ const MATERIAL_DEFS = [
   { id: 'aluminum',      name: 'Aluminum',    kind: 'metal',   base: '#cfd6de', grain: '#aeb8c4', rough: 0.26, metal: 0.75 },
   { id: 'steel',         name: 'Steel',       kind: 'metal',   base: '#8d96a0', grain: '#6a737d', rough: 0.30, metal: 0.85 },
   { id: 'plastic_black', name: 'Black ABS',   kind: 'solid',   base: '#23272e', grain: '#1a1d22', rough: 0.42, metal: 0.06 },
-  { id: 'acrylic_clear', name: 'Clear Acryl', kind: 'acrylic', base: '#d8f1ff', grain: '#ffffff', rough: 0.08, metal: 0.1, opacity: 0.38 },
+  { id: 'acrylic_clear', name: 'Clear Acrylic', kind: 'acrylic', base: '#d8f1ff', grain: '#ffffff', rough: 0.08, metal: 0.1, opacity: 0.38 },
 ];
 
 const materialTextureCache = new Map();
@@ -7834,7 +7834,298 @@ function renderPartsList() {
   hierAfterRender();
 }
 
+
+// ---- CC-74: Visual Material Swatch Picker (Inspector) ----
+const matSwatchUrlCache = new Map();
+
+function materialSwatchUrl(matId, partColor) {
+  const key = matId ? matId : '__none__' + (partColor || '');
+  if (matSwatchUrlCache.has(key)) return matSwatchUrlCache.get(key);
+  const W = 96, H = 64;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const def = matId ? MATERIAL_DEFS.find(m => m.id === matId) : null;
+  if (!def) {
+    ctx.fillStyle = partColor || '#4f86c6';
+    ctx.fillRect(0, 0, W, H);
+  } else if (def.kind === 'acrylic') {
+    // checkerboard showing through translucent acrylic
+    const s = 8;
+    for (let y = 0; y < H; y += s) for (let x = 0; x < W; x += s) {
+      ctx.fillStyle = ((x / s + y / s) % 2 === 0) ? '#f1f5f9' : '#94a3b8';
+      ctx.fillRect(x, y, s, s);
+    }
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, 'rgba(238,249,255,0.62)');
+    g.addColorStop(0.5, 'rgba(170,220,245,0.5)');
+    g.addColorStop(1, 'rgba(230,247,255,0.6)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    // glossy reflection streak
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(W * 0.12, 0); ctx.lineTo(W * 0.30, 0); ctx.lineTo(W * 0.10, H); ctx.lineTo(-W * 0.08, H);
+    ctx.closePath(); ctx.fill();
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath();
+    ctx.moveTo(W * 0.36, 0); ctx.lineTo(W * 0.42, 0); ctx.lineTo(W * 0.22, H); ctx.lineTo(W * 0.16, H);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  } else {
+    // draw the same procedural texture the 3D material uses
+    buildProceduralTexture(def);
+    const src = materialPreviewDataUrls.get(def.id);
+    // synchronous: use the cached canvas-less data url via an offscreen redraw is async; instead re-render pattern below
+    ctx.fillStyle = def.base;
+    ctx.fillRect(0, 0, W, H);
+    if (def.kind === 'wood') {
+      const k = H / 256 * 1.6;
+      for (let y = 0; y < H; y += 2) {
+        const yy0 = y / k;
+        const wave = Math.sin(yy0 * 0.09) * 10 + Math.sin(yy0 * 0.03) * 18;
+        ctx.strokeStyle = def.grain;
+        ctx.globalAlpha = 0.14 + 0.14 * Math.abs(Math.sin(yy0 * 0.21));
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        for (let x = 0; x <= W; x += 8) {
+          const yy = y + Math.sin((x / k + wave) * 0.04) * 3.5 * k;
+          if (x === 0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
+        }
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      if (def.id === 'plywood') {
+        // plywood edge hints: a couple of slightly darker lamination bands along the bottom
+        ctx.globalAlpha = 0.25; ctx.fillStyle = def.grain;
+        ctx.fillRect(0, H - 5, W, 1.5); ctx.fillRect(0, H - 2, W, 1);
+        ctx.globalAlpha = 1;
+      }
+    } else if (def.kind === 'metal') {
+      for (let y = 0; y < H; y += 1) {
+        ctx.fillStyle = y % 2 === 0 ? def.grain : '#ffffff';
+        ctx.globalAlpha = 0.08 + (Math.sin(y * 2.3) * 0.5 + 0.5) * 0.10;
+        ctx.fillRect(0, y, W, 1);
+      }
+      ctx.globalAlpha = 1;
+      // brushed sheen band
+      const g = ctx.createLinearGradient(0, 0, W, 0);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(0.38, 'rgba(255,255,255,0.38)');
+      g.addColorStop(0.55, 'rgba(255,255,255,0.05)');
+      g.addColorStop(0.8, 'rgba(0,0,0,0.12)');
+      g.addColorStop(1, 'rgba(255,255,255,0.1)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    } else if (def.kind === 'speckle') {
+      for (let i = 0; i < 900; i++) {
+        const x = (i * 37) % W, y = (i * 61) % H;
+        ctx.fillStyle = i % 3 === 0 ? def.grain : '#d2ba96';
+        ctx.globalAlpha = 0.3;
+        ctx.fillRect(x, y, 1.5, 1.5);
+      }
+      ctx.globalAlpha = 1;
+    } else {
+      // matte satin plastic
+      const g = ctx.createLinearGradient(0, 0, W * 0.6, H);
+      g.addColorStop(0, 'rgba(255,255,255,0.16)');
+      g.addColorStop(0.5, 'rgba(255,255,255,0.04)');
+      g.addColorStop(1, 'rgba(0,0,0,0.25)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
+    void src;
+  }
+  // subtle inner shading so every tile reads as a physical sample
+  const sh = ctx.createLinearGradient(0, 0, 0, H);
+  sh.addColorStop(0, 'rgba(255,255,255,0.14)');
+  sh.addColorStop(1, 'rgba(0,0,0,0.14)');
+  ctx.fillStyle = sh;
+  ctx.fillRect(0, 0, W, H);
+  const url = c.toDataURL('image/png');
+  matSwatchUrlCache.set(key, url);
+  return url;
+}
+
+const matPicker = { pop: null, trigger: null, partId: null, orig: null, hoverId: undefined, committed: false };
+
+function matPickerPart() {
+  return appState?.parts.find(p => p.id === matPicker.partId) || null;
+}
+
+function matPickerSetMesh(partId, materialId, forceMaterialsMode) {
+  const entry = partMeshes.get(partId);
+  const part = appState?.parts.find(p => p.id === partId);
+  if (!entry || !entry.mesh || !part) return;
+  const fake = Object.assign({}, part, { material: materialId || null });
+  const prevMode = prefs.displayMode;
+  if (forceMaterialsMode) prefs.displayMode = materialId ? 'materials' : 'colors';
+  let nm;
+  try { nm = makePartMaterial(fake); } finally { prefs.displayMode = prevMode; }
+  const old = entry.mesh.material;
+  entry.mesh.material = nm;
+  if (old && old.dispose) old.dispose();
+}
+
+function matPickerPreview(matId) {
+  if (!matPicker.pop) return;
+  if (matPicker.hoverId === matId) return;
+  matPicker.hoverId = matId;
+  // preview exactly what applying would show: a material switches the viewport to Materials mode
+  matPickerSetMesh(matPicker.partId, matId, !!matId);
+}
+
+function matPickerRestore() {
+  if (!matPicker.orig) return;
+  const entry = partMeshes.get(matPicker.partId);
+  const part = matPickerPart();
+  if (!entry || !entry.mesh || !part) return;
+  matPickerSetMesh(matPicker.partId, part.material || null, false);
+  matPicker.hoverId = undefined;
+}
+
+function closeMaterialPicker(restore = true) {
+  if (!matPicker.pop) return;
+  if (restore && !matPicker.committed) matPickerRestore();
+  matPicker.pop.remove();
+  document.removeEventListener('pointerdown', matPickerOutside, true);
+  document.removeEventListener('keydown', matPickerKey, true);
+  window.removeEventListener('resize', matPickerReposition);
+  if (matPicker.trigger) {
+    matPicker.trigger.setAttribute('aria-expanded', 'false');
+    matPicker.trigger.classList.remove('open');
+  }
+  matPicker.pop = null;
+  matPicker.orig = null;
+  matPicker.hoverId = undefined;
+}
+
+function matPickerOutside(e) {
+  if (!matPicker.pop) return;
+  if (matPicker.pop.contains(e.target) || (matPicker.trigger && matPicker.trigger.contains(e.target))) return;
+  closeMaterialPicker(true);
+}
+
+function matPickerKey(e) {
+  if (!matPicker.pop) return;
+  if (e.key === 'Escape') {
+    e.preventDefault(); e.stopPropagation();
+    const t = matPicker.trigger;
+    closeMaterialPicker(true);
+    t?.focus?.();
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    const items = Array.from(matPicker.pop.querySelectorAll('.insp-mat-card'));
+    let i = items.indexOf(document.activeElement);
+    const d = (e.key === 'ArrowDown') ? 2 : (e.key === 'ArrowUp') ? -2 : (e.key === 'ArrowRight') ? 1 : -1;
+    i = Math.max(0, Math.min(items.length - 1, (i < 0 ? 0 : i + d)));
+    items[i]?.focus();
+    e.preventDefault(); e.stopPropagation();
+  } else if (e.key === 'Enter' || e.key === ' ') {
+    if (document.activeElement?.classList?.contains('insp-mat-card')) {
+      e.preventDefault(); e.stopPropagation();
+      document.activeElement.click();
+    }
+  }
+}
+
+function matPickerReposition() {
+  const pop = matPicker.pop, trig = matPicker.trigger;
+  if (!pop || !trig || !trig.isConnected) { closeMaterialPicker(true); return; }
+  const r = trig.getBoundingClientRect();
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  let left = r.right - pw;
+  if (left < 8) left = 8;
+  if (left + pw > window.innerWidth - 8) left = window.innerWidth - pw - 8;
+  let top = r.bottom + 5;
+  if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - ph - 5);
+  pop.style.left = Math.round(left) + 'px';
+  pop.style.top = Math.round(top) + 'px';
+}
+
+async function applyInspectorMaterial(partId, val) {
+  if (val && prefs.displayMode !== 'materials') {
+    prefs.displayMode = 'materials';
+    savePrefs();
+    syncPrefsUi();
+  }
+  await apiCall('/api/parts/' + partId, { method: 'PATCH', body: { material: val } });
+}
+
+function openMaterialPicker(trigger, part) {
+  if (matPicker.pop) { closeMaterialPicker(true); return; }
+  const pop = document.createElement('div');
+  pop.id = 'insp-mat-popover';
+  pop.className = 'insp-mat-popover';
+  pop.setAttribute('role', 'listbox');
+  pop.setAttribute('aria-label', 'Part material');
+  const items = [{ id: '', name: 'None (use color)' }].concat(MATERIAL_DEFS.map(m => ({ id: m.id, name: m.name })));
+  const cur = part.material || '';
+  pop.innerHTML = '<div class="insp-mat-pop-head">Material</div><div class="insp-mat-grid">' + items.map(it => {
+    const active = it.id === cur;
+    return '<button type="button" class="insp-mat-card' + (active ? ' active' : '') + '" role="option" aria-selected="' + active + '" data-mat="' + it.id + '" title="' + escapeHtml(it.name) + '">'
+      + '<span class="insp-mat-tile" style="background-image:url(' + materialSwatchUrl(it.id || null, part.color || '#4f86c6') + ')"></span>'
+      + '<span class="insp-mat-card-name">' + escapeHtml(it.name) + '</span>'
+      + (active ? '<span class="insp-mat-check" aria-hidden="true">✓</span>' : '')
+      + '</button>';
+  }).join('') + '</div><div class="insp-mat-pop-foot">Hover to preview · click to apply</div>';
+  document.body.appendChild(pop);
+  matPicker.pop = pop;
+  matPicker.trigger = trigger;
+  matPicker.partId = part.id;
+  matPicker.orig = { material: part.material || null, displayMode: prefs.displayMode };
+  matPicker.hoverId = undefined;
+  matPicker.committed = false;
+  trigger.setAttribute('aria-expanded', 'true');
+  trigger.classList.add('open');
+
+  for (const card of pop.querySelectorAll('.insp-mat-card')) {
+    const id = card.dataset.mat || null;
+    card.addEventListener('pointerenter', () => matPickerPreview(id));
+    card.addEventListener('focus', () => matPickerPreview(id));
+    card.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      matPicker.committed = true;
+      const pid = matPicker.partId;
+      closeMaterialPicker(false);
+      applyInspectorMaterial(pid, id);
+    });
+  }
+  // leaving the grid (but staying in popover padding) restores the original look
+  pop.querySelector('.insp-mat-grid').addEventListener('pointerleave', () => {
+    if (matPicker.pop && !matPicker.committed) matPickerRestore();
+  });
+  pop.addEventListener('pointerleave', () => {
+    if (matPicker.pop && !matPicker.committed) matPickerRestore();
+  });
+
+  matPickerReposition();
+  setTimeout(() => {
+    document.addEventListener('pointerdown', matPickerOutside, true);
+    document.addEventListener('keydown', matPickerKey, true);
+    window.addEventListener('resize', matPickerReposition);
+  }, 0);
+}
+
+function wireMaterialPicker(part) {
+  const trig = document.getElementById('insp-material');
+  if (!trig) return;
+  trig.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    openMaterialPicker(trig, appState.parts.find(p => p.id === part.id) || part);
+  });
+  trig.addEventListener('keydown', (e) => {
+    if ((e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') && !matPicker.pop) {
+      e.preventDefault();
+      openMaterialPicker(trig, appState.parts.find(p => p.id === part.id) || part);
+      matPicker.pop?.querySelector('.insp-mat-card.active')?.focus();
+    }
+  });
+}
+
 function renderInspector() {
+  if (typeof matPicker !== 'undefined' && matPicker.pop) closeMaterialPicker(true);
   const prevActive = document.activeElement;
   let restoreInspSel = null;
   if (prevActive && inspectorEl && inspectorEl.contains(prevActive) && prevActive.tagName === 'INPUT') {
@@ -7982,9 +8273,6 @@ function renderInspector() {
     stepsHtml = window.ChipCADHistory ? window.ChipCADHistory.renderSteps(part, []) : '<div style="font-size:11.5px;color:#64748b">Direct solid mode (history off).</div>';
   }
 
-  const matOptions = ['<option value="">None (use color)</option>']
-    .concat(MATERIAL_DEFS.map(m => `<option value="${m.id}" ${part.material === m.id ? 'selected' : ''}>${m.name}</option>`))
-    .join('');
 
   inspectorEl.innerHTML = `
     <div class="insp-section">
@@ -7993,7 +8281,7 @@ function renderInspector() {
       ${isLinkedReplica(part) ? `<div class="insp-linked-row" style="margin-top:6px;display:flex;align-items:center"><span class="linked-badge">Linked ×${replicaCount(part)}</span><button id="insp-make-unique" class="make-unique-btn" title="Unlink this replica so edits only affect it">Make Unique</button></div>` : ''}
       <div class="insp-mat-row">
         <input id="insp-color" type="color" value="${part.color || '#4f86c6'}" class="color-picker-inp" title="Part color" />
-        <select id="insp-material" class="insp-select" title="Part material">${matOptions}</select>
+        ${(() => { const md = MATERIAL_DEFS.find(m => m.id === part.material); const mid = md ? md.id : null; const mname = md ? md.name : 'None (use color)'; return `<button type="button" id="insp-material" class="insp-mat-trigger" data-mat="${mid || ''}" title="Part material: ${escapeHtml(mname)} — click to choose a material" aria-haspopup="listbox" aria-expanded="false"><span class="insp-mat-tile insp-mat-trigger-tile" style="background-image:url(${materialSwatchUrl(mid, part.color || '#4f86c6')})"></span><span class="insp-mat-trigger-name">${escapeHtml(mname)}</span><span class="insp-mat-chevron" aria-hidden="true"><svg viewBox="0 0 12 12" width="10" height="10"><path d="M2.5 4.5 L6 8 L9.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>`; })()}
       </div>
     </div>
 
@@ -8031,15 +8319,7 @@ function renderInspector() {
   document.getElementById('insp-color').addEventListener('change', (e) => {
     apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { color: e.target.value } });
   });
-  document.getElementById('insp-material').addEventListener('change', (e) => {
-    const val = e.target.value || null;
-    if (val && prefs.displayMode !== 'materials') {
-      prefs.displayMode = 'materials';
-      savePrefs();
-      syncPrefsUi();
-    }
-    apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { material: val } });
-  });
+  wireMaterialPicker(part);
 
   const commitBase = () => {
     const getVal = (k) => fromDisplay(parseFloat(inspectorEl.querySelector(`[data-dim="${k}"]`)?.value));
