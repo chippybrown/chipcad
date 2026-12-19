@@ -2536,50 +2536,83 @@ html[data-live-view="true"] .viewport-wrap { width: 100vw !important; height: 10
 .file-menu .fm-item:disabled:hover { background: transparent; }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .file-menu-btn.cad-group-btn[aria-expanded="true"] { background: var(--th-active-bg); border-color: var(--th-active-border); color: var(--th-active-text); }
 
-/* ==== CC-84: Multi-Project Document Tabs ==== */
-.project-tabs {
-  display: flex; align-items: flex-end; gap: 4px;
-  height: 30px; padding: 3px 10px 0;
-  background: var(--bg); border-bottom: 1px solid var(--border);
-  user-select: none; flex: 0 0 auto;
+/* ==== CC-84 / CC-106: Active Drawing Switcher (compact dropdown in the top bar next to Interact) ==== */
+.project-switcher { position: relative; display: flex; align-items: center; flex: 0 0 auto; }
+.project-switcher .ps-btn { flex: 0 0 auto; }
+.ps-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 30px; max-width: 210px; padding: 0 8px 0 9px;
+  border: 1px solid var(--border); border-radius: 7px;
+  background: var(--panel); color: var(--text);
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
 }
-.project-tabs .pt-list {
-  display: flex; align-items: flex-end; gap: 2px;
-  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; min-width: 0;
+.ps-btn:hover { background: var(--panel-alt); border-color: var(--accent); }
+.project-switcher.open .ps-btn { background: var(--accent-soft); border-color: var(--accent); }
+.ps-ico { flex: 0 0 auto; color: var(--muted); }
+.ps-name { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-dirty { color: var(--accent); font-weight: 700; font-size: 16px; line-height: 1; flex: 0 0 auto; }
+.ps-count { color: var(--muted); font-weight: 600; font-size: 11px; flex: 0 0 auto; }
+.ps-chev { color: var(--muted); font-size: 10px; flex: 0 0 auto; margin-left: 1px; }
+/* Narrow widths: tighten the top bar slightly so the switcher fits beside Interact without pushing the right-hand buttons off. */
+@media (max-width: 1479px) {
+  .ps-ico { display: none; }
+  .ps-btn { padding: 0 7px; gap: 4px; }
+  .ps-name { max-width: 96px; }
 }
-.project-tabs .pt-list::-webkit-scrollbar { display: none; }
-.pt-tab {
-  display: flex; align-items: center; gap: 5px;
-  height: 26px; max-width: 220px; min-width: 70px;
-  padding: 0 4px 0 10px;
-  border: 1px solid transparent; border-bottom: none;
-  border-radius: 6px 6px 0 0;
-  color: var(--muted); font-size: 12px; cursor: pointer;
-  white-space: nowrap; flex: 0 1 auto;
+@media (max-width: 1399px) {
+  header.toolbar { gap: 4px; padding: 0 8px; }
+  header.toolbar .cad-group-btn { padding: 0 6px; gap: 4px; }
+  #cad-group-bar { gap: 1px; }
+  .ps-name { max-width: 80px; }
 }
-.pt-tab:hover { background: var(--panel-alt); color: var(--text); }
-.pt-tab.active {
-  background: var(--panel); color: var(--text); font-weight: 600;
-  border-color: var(--border);
-  box-shadow: inset 0 2px 0 var(--accent);
-  margin-bottom: -1px; height: 27px;
+@media (max-width: 1319px) {
+  header.toolbar .tb-group { gap: 3px; }
+  header.toolbar .cad-group-btn { padding: 0 4px; gap: 3px; }
+  header.toolbar .tb-btn { padding-left: 6px; padding-right: 6px; }
+  .ps-btn { padding: 0 6px; }
+  .ps-name { max-width: 70px; }
 }
-.pt-name { overflow: hidden; text-overflow: ellipsis; }
-.pt-dirty { color: var(--accent); font-weight: 700; font-size: 15px; line-height: 1; }
+
+.ps-menu {
+  position: fixed; z-index: 400;
+  min-width: 240px; max-width: min(340px, calc(100vw - 16px));
+  padding: 6px;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+  font-size: 12.5px; user-select: none;
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ps-menu { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
+.ps-head { display: flex; align-items: center; gap: 6px; padding: 4px 8px 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.ps-head-count { font-weight: 600; letter-spacing: 0; }
+.ps-list { display: flex; flex-direction: column; gap: 1px; max-height: min(50vh, 420px); overflow-y: auto; overflow-x: hidden; }
+.ps-item {
+  display: flex; align-items: center; gap: 6px;
+  min-height: 30px; padding: 0 4px 0 6px; border-radius: 6px;
+  cursor: pointer; outline: none;
+}
+.ps-item:hover, .ps-item:focus-visible { background: var(--panel-alt); }
+.ps-item.active { background: var(--accent-soft); font-weight: 600; }
+.ps-check { width: 14px; flex: 0 0 14px; color: var(--accent); font-weight: 700; text-align: center; }
+.ps-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-dirty { color: var(--accent); font-weight: 700; font-size: 15px; line-height: 1; flex: 0 0 auto; }
 .pt-close {
   border: none; background: transparent; color: var(--muted);
-  width: 17px; height: 17px; border-radius: 4px; padding: 0;
-  font-size: 14px; line-height: 16px; cursor: pointer; flex: 0 0 auto;
-  opacity: 0.55;
+  width: 20px; height: 20px; border-radius: 5px; padding: 0;
+  font-size: 15px; line-height: 18px; cursor: pointer; flex: 0 0 auto;
+  opacity: 0;
 }
-.pt-tab:hover .pt-close, .pt-tab.active .pt-close { opacity: 1; }
+.ps-item:hover .pt-close, .ps-item.active .pt-close, .ps-item:focus-within .pt-close { opacity: 1; }
 .pt-close:hover { background: var(--accent-soft); color: var(--danger); }
-.pt-add {
-  border: 1px solid transparent; background: transparent; color: var(--muted);
-  width: 24px; height: 24px; border-radius: 5px; margin-bottom: 2px;
-  font-size: 17px; line-height: 20px; cursor: pointer; flex: 0 0 auto;
+.ps-sep { height: 1px; background: var(--border); margin: 6px 2px; }
+.ps-new {
+  display: flex; align-items: center; gap: 7px; width: 100%;
+  min-height: 30px; padding: 0 8px; border: none; border-radius: 6px;
+  background: transparent; color: var(--text); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: left;
 }
-.pt-add:hover { background: var(--panel); border-color: var(--border); color: var(--accent); }
+.ps-new:hover { background: var(--accent-soft); color: var(--accent); }
+.ps-new-plus { font-size: 16px; line-height: 1; color: var(--accent); }
+.ps-hint { padding: 5px 8px 2px; font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ===== CC-90 Visual picture-card Catalog browser ===== */
 .cat-modal { width: 940px; }

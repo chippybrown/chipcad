@@ -1,5 +1,6 @@
 // ChipCAD v0.1.30 — CC-84: Multi-Project Document Tabs.
-// A compact Fusion/Chrome-style project tab strip under the top menu bar.
+// CC-106: a compact Active Drawing Switcher dropdown in the top bar next to Interact
+// (replaces the full-width Fusion/Chrome-style project tab strip row under the top menu bar).
 // Each tab keeps its own full project (parts, steps, scene_meta), camera, filename,
 // client-side sketches/guides/dims. Switching snapshots the outgoing tab through the
 // existing /api/project/save and restores the incoming tab through /api/project/load,
@@ -417,53 +418,154 @@
   }
 
   // ---------------- Render ----------------
+  // CC-106: compact Active Drawing Switcher in the top bar (replaces the full-width tab strip row).
+  let menuOpen = false;
+  let menu = null;
+  let clickTimer = null;
+
   function render() {
     if (!bar) return;
-    const list = bar.querySelector('.pt-list');
-    list.innerHTML = tabs.map((t) => {
-      const isA = t.id === activeId;
-      const tip = (t.file ? t.file : 'Not saved yet') + (t.dirty ? ' — unsaved changes' : '');
-      return '<div class="pt-tab' + (isA ? ' active' : '') + '" role="tab" aria-selected="' + isA + '" data-tab-id="' + esc(t.id) + '" title="' + esc(t.name) + ' · ' + esc(tip) + '">' +
-        '<span class="pt-name">' + esc(t.name) + '</span>' +
-        (t.dirty ? '<span class="pt-dirty" title="Unsaved changes">•</span>' : '') +
-        '<button type="button" class="pt-close" data-close-id="' + esc(t.id) + '" title="Close ' + esc(t.name) + '" aria-label="Close">×</button>' +
-        '</div>';
-    }).join('');
     const a = active();
-    if (a) {
+    const btn = bar.querySelector('.ps-btn');
+    if (a && btn) {
+      btn.querySelector('.ps-name').textContent = a.name;
+      btn.querySelector('.ps-dirty').classList.toggle('hidden', !a.dirty);
+      const cnt = btn.querySelector('.ps-count');
+      cnt.textContent = '(' + tabs.length + ')';
+      cnt.classList.toggle('hidden', tabs.length < 2);
+      const tip = a.name + ' — ' + (a.file ? a.file : 'Not saved yet') + (a.dirty ? ' — unsaved changes' : '') +
+        '\n' + tabs.length + (tabs.length === 1 ? ' drawing open' : ' drawings open') + '. Click to switch, close, or start a new project (Ctrl+Tab / Ctrl+Shift+Tab).';
+      btn.title = tip;
+      btn.setAttribute('aria-label', 'Active drawing: ' + a.name + (a.dirty ? ' (unsaved changes)' : '') + ', ' + tabs.length + ' open');
       document.title = a.name + ' — ChipCAD';
-      const el = list.querySelector('.pt-tab.active');
-      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
+    if (menu) {
+      menu.innerHTML = '<div class="ps-head">Open drawings <span class="ps-head-count">' + tabs.length + '</span></div>' +
+        '<div class="ps-list" role="menu">' + tabs.map((t) => {
+          const isA = t.id === activeId;
+          const tip = (t.file ? t.file : 'Not saved yet') + (t.dirty ? ' — unsaved changes' : '');
+          return '<div class="ps-item' + (isA ? ' active' : '') + '" role="menuitemradio" aria-checked="' + isA + '" tabindex="0" data-tab-id="' + esc(t.id) + '" title="' + esc(t.name) + ' · ' + esc(tip) + (isA ? '' : ' — click to switch') + '">' +
+            '<span class="ps-check" aria-hidden="true">' + (isA ? '✓' : '') + '</span>' +
+            '<span class="ps-item-name">' + esc(t.name) + '</span>' +
+            (t.dirty ? '<span class="pt-dirty" title="Unsaved changes">•</span>' : '') +
+            '<button type="button" class="pt-close ps-close" data-close-id="' + esc(t.id) + '" title="Close ' + esc(t.name) + '" aria-label="Close ' + esc(t.name) + '">×</button>' +
+            '</div>';
+        }).join('') + '</div>' +
+        '<div class="ps-sep"></div>' +
+        '<button type="button" class="ps-new" id="btn-project-new" role="menuitem" title="Open a new blank project in its own drawing"><span class="ps-new-plus">+</span> New Project</button>' +
+        '<div class="ps-hint">Double-click a name to rename · Ctrl+Tab to switch</div>';
+    }
+  }
+
+  function positionMenu() {
+    if (!menu || !bar) return;
+    const r = bar.getBoundingClientRect();
+    menu.style.top = Math.round(r.bottom + 6) + 'px';
+    let left = Math.round(r.left);
+    const w = menu.offsetWidth || 260;
+    if (left + w > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - w);
+    menu.style.left = left + 'px';
+  }
+  function openMenu() {
+    if (!menu) return;
+    render();
+    menu.classList.remove('hidden');
+    menuOpen = true;
+    bar.querySelector('.ps-btn').setAttribute('aria-expanded', 'true');
+    bar.classList.add('open');
+    positionMenu();
+  }
+  function closeMenu(focusBtn) {
+    if (!menu || !menuOpen) return;
+    menu.classList.add('hidden');
+    menuOpen = false;
+    bar.querySelector('.ps-btn').setAttribute('aria-expanded', 'false');
+    bar.classList.remove('open');
+    if (focusBtn) bar.querySelector('.ps-btn').focus();
   }
 
   function buildBar() {
     const header = document.querySelector('header.toolbar');
     if (!header) return null;
     bar = document.createElement('div');
-    bar.id = 'project-tabs';
-    bar.className = 'project-tabs';
-    bar.setAttribute('role', 'tablist');
-    bar.innerHTML = '<div class="pt-list"></div><button type="button" class="pt-add" id="btn-project-tab-add" title="New project tab">+</button>';
-    header.insertAdjacentElement('afterend', bar);
-    bar.addEventListener('click', (e) => {
+    bar.id = 'project-switcher';
+    bar.className = 'project-switcher tb-group';
+    bar.innerHTML = '<button type="button" class="ps-btn" id="btn-project-switcher" aria-haspopup="menu" aria-expanded="false">' +
+      '<svg class="ps-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>' +
+      '<span class="ps-name"></span><span class="ps-dirty hidden" title="Unsaved changes">•</span><span class="ps-count hidden" title="Open drawings"></span>' +
+      '<span class="ps-chev" aria-hidden="true">▾</span></button>';
+    const interact = document.getElementById('btn-interact');
+    const igroup = interact ? interact.closest('.tb-group') : null;
+    if (igroup && igroup.parentElement === header) igroup.insertAdjacentElement('afterend', bar);
+    else header.appendChild(bar);
+    // Menu lives on <body> so no toolbar overflow/stacking rule can clip it.
+    menu = document.createElement('div');
+    menu.id = 'project-switcher-menu';
+    menu.className = 'ps-menu hidden';
+    menu.setAttribute('role', 'dialog');
+    menu.setAttribute('aria-label', 'Open drawings');
+    document.body.appendChild(menu);
+
+    bar.querySelector('.ps-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (menuOpen) closeMenu(); else openMenu();
+    });
+    menu.addEventListener('click', (e) => {
       const c = e.target.closest('[data-close-id]');
-      if (c) { e.stopPropagation(); closeTab(c.dataset.closeId); return; }
-      if (e.target.closest('.pt-add')) { newTab(); return; }
-      const tb = e.target.closest('.pt-tab');
-      if (tb) switchTo(tb.dataset.tabId);
+      if (c) {
+        e.stopPropagation();
+        closeMenu();
+        Promise.resolve(closeTab(c.dataset.closeId)).then(() => { render(); });
+        return;
+      }
+      if (e.target.closest('.ps-new')) { closeMenu(); newTab(); return; }
+      const it = e.target.closest('.ps-item');
+      if (it) {
+        const id = it.dataset.tabId;
+        // Delay so a double-click (rename) can cancel the switch/close.
+        clearTimeout(clickTimer);
+        if (e.detail > 1) return;
+        clickTimer = setTimeout(() => {
+          closeMenu();
+          if (id !== activeId) switchTo(id);
+        }, 230);
+      }
     });
-    bar.addEventListener('dblclick', (e) => {
-      const tb = e.target.closest('.pt-tab');
-      if (tb && !e.target.closest('.pt-close')) { e.preventDefault(); renameTab(tb.dataset.tabId); }
+    menu.addEventListener('dblclick', (e) => {
+      const it = e.target.closest('.ps-item');
+      if (it && !e.target.closest('.ps-close')) { e.preventDefault(); clearTimeout(clickTimer); closeMenu(); renameTab(it.dataset.tabId); }
     });
-    bar.addEventListener('auxclick', (e) => {
-      const tb = e.target.closest('.pt-tab');
-      if (tb && e.button === 1) { e.preventDefault(); closeTab(tb.dataset.tabId); }
+    menu.addEventListener('auxclick', (e) => {
+      const it = e.target.closest('.ps-item');
+      if (it && e.button === 1) { e.preventDefault(); closeMenu(); closeTab(it.dataset.tabId); }
     });
-    bar.addEventListener('wheel', (e) => {
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { bar.querySelector('.pt-list').scrollLeft += e.deltaY; }
-    }, { passive: true });
+    menu.addEventListener('keydown', (e) => {
+      const it = e.target.closest('.ps-item');
+      if (it && (e.key === 'Enter' || e.key === ' ') && e.target === it) {
+        e.preventDefault();
+        const id = it.dataset.tabId;
+        closeMenu(true);
+        if (id !== activeId) switchTo(id);
+      }
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!menuOpen) return;
+      if (menu.contains(e.target) || bar.contains(e.target)) return;
+      if (e.target.closest && e.target.closest('.cc-modal-backdrop')) return;
+      closeMenu();
+    }, true);
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && menuOpen && !document.querySelector('.cc-modal-backdrop')) {
+        e.preventDefault(); e.stopPropagation(); closeMenu(true); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === 'Tab' && tabs.length > 1) {
+        e.preventDefault(); e.stopPropagation();
+        const i = tabs.findIndex((t) => t.id === activeId);
+        const n = tabs[e.shiftKey ? (i - 1 + tabs.length) % tabs.length : (i + 1) % tabs.length];
+        if (n) switchTo(n.id);
+      }
+    }, true);
+    window.addEventListener('resize', () => { if (menuOpen) positionMenu(); });
     return bar;
   }
 
