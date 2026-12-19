@@ -52,7 +52,7 @@ Everything runs locally on your PC at `http://127.0.0.1:7843` — no internet co
 3. Download the newest zip from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and extract it over your existing `ChipCAD` folder (or into a new folder).
 4. Start ChipCAD again with `Start-ChipCAD.bat`. If you made a Desktop shortcut and moved to a new folder, run `Create-Desktop-Shortcut.bat` again.
 
-The version button in the top-right of ChipCAD (for example `v0.1.22`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
+Starting with **v0.1.40**, the version button in the top-right of ChipCAD shows the running version and checks **GitHub Releases** automatically (on startup and every 30 minutes). When a newer release is published, it turns blue and reads **Update vX.Y.Z**. Click it, then click **Install Update & Restart**: ChipCAD downloads the new Windows zip from GitHub, replaces `chipcad.exe` and the `web` folder (keeping backups as `chipcad.exe.bak` / `web.bak`), restarts, and reloads the browser tab. No account or connection to anyone else is needed, only internet access to GitHub. Versions before v0.1.40 need one manual download of the v0.1.40 zip; after that, updates are one click.
 
 ## How to Uninstall / Remove
 

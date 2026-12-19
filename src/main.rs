@@ -9,6 +9,7 @@ mod projects;
 mod skp;
 mod polypipe;
 mod joinery;
+mod updater;
 
 use std::env;
 use std::fs;
@@ -72,7 +73,7 @@ fn parse_args() -> Config {
                 }
             }
             "--help" | "-h" => {
-                println!("ChipCAD v0.1.4");
+                println!("ChipCAD v{}", env!("CARGO_PKG_VERSION"));
                 println!("Usage: chipcad [--port <PORT>] [--no-open] [--web-dir <DIR>]");
                 std::process::exit(0);
             }
@@ -728,6 +729,9 @@ fn handle_request(
         }
     }
 
+    if let Some(resp) = updater::handle(req, &method, path, query) {
+        return resp;
+    }
     if let Some(resp) = projects::handle(req, &method, path, state) {
         return resp;
     }
@@ -1824,7 +1828,7 @@ fn main() {
     });
 
     let state = Arc::new(Mutex::new(AppState::new()));
-    println!("ChipCAD v0.1.4 listening on {url}");
+    println!("ChipCAD v{} listening on {url}", env!("CARGO_PKG_VERSION"));
     if let Some(dir) = &cfg.web_dir {
         println!("Serving frontend from {}", dir.display());
     }

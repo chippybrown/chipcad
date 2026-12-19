@@ -10988,11 +10988,13 @@ document.addEventListener('keydown', (e) => {
 
 // (Boot moved to the end of this module: setTool() touches v0.1.3 state declared later with let.)
 
-// ---- Refresh / Live Update Detector Button ----
+// ---- Version pill + GitHub Releases one-click updater (CC-126) ----
 (function initVersionRefreshButton() {
   const btn = document.getElementById('btn-refresh-ver');
   const lbl = document.getElementById('ver-btn-label');
   if (!btn) return;
+
+  const state = { current: null, info: null, localReady: false, installing: false };
 
   async function hardRefresh() {
     if (lbl) lbl.textContent = 'Updating...';
@@ -11006,8 +11008,184 @@ document.addEventListener('keydown', (e) => {
     window.location.replace(window.location.pathname + '?v=' + Date.now());
   }
 
-  btn.onclick = () => hardRefresh();
+  // Popover
+  const pop = document.createElement('div');
+  pop.id = 'cc126-update-pop';
+  pop.className = 'cc126-update-pop hidden';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'ChipCAD updates');
+  document.body.appendChild(pop);
 
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function notesSummary(md) {
+    if (!md) return '';
+    const lines = String(md).split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+      .filter(l => !/^```/.test(l))
+      .map(l => l.replace(/^#+\s*/, '').replace(/\*\*/g, '').replace(/`/g, '').replace(/^[-*]\s+/, '\u2022 '));
+    const out = [];
+    let len = 0;
+    for (const l of lines) {
+      if (out.length >= 7 || len + l.length > 520) break;
+      out.push(l.length > 140 ? l.slice(0, 137) + '\u2026' : l);
+      len += l.length;
+    }
+    return out.join('\n');
+  }
+
+  function positionPop() {
+    const r = btn.getBoundingClientRect();
+    pop.style.top = Math.round(r.bottom + 6) + 'px';
+    const w = pop.offsetWidth || 300;
+    let left = Math.round(r.right - w);
+    left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+    pop.style.left = left + 'px';
+  }
+
+  function renderPop(msg) {
+    const info = state.info || {};
+    const cur = state.current || info.current_version || '';
+    const latest = info.latest_version || '';
+    const ghUrl = info.release_url || 'https://github.com/chippybrown/chipcad/releases/latest';
+    let html = '<div class="cc126-head"><span class="cc126-title">ChipCAD Updates</span><button type="button" class="cc126-x" title="Close">&times;</button></div>';
+    if (state.installing) {
+      html += '<div class="cc126-status busy"><span class="cc126-spin"></span><span>' + esc(msg || ('Downloading & installing v' + latest + '\u2026 Restarting ChipCAD\u2026')) + '</span></div>';
+      html += '<div class="cc126-note">Keep this tab open. It reloads automatically when the new version is running.</div>';
+    } else if (info.update_available && latest) {
+      html += '<div class="cc126-vers"><span class="cc126-v">v' + esc(cur) + '</span><span class="cc126-arrow">\u2192</span><span class="cc126-v new">v' + esc(latest) + '</span></div>';
+      if (info.release_name) html += '<div class="cc126-rel">' + esc(info.release_name) + '</div>';
+      const ns = notesSummary(info.release_notes);
+      if (ns) html += '<pre class="cc126-notes">' + esc(ns) + '</pre>';
+      if (msg) html += '<div class="cc126-status err">' + esc(msg) + '</div>';
+      if (info.supported === false) {
+        html += '<div class="cc126-note">One-click install is available in the Windows build.</div>';
+        html += '<div class="cc126-actions"><a class="cc126-btn primary" target="_blank" rel="noopener" href="' + esc(info.asset_url && /^https:\/\/github\.com\/chippybrown\/chipcad\//.test(info.asset_url) ? info.asset_url : ghUrl) + '">Download from GitHub</a></div>';
+      } else {
+        html += '<div class="cc126-actions"><button type="button" class="cc126-btn primary" id="cc126-install">Install Update &amp; Restart</button></div>';
+        html += '<div class="cc126-links"><a target="_blank" rel="noopener" href="' + esc(ghUrl) + '">Download from GitHub</a></div>';
+      }
+      html += '<div class="cc126-note">Save your work first. ChipCAD closes, swaps in the new files from GitHub, and restarts.</div>';
+    } else {
+      html += '<div class="cc126-status ok">' + (info.error ? 'Could not check GitHub for updates' : 'You\u2019re up to date' + (cur ? ' (v' + esc(cur) + ')' : '')) + '</div>';
+      if (info.error) html += '<div class="cc126-note">' + esc(info.error) + '</div>';
+      if (state.localReady) html += '<div class="cc126-status local">The ChipCAD files on this PC changed. Hard Refresh UI loads them.</div>';
+      if (msg) html += '<div class="cc126-note">' + esc(msg) + '</div>';
+      html += '<div class="cc126-actions"><button type="button" class="cc126-btn" id="cc126-check">Check Again</button><button type="button" class="cc126-btn" id="cc126-hard">Hard Refresh UI</button></div>';
+      html += '<div class="cc126-links"><a target="_blank" rel="noopener" href="' + esc(ghUrl) + '">Releases on GitHub</a></div>';
+    }
+    pop.innerHTML = html;
+    const x = pop.querySelector('.cc126-x');
+    if (x) x.onclick = () => closePop();
+    const inst = pop.querySelector('#cc126-install');
+    if (inst) inst.onclick = () => install();
+    const chk = pop.querySelector('#cc126-check');
+    if (chk) chk.onclick = async () => { chk.disabled = true; chk.textContent = 'Checking\u2026'; await checkUpdate(true); renderPop(); };
+    const hard = pop.querySelector('#cc126-hard');
+    if (hard) hard.onclick = () => hardRefresh();
+    positionPop();
+  }
+
+  function openPop() { pop.classList.remove('hidden'); renderPop(); }
+  function closePop() { if (!state.installing) pop.classList.add('hidden'); }
+
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    if (pop.classList.contains('hidden')) openPop(); else closePop();
+  };
+  window.addEventListener('pointerdown', (e) => {
+    if (!pop.classList.contains('hidden') && !pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) closePop();
+  });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePop(); });
+  window.addEventListener('resize', () => { if (!pop.classList.contains('hidden')) positionPop(); });
+
+  function paintPill() {
+    const info = state.info || {};
+    const cur = state.current;
+    btn.classList.remove('update-ready', 'gh-update');
+    if (info.update_available && info.latest_version) {
+      btn.classList.add('gh-update');
+      if (lbl) lbl.textContent = 'Update v' + info.latest_version;
+      btn.title = 'ChipCAD v' + info.latest_version + ' is available on GitHub - click to install';
+    } else if (state.localReady) {
+      btn.classList.add('update-ready');
+      if (lbl) lbl.textContent = 'Update ready';
+      btn.title = 'The ChipCAD files on this PC changed - click to reload';
+    } else {
+      if (lbl && cur) lbl.textContent = 'v' + cur;
+      btn.title = 'ChipCAD ' + (cur ? 'v' + cur : '') + ' - click for updates (checks GitHub Releases)';
+    }
+    if (!pop.classList.contains('hidden') && !state.installing) renderPop();
+  }
+
+  async function loadHealth() {
+    try {
+      const h = await fetch('/api/health', { cache: 'no-store' }).then(r => r.json());
+      if (h && h.version) { state.current = h.version; return h.version; }
+    } catch (_) {}
+    return null;
+  }
+
+  async function checkUpdate(force) {
+    try {
+      const r = await fetch('/api/update/check' + (force ? '?force=1' : ''), { cache: 'no-store' });
+      if (!r.ok) return;
+      const info = await r.json();
+      state.info = info;
+      if (info.current_version) state.current = info.current_version;
+    } catch (_) {}
+    paintPill();
+  }
+
+  async function install() {
+    const info = state.info || {};
+    const target = info.latest_version;
+    state.installing = true;
+    renderPop();
+    let res;
+    try {
+      const r = await fetch('/api/update/install', { method: 'POST', cache: 'no-store' });
+      res = await r.json().catch(() => ({}));
+      if (!r.ok || !res.ok) throw new Error(res.error || ('Update failed (HTTP ' + r.status + ')'));
+    } catch (e) {
+      // The server may drop the connection while restarting; keep going and poll.
+      if (e && /Failed to fetch|NetworkError|network/i.test(String(e.message || e))) {
+        res = { ok: true };
+      } else {
+        state.installing = false;
+        renderPop(String(e.message || e));
+        return;
+      }
+    }
+    const want = (res && res.updating_to) || target;
+    renderPop('Downloading & installing v' + want + '\u2026 Restarting ChipCAD\u2026');
+    const started = Date.now();
+    let sawDown = false;
+    const timer = setInterval(async () => {
+      try {
+        const r = await fetch('/api/health', { cache: 'no-store' });
+        const h = await r.json();
+        if (h && h.version && (h.version === want || (sawDown && Date.now() - started > 3000))) {
+          clearInterval(timer);
+          renderPop('Updated to v' + h.version + '. Reloading\u2026');
+          setTimeout(() => window.location.replace(window.location.pathname + '?v=' + Date.now()), 500);
+          return;
+        }
+      } catch (_) { sawDown = true; }
+      if (Date.now() - started > 180000) {
+        clearInterval(timer);
+        state.installing = false;
+        renderPop('ChipCAD has not come back yet. If it was closed, start it again with Start-ChipCAD.bat.');
+      }
+    }, 1000);
+  }
+
+  loadHealth().then(paintPill);
+  setTimeout(() => checkUpdate(false), 3000);
+  setInterval(() => { if (!state.installing) checkUpdate(false); }, 30 * 60 * 1000);
+
+  // Local-file refresh detector (unchanged behaviour: lights up when files on this PC change)
   let baselineSig = null;
   async function getAssetSig() {
     const [a, b, c] = await Promise.all([
@@ -11021,15 +11199,17 @@ document.addEventListener('keydown', (e) => {
   getAssetSig().then(sig => { baselineSig = sig; }).catch(() => {});
 
   setInterval(async () => {
-    if (document.hidden || !baselineSig) return;
+    if (document.hidden || !baselineSig || state.installing) return;
     try {
       const sig = await getAssetSig();
-      if (sig !== baselineSig) {
-        btn.classList.add('update-ready');
-        if (lbl) lbl.textContent = 'Update ready';
+      if (sig !== baselineSig && !state.localReady) {
+        state.localReady = true;
+        paintPill();
       }
     } catch (_) {}
   }, 5000);
+
+  window.ChipCADUpdater = { check: checkUpdate, open: openPop, state };
 })();
 
 // ---- Gear Settings Popover ----
