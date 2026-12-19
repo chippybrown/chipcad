@@ -169,9 +169,20 @@
     const curIdx = () => (rb && rb.partId === part.id ? rb.index : total);
     const live = () => C().getState()?.parts.find(x => x.id === part.id) || part;
 
-    sec.addEventListener('wheel', (e) => {
+    // Window-level capture listener registered at load (before app.js) so hovering Part Steps
+    // owns the wheel even when a dimension input is focused (site-wide input wheel scrubbing).
+    if (!window.__chipcadHistWheel) {
+      window.__chipcadHistWheel = true;
+      window.addEventListener('wheel', (e) => {
+        const secNow = document.getElementById('hist-section');
+        if (!secNow || !e.target || !secNow.contains(e.target) || !secNow.__histWheel) return;
+        secNow.__histWheel(e);
+      }, { passive: false, capture: true });
+    }
+    sec.__histWheel = (e) => {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       if (total <= 1) return;
       const now = performance.now();
       if (now - wheelLastT > 400) wheelAccum = 0;
@@ -183,7 +194,7 @@
       const dir = wheelAccum < 0 ? -1 : 1; // wheel up (negative deltaY) = backward
       wheelAccum = 0;
       setIndex(live(), curIdx() + dir);
-    }, { passive: false, capture: true });
+    };
 
     sec.querySelectorAll('.hist-row').forEach(row => {
       row.addEventListener('click', (e) => {
