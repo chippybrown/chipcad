@@ -4171,6 +4171,9 @@ function ppCancelDrag(clearSelection = false) {
     selectedFace = null;
     clearActiveSketch();
     hideHuds();
+    clearPpPreview();
+    if (typeof ppHidePinchWarning === 'function') ppHidePinchWarning();
+    ppBrep.failed = null;
   }
   refreshHighlights();
   updatePushPullGizmo();
@@ -4416,7 +4419,11 @@ function finalizeSketch(sk) {
   selectedFace = null;
   refreshHighlights();
   openPushPullHudForSketch(sk);
-  statusHintEl.textContent = 'Drag the Green arrow to Add/New Part, or Red arrow to Cut (or type distance + Enter).';
+  // CC-68: arm mouse-wheel Push/Pull immediately when a closed profile auto-enters Push/Pull
+  // (no extra click needed; wheel must not zoom the camera).
+  const skTgt = getActivePpTarget();
+  if (skTgt && skTgt.isSketch) ppStartWheelMode(skTgt, null);
+  statusHintEl.textContent = 'Roll the mouse wheel to Push/Pull this profile (or drag the Green/Red arrow, or type distance + Enter).';
 }
 
 // ---- Move (M) State ----
