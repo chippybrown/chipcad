@@ -4366,62 +4366,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
       return;
     }
   }
-<<<<<<< ours
   // Click-away auto-apply and Up To commit are handled on clean pointerup (< 5px) so orbit drags never auto-apply Push/Pull
-=======
-  if (ppDrag && ppDrag.sticky && !ppDrag.draggingArrow) {
-    if (ppDrag.pickMode === 'point' || ppDrag.pickMode === 'surface') {
-      const ref = ppFindUpToRef(e, ppDrag);
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
-      if (ref) {
-        const d = ppUpToDistance(ppDrag, ref);
-        if (Number.isFinite(d)) {
-          const snapped = Math.round(d * 1e6) / 1e6;
-          ppDrag.deltaMm = snapped;
-          ppDrag.wheelDeltaMm = snapped;
-          ppDrag.upTo = 'Up to ' + ref.kind;
-          ppDrag.upToRef = ref;
-          const modeWas = ppDrag.pickMode;
-          ppDrag.pickMode = null;
-          ppApplyDeltaToPreview(ppDrag, e, ppDrag.upTo);
-          ppDrawUpToVisual(ppDrag, ref);
-          showToast((modeWas === 'surface' ? 'Up To Surface' : 'Up To ' + ref.kind) + ': ' + ppFmtDelta(snapped) + ' ' + prefs.units);
-          ppStickyHint(ppDrag);
-        }
-      } else {
-        ppDrag.pickMode = null;
-        ppStickyHint(ppDrag);
-      }
-      return;
-    }
-    const ref = ppFindUpToRef(e, ppDrag);
-    if (ref) {
-      const d = ppUpToDistance(ppDrag, ref);
-      if (Number.isFinite(d)) {
-        ppDrag.deltaMm = Math.round(d * 1e6) / 1e6;
-        ppDrag.upTo = 'Up to ' + ref.kind;
-        ppDrag.upToRef = ref;
-      }
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
-      const drag = ppDrag;
-      ppCommitDrag(drag);
-      return;
-    }
-    if (Math.abs(ppDrag.deltaMm) >= 0.05) {
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
-      const drag = ppDrag;
-      ppCommitDrag(drag);
-      return;
-    }
-    ppCancelDrag(false);
-  }
->>>>>>> theirs
 }, true);
 
 window.addEventListener('pointermove', (e) => {

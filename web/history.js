@@ -13,6 +13,7 @@
   let wheelAccum = 0;
   let wheelLastT = 0;
   let editor = null;        // { partId, stepId|null, n }
+  let showFinal = false;    // Onshape-style Show Final: keep showing the finished part while rolled back / editing earlier steps
 
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (mm) => { try { return C().fmtLen(mm); } catch { return String(mm); } };
@@ -82,6 +83,7 @@
   }
 
   function previewMeshFor(partId) {
+    if (showFinal) return null; // Show Final ON: always draw the finished part
     if (rb && rb.partId === partId && rb.index < rb.total && rb.preview && rb.preview.mesh) return rb.preview.mesh;
     return null;
   }
@@ -94,6 +96,7 @@
       C().rebuildScene();
       C().renderInspector();
     }
+    if (editor) setTimeout(syncEditorToRollback, 0);
   }
 
   async function setIndex(part, idx) {
@@ -130,11 +133,12 @@
     return rbMode && (!part || rbModePart === part.id);
   }
 
-  function enterRollback(part) {
+  function enterRollback(part, fromWheel) {
     if (!part || !part.history_enabled) return;
-    closeEditor();
+    if (!fromWheel || !editor) closeEditor();
     rbMode = true;
     rbModePart = part.id;
+    if (!fromWheel) wheelAccum = 0;
     C().renderInspector();
     C().showToast('Rollback mode ON: roll the mouse wheel to scrub history · Esc or Done exits');
   }
@@ -191,6 +195,9 @@
     });
     if (steps.length === 0) rows.push('<div style="font-size:11.5px;color:#64748b;margin-top:4px">No extra feature steps yet.</div>');
 
+    const finalBtn = '<button type="button" id="hist-show-final" class="hist-rb-toggle hist-show-final' + (showFinal ? ' on' : '') + '" aria-pressed="' + (showFinal ? 'true' : 'false') + '" title="'
+      + (showFinal ? 'Show Final is ON: the 3D view keeps showing the finished part (all steps) even while you are rolled back to or editing an earlier step. Click to turn OFF.' : 'Show Final: keep showing the finished part (all steps) in 3D while you roll back to or edit an earlier step, so you see how the change affects the final part.')
+      + '">&#9673; ' + (showFinal ? 'Show Final: ON' : 'Show Final') + '</button>';
     const toggle = '<button type="button" id="hist-rb-toggle" class="hist-rb-toggle' + (mode ? ' on' : '') + '" aria-pressed="' + (mode ? 'true' : 'false') + '" title="'
       + (mode ? 'Rollback mode is ON: the mouse wheel scrubs history. Click to exit and restore the full part.' : 'Turn on Rollback mode: roll the mouse wheel to step backward/forward through this part\'s history live in 3D.')
       + '">&#9194; ' + (mode ? 'Rollback: ON' : 'Rollback') + '</button>';
@@ -214,12 +221,12 @@
     }
 
     return ''
-      + '<div class="hist-mode-row">' + toggle + '</div>'
+      + '<div class="hist-mode-row">' + finalBtn + toggle + '</div>'
       + banner
-      + '<div class="hist-list' + (mode ? ' rb-mode' : '') + '" id="hist-list" title="' + (mode ? 'Rollback mode: roll the wheel to scrub history, click a step to jump there' : 'Click a step to edit it · turn on Rollback to scrub history with the wheel') + '">'
+      + '<div class="hist-list' + (mode ? ' rb-mode' : '') + '" id="hist-list" title="' + (mode ? 'Rollback mode: roll the wheel to scrub history, click a step to jump there' : 'Click a step to edit it · roll the wheel over Part Steps to scrub history') + '">'
       + rows.join('')
       + '</div>'
-      + (mode ? '' : '<div class="hist-hint">Click a step to edit · Rollback: wheel scrubs history</div>');
+      + (mode ? '' : '<div class="hist-hint">Click a step to edit · Roll the wheel here to scrub history</div>');
   }
 
   function scrub(part, dir) {
@@ -246,19 +253,50 @@
     if (!sec || !part || !part.history_enabled) return;
     const live = () => getPart(part.id) || part;
 
+    const sfb = document.getElementById('hist-show-final');
+    if (sfb) sfb.onclick = (e) => {
+      e.stopPropagation();
+      showFinal = !showFinal;
+      // Keep the rollback place and the docked Edit Step pop-up exactly as they are.
+      C().rebuildScene();
+      C().renderInspector();
+    };
     const tgl = document.getElementById('hist-rb-toggle');
     if (tgl) tgl.onclick = (e) => { e.stopPropagation(); toggleRollback(live()); };
 
-    // Rollback OFF: no wheel handler here, so the sidebar scrolls normally.
+    // Rollback OFF: rolling the wheel while hovering over the Part Steps panel automatically
+    // turns Rollback ON and scrubs one step in the wheel direction.
     // Rollback ON: the window-level capture handler below scrubs history anywhere.
+    // Shift + wheel over Part Steps always keeps normal sidebar/list scrolling.
     if (!window.__chipcadHistWheel) {
       window.__chipcadHistWheel = true;
       window.addEventListener('wheel', (e) => {
-        if (!rbMode) return;
-        const p = getPart(rbModePart);
-        if (!p) return;
         // Let the Edit Step pop-up keep its own wheel scrubbing if it is open.
         if (editor && e.target && e.target.closest && e.target.closest('#hist-edit-pop')) return;
+        // Edit Step pop-up open and the user clicked into one of its fields: the wheel scrubs that field, not history.
+        if (editorEngaged()) return;
+        const overSteps = !!(e.target && e.target.closest && e.target.closest('#hist-section'));
+        if (e.shiftKey && overSteps) return;
+        let p = null;
+        if (rbMode) {
+          p = getPart(rbModePart);
+          if (!p) return;
+        } else {
+          if (!overSteps) return;
+          const secEl = document.getElementById('hist-section');
+          if (!secEl || !secEl.querySelector('#hist-list')) return;
+          p = selPart();
+          if (!p || !p.history_enabled) return;
+          // Swallow the wheel so neither the sidebar nor the camera zooms.
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          const d0 = wheelStep(e);
+          if (d0 === 0) return; // partial trackpad tick: wait for a full notch
+          enterRollback(p, true);
+          scrub(p, d0);
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -266,6 +304,8 @@
         if (dir) scrub(p, dir);
       }, { passive: false, capture: true });
     }
+
+    if (editor) setTimeout(syncEditorToRollback, 0);
 
     sec.querySelectorAll('.hist-row').forEach(row => {
       row.addEventListener('click', (e) => {
@@ -344,44 +384,92 @@
     editor = null;
   }
 
-  function openEditor(part, n, anchorEl) {
-    closeEditor();
+  // True when the user explicitly clicked/tabbed into a field of the open Edit Step pop-up.
+  function editorEngaged() {
+    if (!editor) return false;
+    const ae = document.activeElement;
+    return !!(ae && ae.classList && ae.classList.contains('hist-edit-inp') && ae.closest('#hist-edit-pop'));
+  }
+
+  // Dock the pop-up in the top-left of the 3D viewport: just under the top toolbar, just right of the left sidebar.
+  function dockEditor(pop) {
+    const tb = document.querySelector('header.toolbar, .toolbar');
+    const sb = document.querySelector('.sidebar');
+    const vp = document.getElementById('viewport');
+    const tbB = tb ? tb.getBoundingClientRect().bottom : 46;
+    let leftBase = 0;
+    if (sb) { const r = sb.getBoundingClientRect(); if (r.width > 0 && r.right > 0) leftBase = r.right; }
+    if (vp) { const r = vp.getBoundingClientRect(); if (r.left > leftBase) leftBase = r.left; }
+    const topBase = vp ? Math.max(tbB, vp.getBoundingClientRect().top) : tbB;
+    pop.style.position = 'fixed';
+    pop.style.left = Math.round(leftBase + 12) + 'px';
+    pop.style.top = Math.round(topBase + 10) + 'px';
+    pop.style.right = 'auto';
+    pop.style.bottom = 'auto';
+    pop.style.transform = 'none';
+  }
+
+  function editorBodyHtml(part, n) {
     const st = n > 1 ? part.steps[n - 2] : null;
     const title = n === 1 ? baseLabel(part) : stepLabel(st);
     const fields = fieldsFor(part, n);
-    editor = { partId: part.id, stepId: st ? st.id : null, n };
-    const pop = document.createElement('div');
-    pop.id = 'hist-edit-pop';
-    pop.className = 'float-hud hist-edit-pop';
-    pop.innerHTML = '<div class="hud-title"><span>Edit Step ' + n + ': ' + esc(title) + '</span><button type="button" class="hud-close" id="hist-edit-x" title="Cancel (Esc)">×</button></div>'
+    return { st, fields, html: '<div class="hud-title"><span>Edit Step ' + n + ': ' + esc(title) + '</span><button type="button" class="hud-close" id="hist-edit-x" title="Cancel (Esc)">×</button></div>'
       + (fields.length
         ? fields.map(f => '<div class="hud-row"><label class="hud-label">' + esc(f.label) + '</label><input class="hud-input hist-edit-inp" type="number" step="any" data-key="' + f.key + '" data-kind="' + f.kind + '" value="' + esc(f.value) + '" /></div>').join('')
-          + '<div class="hist-edit-hint">Roll the wheel on a focused value to scrub it</div>'
+          + '<div class="hist-edit-hint">Click a value to edit it · roll the wheel on a clicked value to scrub it</div>'
         : '<div class="hist-edit-hint">This step has no editable values.</div>')
       + '<div class="hud-row hist-edit-actions"><button type="button" class="tb-btn chip-btn" id="hist-edit-cancel">Cancel</button>'
-      + (fields.length ? '<button type="button" class="btn-primary" id="hist-edit-apply">Apply</button>' : '') + '</div>';
-    document.body.appendChild(pop);
-    // Place to the right of the inspector row, clamped into the viewport.
-    const r = anchorEl ? anchorEl.getBoundingClientRect() : { right: 260, top: 120 };
-    const pw = pop.offsetWidth, ph = pop.offsetHeight;
-    let left = r.right + 10;
-    if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - pw - 8);
-    let top = Math.min(Math.max(8, r.top - 6), window.innerHeight - ph - 8);
-    pop.style.left = left + 'px';
-    pop.style.top = top + 'px';
-    pop.style.transform = 'none';
+      + (fields.length ? '<button type="button" class="btn-primary" id="hist-edit-apply">Apply</button>' : '') + '</div>' };
+  }
 
-    const first = pop.querySelector('.hist-edit-inp');
-    if (first) { first.focus(); first.select(); }
+  function wireEditorButtons(pop, fields) {
     pop.querySelector('#hist-edit-x').onclick = closeEditor;
     pop.querySelector('#hist-edit-cancel').onclick = closeEditor;
     const ap = pop.querySelector('#hist-edit-apply');
     if (ap) ap.onclick = () => applyEditor(fields);
+  }
+
+  // Live-sync: while the pop-up is open and no field has been clicked into, follow the rollback position.
+  function syncEditorToRollback() {
+    if (!editor || editorEngaged()) return;
+    const pop = document.getElementById('hist-edit-pop');
+    const part = getPart(editor.partId);
+    if (!pop || !part) return;
+    const total = 1 + (part.steps?.length || 0);
+    if ((rb && rb.partId === part.id) || (rbMode && rbModePart === part.id)) editor.followed = true;
+    const n = (rb && rb.partId === part.id) ? Math.min(rb.index, total) : (editor.followed ? total : editor.n);
+    if (n === editor.n && !editor.stale) return;
+    const b = editorBodyHtml(part, n);
+    editor.n = n;
+    editor.stepId = b.st ? b.st.id : null;
+    editor.stale = false;
+    pop.innerHTML = b.html;
+    wireEditorButtons(pop, b.fields);
+    dockEditor(pop);
+  }
+
+  function openEditor(part, n, anchorEl) {
+    closeEditor();
+    editor = { partId: part.id, stepId: null, n };
+    const b = editorBodyHtml(part, n);
+    editor.stepId = b.st ? b.st.id : null;
+    const pop = document.createElement('div');
+    pop.id = 'hist-edit-pop';
+    pop.className = 'float-hud hist-edit-pop';
+    pop.tabIndex = -1;
+    pop.innerHTML = b.html;
+    document.body.appendChild(pop);
+    dockEditor(pop);
+    // NEVER auto-focus an input: keep focus off the fields so the wheel scrubs history, not a dimension.
+    try { pop.focus({ preventScroll: true }); } catch { pop.focus(); }
+    wireEditorButtons(pop, b.fields);
     pop.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (fields.length) applyEditor(fields); else closeEditor(); }
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (pop.querySelector('.hist-edit-inp')) applyEditor(fieldsFor(getPart(editor.partId) || part, editor.n)); else closeEditor(); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEditor(); }
     });
   }
+
+  window.addEventListener('resize', () => { const pop = document.getElementById('hist-edit-pop'); if (pop) dockEditor(pop); });
 
   async function applyEditor(fields) {
     if (!editor) return;
@@ -461,6 +549,7 @@
   window.ChipCADHistory = {
     renderSteps, wire, previewMeshFor, clearRollback, isActiveFor, onSelectionMaybeChanged,
     isRollbackMode: () => rbMode,
+    isShowFinal: () => showFinal,
     exitRollback,
     getRollback: () => rb ? { partId: rb.partId, index: rb.index, total: rb.total, hasPreview: !!rb.preview } : null,
     setIndex: (idx) => {
