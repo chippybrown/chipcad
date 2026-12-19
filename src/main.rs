@@ -376,6 +376,17 @@ struct SketchSweepReq {
 }
 
 #[derive(Deserialize)]
+struct FilletPreviewReq {
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    edge_points: Vec<[f64; 3]>,
+    #[serde(default)]
+    all_edges: bool,
+    value: f64,
+}
+
+#[derive(Deserialize)]
 struct FilletReq {
     #[serde(default)]
     edge_points: Vec<[f64; 3]>,
@@ -1441,6 +1452,19 @@ fn handle_request(
                     };
                     match st.apply_op(part_id, op) {
                         Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
+
+                // CC-72: read-only live Fillet/Chamfer preview (real B-Rep result, no undo entry)
+                (Method::Post, [part_id, "fillet_preview"]) => {
+                    let body: FilletPreviewReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let st = state.lock().unwrap();
+                    match st.preview_fillet_chamfer(part_id, &body.mode, body.edge_points, body.all_edges, body.value) {
+                        Ok(dto) => json_ok(&dto),
                         Err(e) => json_err(400, e),
                     }
                 }

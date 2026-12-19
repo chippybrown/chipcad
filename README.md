@@ -3,11 +3,11 @@
 A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, and CNC — designed to pair with **ChipCAM**.
 
 <p align="center">
-  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.25/ChipCAD-v0.1.25-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.25 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.26/ChipCAD-v0.1.26-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.26 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.25/ChipCAD-v0.1.25-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.22-windows-x64.zip</a></b>
+  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.26/ChipCAD-v0.1.26-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.22-windows-x64.zip</a></b>
   &nbsp;·&nbsp;
   <a href="https://github.com/chippybrown/chipcad/releases/latest">Latest release page</a>
 </p>
@@ -31,7 +31,7 @@ A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, an
 
 ## How to Install (Windows)
 
-1. Download **[ChipCAD-v0.1.22-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.25/ChipCAD-v0.1.25-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
+1. Download **[ChipCAD-v0.1.22-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.26/ChipCAD-v0.1.26-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
 2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
 3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
 
@@ -110,6 +110,7 @@ Feedback, bug reports, and feature ideas are very welcome — please [open an Is
 - **Visual Material Swatch Picker (new in v0.1.22):** The Inspector's Material dropdown is now a swatch button showing a miniature preview tile and the full material name. Clicking it opens a compact 2-column swatch grid with realistic preview tiles for every material (Maple, Walnut, Oak, Birch Ply, MDF, Aluminum, Steel, Black ABS, and Clear Acrylic over a checkerboard, plus None (use color) showing the part color). Hovering a swatch previews that material live on the 3D part without changing it; moving away, Esc, or clicking away restores the original, and clicking a swatch applies and saves it.
 - **Right-click Push/Pull Options Menu (new in v0.1.24):** While Push/Pull is active on a face or closed sketch profile (Circle, Rect, Polygon), a clean right-click (never after right-drag orbiting) opens a compact **Push / Pull Options** menu right at your cursor with **Up To Surface** (parametric face snap & link), **Up To Point / Inference** (snap signed distance to any corner or edge midpoint), **Through All (Cut)**, **Bidirectional (Symmetric)** (`±dist` live preview and symmetric extrusion), **Auto / Join / Cut / New Part** mode toggles with active checkmarks, and **Apply / Cancel**.
 - **Wheel-hover Rollback, docked Edit Step pop-up & Show Final (new in v0.1.25):** Rolling the mouse wheel while hovering over the **Part Steps** list automatically turns **Rollback** ON and scrubs history live in 3D (wheel up steps back, wheel down steps forward, same as before); afterwards the wheel keeps scrubbing anywhere, over Part Steps or the 3D view. `Shift`+wheel over Part Steps keeps normal sidebar scrolling, and `Esc`, **Done**, or clicking **Rollback: ON** exits and restores the full part. The **Edit Step** pop-up is now docked in the top-left of the 3D viewport and never auto-focuses an input, so the wheel keeps scrubbing history; while it is open, scrubbing or clicking through history keeps it open and updates its title and fields to the step you are on. Click into a field to edit it; then the wheel scrubs that value and **Apply** saves it. A new **Show Final** toggle in the Part Steps header keeps the 3D view showing the finished part while you are rolled back to or editing an earlier step, and switching it ON/OFF keeps your place and the docked pop-up. Also fixes leftover merge-conflict markers in `web/app.js` from v0.1.24 that stopped the app from loading.
+- **Professional viewport visuals & live B-Rep Fillet/Chamfer preview (new in v0.1.26):** Edge hover and selection highlights are now slim, crisp precision lines (about 30% of the old thickness) that no longer hide neighboring edges, and corner dots are smaller and sharper. The Push/Pull green/red arrows are refined CAD handles with a slim shaft and a smaller, sharper head. Fillet and Chamfer no longer draw fat translucent cyan/orange tubes or oversized arrows: instead the 3D solid itself shows the real filleted or chamfered geometry live (computed by the CAD kernel through a read-only preview, so nothing is changed until you Apply) as you roll the mouse wheel or type a value, and the preview matches Apply exactly. If the radius or distance is too large, the picked edges turn into thin red warning lines and a plain-English, unit-aware message offers **Use Max**.
 - **Maker-first I/O:** Import STEP, 3MF, STL, and OBJ files (Import button or drag & drop onto the 3D view; 3MF units are converted to mm) and export STEP, STL, or 3MF in one click. Projects save as `.chipcad.json`.
 
 ## Options

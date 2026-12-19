@@ -2039,18 +2039,19 @@ const ppGizmoHandles = [];
   function makeArrow(dirSign, hex) {
     const g = new THREE.Group();
     const mat = mkMat(hex);
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.68, 14), mat);
-    shaft.position.y = dirSign * 0.42;
+    // CC-72: sleek precision CAD handles — slim shaft, small sharp cone
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, 0.62, 16), mat);
+    shaft.position.y = dirSign * 0.34;
     shaft.renderOrder = 950;
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.28, 18), mat);
-    cone.position.y = dirSign * 0.92;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.058, 0.24, 24), mat);
+    cone.position.y = dirSign * 0.77;
     if (dirSign < 0) cone.rotation.x = Math.PI;
     cone.renderOrder = 951;
     const hitCyl = new THREE.Mesh(
       new THREE.CylinderGeometry(0.24, 0.24, 1.15, 10),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    hitCyl.position.y = dirSign * 0.58;
+    hitCyl.position.y = dirSign * 0.48;
     hitCyl.userData = { ppArrowDir: dirSign };
     shaft.userData = { ppArrowDir: dirSign };
     cone.userData = { ppArrowDir: dirSign };
@@ -2400,7 +2401,8 @@ function buildSplitRegionOverlay(loop, region, colorHex, opacity) {
 }
 
 function buildVertexMarker(p, colorHex, scale = 1) {
-  const r = Math.max(camera.position.distanceTo(p) * 0.0065, 0.7) * scale;
+  // CC-72: crisp, precise corner dot (was ~2x larger and obscured nearby edges)
+  const r = Math.max(camera.position.distanceTo(p) * 0.0036, 0.45) * scale;
   const m = new THREE.Mesh(
     new THREE.SphereGeometry(r, 18, 14),
     new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false, transparent: true, opacity: 0.95 })
@@ -2408,7 +2410,7 @@ function buildVertexMarker(p, colorHex, scale = 1) {
   m.position.copy(p);
   m.renderOrder = 962;
   const ring = new THREE.Mesh(
-    new THREE.SphereGeometry(r * 1.35, 18, 14),
+    new THREE.SphereGeometry(r * 1.3, 18, 14),
     new THREE.MeshBasicMaterial({ color: 0x0f172a, depthTest: false, transparent: true, opacity: 0.55 })
   );
   ring.position.copy(p);
@@ -2423,7 +2425,8 @@ function buildEdgeHighlight(a, b, colorHex, thick = 1) {
   const dir = b.clone().sub(a);
   const len = dir.length();
   if (len < 1e-4) return grp;
-  const rad = Math.max(camera.position.distanceTo(a.clone().add(b).multiplyScalar(0.5)) * 0.0028, 0.28) * thick;
+  // CC-72: sleek precision highlight — ~30% of the old chunky tube thickness
+  const rad = Math.max(camera.position.distanceTo(a.clone().add(b).multiplyScalar(0.5)) * 0.0028, 0.28) * thick * 0.3;
   const cylGeom = new THREE.CylinderGeometry(rad, rad, len, 6, 1, false);
   const cylMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false, transparent: true, opacity: 0.92 });
   const mesh = new THREE.Mesh(cylGeom, cylMat);
@@ -2904,7 +2907,7 @@ function updatePushPullGizmo() {
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), tgt.normal);
     ppGizmoGroup.quaternion.copy(q);
     const dist = Math.max(camera.position.distanceTo(ppGizmoGroup.position), 20);
-    ppGizmoGroup.scale.setScalar(dist * 0.068);
+    ppGizmoGroup.scale.setScalar(dist * 0.058); // CC-72: slightly smaller, refined handles
     ppGizmoGroup.visible = true;
   } else {
     ppGizmoGroup.visible = false;
@@ -5942,7 +5945,7 @@ function refreshHighlights() {
   }
 
   for (const se of selectedEdges) {
-    const eh = buildEdgeHighlight(se.a, se.b, 0xf97316, 1.9);
+    const eh = buildEdgeHighlight(se.a, se.b, 0xf97316, 2.0);
     if (eh) highlightGroup.add(eh);
   }
 
@@ -5956,7 +5959,7 @@ function refreshHighlights() {
     const already = selectedVertex && selectedVertex.point.distanceTo(hoveredSubEntity.pos) < 1e-3;
     if (!already) highlightGroup.add(buildVertexMarker(hoveredSubEntity.pos, 0xfacc15, 1.0));
   } else if (hoveredSubEntity && hoveredSubEntity.kind === 'edge') {
-    // CC-66: bright, unmistakable hover highlight along the hovered edge
+    // CC-66/CC-72: slim, crisp hover highlight along the hovered edge
     const eh = buildEdgeHighlight(hoveredSubEntity.a, hoveredSubEntity.b, 0xfacc15, 2.2);
     if (eh) highlightGroup.add(eh);
   } else if (hoveredFace) {
@@ -7260,6 +7263,8 @@ async function applyPushPull() {
 
 // ---- Rebuild 3D Scene from State ----
 function rebuildScene() {
+  // CC-72: part meshes are about to be recreated; drop any live Fillet/Chamfer preview that hid them
+  if (typeof clearFcBrepPreview === 'function') { clearFcBrepPreview(); fcBrep.failedKey = null; }
   while (partsGroup.children.length) {
     const ch = partsGroup.children.pop();
     ch.traverse?.(obj => {
@@ -9032,6 +9037,8 @@ function cancelActiveToolOp() {
 }
 
 function setTool(tool) {
+  if (tool !== 'fillet' && tool !== 'chamfer' && typeof clearFcBrepPreview === 'function') clearFcBrepPreview();
+  if (tool !== 'fillet' && tool !== 'chamfer' && typeof highlightGroup !== 'undefined' && fcBrep.hidHighlights) { highlightGroup.visible = true; fcBrep.hidHighlights = false; }
   cancelActiveToolOp();
   if (tool !== 'push_pull') clearActiveSketch();
   activeTool = tool;
@@ -10200,47 +10207,205 @@ function cc66DrawFcArrow(ed, part, color, reqMm) {
 }
 
 function renderFilletChamferOverlay(hoverEdge = null) {
-  if (activeTool !== 'fillet' && activeTool !== 'chamfer') return;
+  if (activeTool !== 'fillet' && activeTool !== 'chamfer') { clearFcBrepPreview(); fcSyncSelectionHighlights(); return; }
+  fcSyncSelectionHighlights();
   clearGroup(v013OverlayGroup);
-  const part = fcPartForPreview();
-  const minDim = fcPartMinDim(part);
   const warn = !!fcOversizeWarning();
-  const req = fcRequestedMm();
-  // Proportional band: follow the requested size, but never grow past ~12% of the
-  // part's thinnest side (and never past 35% of the edge length).
-  const cap = Number.isFinite(minDim) ? Math.max(minDim * 0.12, 0.3) : Infinity;
-  const baseCol = fcState.mode === 'fillet' ? 0x06b6d4 : 0xf59e0b;
+  const baseCol = fcState.mode === 'fillet' ? 0x0891b2 : 0xd97706;
+  // CC-72: crisp thin accent line on picked edges (no fat translucent tubes, no giant arrows)
   const drawEdge = (ed, col, hover = false) => {
     const a = new THREE.Vector3(...ed.a), b = new THREE.Vector3(...ed.b);
-    const dir = b.clone().sub(a);
-    const len = dir.length();
-    if (len < 1e-4) return;
-    const band = Math.max(0.25, Math.min(req * (hover ? 0.8 : 1), cap, len * 0.35));
-    const tube = new THREE.Mesh(
-      new THREE.CylinderGeometry(band, band, len, 14, 1, true),
-      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: hover ? 0.35 : 0.55, depthWrite: false, side: THREE.DoubleSide })
-    );
-    tube.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-    tube.position.copy(a).add(b).multiplyScalar(0.5);
-    tube.renderOrder = 974;
-    v013OverlayGroup.add(tube);
-    const core = Math.max(band * 0.18, 0.2);
-    const ln = new THREE.Mesh(
-      new THREE.CylinderGeometry(core, core, len, 6, 1, false),
-      new THREE.MeshBasicMaterial({ color: col, depthTest: false })
-    );
-    ln.quaternion.copy(tube.quaternion);
-    ln.position.copy(tube.position);
-    ln.renderOrder = 976;
-    v013OverlayGroup.add(ln);
+    const eh = buildEdgeHighlight(a, b, col, hover ? 1.3 : 1.9);
+    if (!eh) return;
+    eh.traverse(o => { if (o.material) { o.material.depthTest = false; o.renderOrder = hover ? 975 : 977; } });
+    v013OverlayGroup.add(eh);
   };
   const col = warn ? 0xef4444 : baseCol;
-  for (const ed of fcEdgesForPreview()) drawEdge(ed, col);
+  // CC-72: once the real B-Rep preview is on screen the picked edges are consumed by the
+  // round/bevel, so don't leave floating accent lines where the old sharp edges were.
+  const previewShown = !!(fcBrep.group && fcBrep.shownKey);
+  if (!previewShown || warn) for (const ed of fcEdgesForPreview()) drawEdge(ed, col);
   if (hoverEdge) drawEdge(hoverEdge, warn ? 0xf87171 : 0x38bdf8, true);
-  // CC-66: directional arrow on each picked edge, pointing inward along the bisector of its two faces
-  for (const ed of fcEdgesForPreview()) cc66DrawFcArrow(ed, part, warn ? 0xef4444 : (fcState.mode === 'fillet' ? 0x0891b2 : 0xea580c), req);
   fcUpdateHint();
+  if (!fcRedrawOverlayOnly) scheduleFcBrepPreview();
 }
+
+// ---- CC-72: live real B-Rep Fillet/Chamfer preview ----
+// Asks the kernel (POST .../fillet_preview, evaluated on a private clone: no undo entry,
+// no state change) for the exact filleted/chamfered solid and draws it in place of the
+// original part, so rolling the wheel shows exactly what Apply will produce.
+const fcBrep = {
+  seq: 0,
+  timer: null,
+  inflight: false,
+  pending: null,
+  group: null,
+  hidden: [],
+  partId: null,
+  shownKey: null,
+  failedKey: null,
+  unsupported: false,
+};
+
+function fcBrepRestoreOriginals() {
+  for (const o of fcBrep.hidden) o.visible = o._fcWasVisible !== false;
+  fcBrep.hidden = [];
+}
+
+// CC-72: while Fillet/Chamfer is active, the tool draws its own thin edge accents, so hide
+// the orange/yellow selection + hover edge highlights (they float where the old edges were).
+function fcSyncSelectionHighlights() {
+  if (typeof highlightGroup === 'undefined') return;
+  const active = activeTool === 'fillet' || activeTool === 'chamfer';
+  if (active) {
+    if (highlightGroup.visible) { highlightGroup.visible = false; fcBrep.hidHighlights = true; }
+  } else if (fcBrep.hidHighlights) {
+    highlightGroup.visible = true;
+    fcBrep.hidHighlights = false;
+  }
+}
+
+function fcBrepRemoveGroup() {
+  if (fcBrep.group) {
+    scene.remove(fcBrep.group);
+    fcBrep.group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+    fcBrep.group = null;
+  }
+}
+
+function clearFcBrepPreview() {
+  fcBrep.seq++;
+  if (fcBrep.timer) { clearTimeout(fcBrep.timer); fcBrep.timer = null; }
+  fcBrep.pending = null;
+  fcBrepRemoveGroup();
+  fcBrepRestoreOriginals();
+  fcBrep.partId = null;
+  fcBrep.shownKey = null;
+}
+
+function fcBrepBuildGroup(part) {
+  const m = part.mesh;
+  const group = new THREE.Group();
+  group.name = 'fcSolidPreview';
+  group.userData.fcBrepPreview = true;
+  group.userData.partId = part.id;
+  const geom = new THREE.BufferGeometry();
+  const posArr = new Float32Array(m.positions);
+  const normArr = new Float32Array(m.normals || []);
+  geom.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  if (normArr.length === posArr.length) geom.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  else geom.computeVertexNormals();
+  geom.setAttribute('uv', new THREE.BufferAttribute(computeBoxProjectUVs(posArr, geom.getAttribute('normal').array), 2));
+  geom.setIndex(m.indices);
+  const mesh = new THREE.Mesh(geom, makePartMaterial(part));
+  mesh.userData.fcBrepPreview = true;
+  group.add(mesh);
+  if (m.edges && m.edges.length >= 6 && prefs.showEdges) {
+    const eGeom = new THREE.BufferGeometry();
+    eGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
+    const edgesObj = new THREE.LineSegments(eGeom, new THREE.LineBasicMaterial({ color: 0x1e3a8a, transparent: true, opacity: 0.85, clippingPlanes: activeClippingPlanes }));
+    group.add(edgesObj);
+  }
+  return group;
+}
+
+function fcBrepShow(part, partId, key) {
+  const group = fcBrepBuildGroup(part);
+  fcBrepRemoveGroup();
+  if (fcBrep.partId !== partId) fcBrepRestoreOriginals();
+  const entry = partMeshes.get(partId);
+  if (entry && !fcBrep.hidden.length) {
+    for (const o of [entry.mesh, entry.edges]) {
+      if (!o) continue;
+      o._fcWasVisible = o.visible;
+      o.visible = false;
+      fcBrep.hidden.push(o);
+    }
+  }
+  scene.add(group);
+  fcBrep.group = group;
+  fcBrep.partId = partId;
+  fcBrep.shownKey = key;
+}
+
+function fcBrepKey(pid, mode, req) {
+  return mode + '|' + pid + '|' + fcSelKey() + '|' + req.toFixed(4);
+}
+
+function scheduleFcBrepPreview() {
+  if (fcBrep.unsupported) return;
+  const active = activeTool === 'fillet' || activeTool === 'chamfer';
+  const pid = fcState.partId || selectedPartId || appState?.parts?.[0]?.id;
+  const hasEdges = fcState.allEdges || fcState.edges.length > 0;
+  const req = fcRequestedMm();
+  if (!active || !pid || !hasEdges || !(req > 1e-4)) { clearFcBrepPreview(); return; }
+  const mode = fcState.mode;
+  const key = fcBrepKey(pid, mode, req);
+  if (key === fcBrep.shownKey && fcBrep.group) return;
+  if (key === fcBrep.failedKey) {
+    // kernel can't build this value: show the original solid + thin red edge warning
+    fcBrepRemoveGroup();
+    fcBrepRestoreOriginals();
+    fcBrep.shownKey = null;
+    return;
+  }
+  fcBrep.pending = {
+    partId: pid, mode, req, key, seq: ++fcBrep.seq,
+    edge_points: fcState.edges.map(e => e.mid),
+    all_edges: !!fcState.allEdges,
+  };
+  if (fcBrep.timer) clearTimeout(fcBrep.timer);
+  fcBrep.timer = setTimeout(fcBrepFlush, fcBrep.inflight ? 50 : 30);
+}
+
+async function fcBrepFlush() {
+  fcBrep.timer = null;
+  if (fcBrep.inflight) { fcBrep.timer = setTimeout(fcBrepFlush, 30); return; }
+  const job = fcBrep.pending;
+  if (!job) return;
+  fcBrep.pending = null;
+  fcBrep.inflight = true;
+  try {
+    const res = await fetch('/api/parts/' + encodeURIComponent(job.partId) + '/fillet_preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: job.mode, edge_points: job.edge_points, all_edges: job.all_edges, value: job.req }),
+    });
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    if (job.seq !== fcBrep.seq) return; // stale
+    if (res.status === 404) { fcBrep.unsupported = true; clearFcBrepPreview(); return; }
+    if (!(activeTool === 'fillet' || activeTool === 'chamfer')) return;
+    if (res.ok && data && Array.isArray(data.parts)) {
+      const part = data.parts.find(p => p.id === job.partId);
+      if (part && part.mesh) fcBrepShow(part, job.partId, job.key);
+      fcBrep.failedKey = null;
+      if (fcTooLarge && fcTooLarge.mode === job.mode && Math.abs(fcTooLarge.reqMm - job.req) < 1e-6) fcTooLarge = null;
+      fcRedrawOverlayOnly = true;
+      renderFilletChamferOverlay();
+      fcRedrawOverlayOnly = false;
+    } else {
+      const err = (data && data.error) || ('Error ' + res.status);
+      fcBrep.failedKey = job.key;
+      fcBrepRemoveGroup();
+      fcBrepRestoreOriginals();
+      fcBrep.shownKey = null;
+      const friendly = fcFriendlyError(err, job.req);
+      if (friendly && fcState.mode === job.mode) {
+        fcTooLarge = { maxMm: friendly.maxMm, reqMm: job.req, mode: job.mode };
+        if (friendly.maxMm) fcKnownMax = { maxMm: friendly.maxMm, mode: job.mode, key: fcSelKey() };
+      }
+      fcRedrawOverlayOnly = true;
+      renderFilletChamferOverlay();
+      fcRedrawOverlayOnly = false;
+    }
+  } catch (_) {
+    // network hiccup: keep whatever preview is showing
+  } finally {
+    fcBrep.inflight = false;
+    if (fcBrep.pending && !fcBrep.timer) fcBrep.timer = setTimeout(fcBrepFlush, 15);
+  }
+}
+let fcRedrawOverlayOnly = false;
 
 // ---- Scale (S) 26-Handle Bounding-Box Cage ----
 function rebuildScaleCage() {
@@ -10421,7 +10586,7 @@ function fcFriendlyError(errText, reqMm) {
   const isFillet = fcState.mode === 'fillet';
   const noun = isFillet ? 'Fillet radius' : 'Chamfer distance';
   let maxMm = null;
-  const m = t.match(/builds at a distance of\s*([0-9]*\.?[0-9]+)\s*mm/i)
+  const m = t.match(/builds at a (?:distance|radius) of\s*([0-9]*\.?[0-9]+)\s*mm/i)
     || t.match(/(?:max(?:imum)?|limit)[^0-9]{0,30}([0-9]*\.?[0-9]+)\s*mm/i);
   if (m) maxMm = parseFloat(m[1]);
   if (!(maxMm > 0)) maxMm = null;
@@ -10449,6 +10614,7 @@ document.getElementById('fc-all')?.addEventListener('click', () => {
   fcState.partId = pid;
   fcState.allEdges = !fcState.allEdges;
   syncFilletHudUi();
+  renderFilletChamferOverlay();
 });
 document.getElementById('fc-clear')?.addEventListener('click', () => {
   fcState.edges = []; fcState.allEdges = false; fcState.partId = null;
