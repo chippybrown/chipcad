@@ -2763,10 +2763,16 @@ let ppDrag = null;
 function clearPpPreview() {
   if (ppPreviewMesh) {
     scene.remove(ppPreviewMesh);
-    ppPreviewMesh.geometry?.dispose();
-    ppPreviewMesh.material?.dispose();
+    const disposeObj = (o) => {
+      o.geometry?.dispose();
+      if (Array.isArray(o.material)) o.material.forEach(m => m?.dispose());
+      else o.material?.dispose();
+    };
+    disposeObj(ppPreviewMesh);
+    ppPreviewMesh.traverse?.((o) => { if (o !== ppPreviewMesh) disposeObj(o); });
     ppPreviewMesh = null;
   }
+  if (typeof clearPpBrepPreview === 'function') clearPpBrepPreview();
   ppDragBadge.style.display = 'none';
 }
 
@@ -3040,35 +3046,438 @@ function buildSketchExtrudePreview(sk, deltaMm, isNew) {
 
 function buildDragPreview(partId, faceIndex, normal, deltaMm) {
   clearPpPreview();
+  // CC-68: full 3D extruded solid preview (base cap + shifted cap + side walls + crisp edges)
+  if (!Number.isFinite(deltaMm) || Math.abs(deltaMm) <= 0.01) return;
   const entry = partMeshes.get(partId);
   if (!entry) return;
   const { triFaces, positions, indices } = entry;
-  const verts = [];
+  const tris = [];
+  const edgeMap = new Map();
+  const ptKey = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
   for (let t = 0; t < triFaces.length; t++) {
     if (triFaces[t] !== faceIndex) continue;
+    const v = [];
     for (let k = 0; k < 3; k++) {
       const vi = indices[t * 3 + k] * 3;
-      verts.push(
-        positions[vi] + normal.x * deltaMm,
-        positions[vi + 1] + normal.y * deltaMm,
-        positions[vi + 2] + normal.z * deltaMm
-      );
+      v.push([positions[vi], positions[vi + 1], positions[vi + 2]]);
+    }
+    tris.push(v);
+    for (let k = 0; k < 3; k++) {
+      const a = v[k], b = v[(k + 1) % 3];
+      const ka = ptKey(...a), kb = ptKey(...b);
+      if (ka === kb) continue;
+      const ek = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+      const rec = edgeMap.get(ek);
+      if (rec) rec.count++;
+      else edgeMap.set(ek, { count: 1, a, b });
     }
   }
-  if (!verts.length) return;
+  if (!tris.length) return;
+  const dx = normal.x * deltaMm, dy = normal.y * deltaMm, dz = normal.z * deltaMm;
+  const verts = [];
+  const push = (p, off) => { verts.push(p[0] + (off ? dx : 0), p[1] + (off ? dy : 0), p[2] + (off ? dz : 0)); };
+  const lines = [];
+  const pushLine = (p, q, offP, offQ) => {
+    lines.push(p[0] + (offP ? dx : 0), p[1] + (offP ? dy : 0), p[2] + (offP ? dz : 0));
+    lines.push(q[0] + (offQ ? dx : 0), q[1] + (offQ ? dy : 0), q[2] + (offQ ? dz : 0));
+  };
+  for (const [a, b, c] of tris) {
+    // Base cap (original face) and shifted top cap (reversed winding)
+    push(a, false); push(b, false); push(c, false);
+    push(a, true); push(c, true); push(b, true);
+  }
+  let sideEdges = 0;
+  for (const rec of edgeMap.values()) {
+    if (rec.count !== 1) continue; // interior triangulation edge
+    sideEdges++;
+    const { a, b } = rec;
+    // Side wall quad a -> b -> b' -> a'
+    push(a, false); push(b, false); push(b, true);
+    push(a, false); push(b, true); push(a, true);
+    // Crisp outline: base edge, shifted edge, and verticals at both ends
+    pushLine(a, b, false, false);
+    pushLine(a, b, true, true);
+    pushLine(a, a, false, true);
+    pushLine(b, b, false, true);
+  }
+  const isNew = !!(ppDrag && ppDrag.ctrlNew) || ppMode === 'new';
+  const color = isNew ? 0x2563eb : (deltaMm >= 0 ? 0x10b981 : 0xef4444);
+  const edgeColor = isNew ? 0x1e3a8a : (deltaMm >= 0 ? 0x065f46 : 0x991b1b);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
   g.computeVertexNormals();
-  const mat = new THREE.MeshBasicMaterial({
-    color: deltaMm >= 0 ? 0x10b981 : 0xef4444,
+  const mat = new THREE.MeshStandardMaterial({
+    color,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.42,
     side: THREE.DoubleSide,
-    depthTest: false,
+    depthWrite: false,
+    roughness: 0.6,
+    metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
-  ppPreviewMesh = new THREE.Mesh(g, mat);
-  ppPreviewMesh.renderOrder = 940;
+  const group = new THREE.Group();
+  group.name = 'ppSolidPreview';
+  const solid = new THREE.Mesh(g, mat);
+  solid.renderOrder = 940;
+  solid.userData.ppPreviewPart = 'solid';
+  group.add(solid);
+  if (lines.length) {
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+    const lm = new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: 0.95, depthTest: false });
+    const ls = new THREE.LineSegments(lg, lm);
+    ls.renderOrder = 945;
+    ls.userData.ppPreviewPart = 'edges';
+    group.add(ls);
+  }
+  group.userData.ppPreview3d = true;
+  group.userData.deltaMm = deltaMm;
+  group.userData.sideEdges = sideEdges;
+  group.renderOrder = 940;
+  ppPreviewMesh = group;
   scene.add(ppPreviewMesh);
+}
+
+
+// ==== CC-68: live REAL B-Rep Push/Pull preview (read-only server preview) ====
+// While rolling the wheel / dragging, ask the kernel (POST .../push_pull_preview, which
+// evaluates on a private clone: no undo entry, no state change) for the exact result and
+// draw it in place of the original part, so the preview is identical to Apply.
+const ppBrep = {
+  seq: 0,
+  timer: null,
+  inflight: false,
+  pending: null,
+  group: null,
+  hidden: [],
+  partId: null,
+  shownDelta: null,
+  lastGood: null,   // { partId, facePoint, normal, deltaMm }
+  failed: null,     // { partId, facePoint, normal, deltaMm, error }
+  maxMm: null,
+};
+
+function ppBrepRestoreOriginals() {
+  for (const o of ppBrep.hidden) o.visible = o._ppWasVisible !== false;
+  ppBrep.hidden = [];
+}
+
+function clearPpBrepPreview() {
+  ppBrep.seq++;
+  if (ppBrep.timer) { clearTimeout(ppBrep.timer); ppBrep.timer = null; }
+  ppBrep.pending = null;
+  if (ppBrep.group) {
+    scene.remove(ppBrep.group);
+    ppBrep.group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+    ppBrep.group = null;
+  }
+  ppBrepRestoreOriginals();
+  if (ppBrep.hidHighlights && typeof highlightGroup !== 'undefined') { highlightGroup.visible = true; ppBrep.hidHighlights = false; }
+  ppBrep.partId = null;
+  ppBrep.shownDelta = null;
+  ppHidePinchWarning();
+}
+
+function ppBrepBuildGroup(part, deltaMm) {
+  const m = part.mesh;
+  const group = new THREE.Group();
+  group.name = 'ppSolidPreview';
+  group.userData.ppBrepPreview = true;
+  group.userData.partId = part.id;
+  group.userData.deltaMm = deltaMm;
+  const geom = new THREE.BufferGeometry();
+  const posArr = new Float32Array(m.positions);
+  const normArr = new Float32Array(m.normals || []);
+  geom.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  if (normArr.length === posArr.length) geom.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  else geom.computeVertexNormals();
+  geom.setAttribute('uv', new THREE.BufferAttribute(computeBoxProjectUVs(posArr, geom.getAttribute('normal').array), 2));
+  geom.setIndex(m.indices);
+  const mat = makePartMaterial(part);
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.userData.ppPreviewPart = 'solid';
+  mesh.userData.ppBrepPreview = true;
+  group.add(mesh);
+  if (m.edges && m.edges.length >= 6 && prefs.showEdges) {
+    const eGeom = new THREE.BufferGeometry();
+    eGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
+    const eMat = new THREE.LineBasicMaterial({ color: 0x1e3a8a, transparent: true, opacity: 0.85, clippingPlanes: activeClippingPlanes });
+    const edgesObj = new THREE.LineSegments(eGeom, eMat);
+    edgesObj.userData.ppPreviewPart = 'edges';
+    group.add(edgesObj);
+  }
+  return group;
+}
+
+function ppBrepShow(part, partId, deltaMm) {
+  const group = ppBrepBuildGroup(part, deltaMm);
+  // Swap: remove old preview group, hide the original part mesh + edges (once)
+  if (ppBrep.group) {
+    scene.remove(ppBrep.group);
+    ppBrep.group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+  }
+  if (ppBrep.partId !== partId) ppBrepRestoreOriginals();
+  if (typeof highlightGroup !== 'undefined' && highlightGroup.visible) { highlightGroup.visible = false; ppBrep.hidHighlights = true; }
+  const entry = partMeshes.get(partId);
+  if (entry && !ppBrep.hidden.length) {
+    for (const o of [entry.mesh, entry.edges]) {
+      if (!o) continue;
+      o._ppWasVisible = o.visible;
+      o.visible = false;
+      ppBrep.hidden.push(o);
+    }
+  }
+  scene.add(group);
+  ppBrep.group = group;
+  ppBrep.partId = partId;
+  ppBrep.shownDelta = deltaMm;
+}
+
+function ppIsPinchError(msg) {
+  const s = String(msg || '');
+  return /offset faces|closes to nothing|Invalid\(|TooLarge|cannot|Push\/Pull failed/i.test(s);
+}
+
+function ppFriendlyError(msg, deltaMm) {
+  const s = String(msg || '');
+  if (/closes to nothing|offset faces/i.test(s)) {
+    return 'That distance pinches a neighboring edge to zero — try a smaller distance.';
+  }
+  if (/below 0\.5 mm/i.test(s)) return s;
+  if (/Push\/Pull failed|Invalid\(/i.test(s)) {
+    return 'Push/Pull can\'t build that distance (' + fmtLenUnit(deltaMm) + ') on this face — try a smaller distance.';
+  }
+  return s;
+}
+
+async function ppBrepRequest(partId, facePoint, normal, deltaMm) {
+  const res = await fetch('/api/parts/' + encodeURIComponent(partId) + '/push_pull_preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ face_point: facePoint, normal, distance: deltaMm }),
+  });
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  return { ok: res.ok, status: res.status, data };
+}
+
+function schedulePpBrepPreview(drag, deltaMm) {
+  if (!drag || drag.isSketch) return;
+  // Make sure client-side live stretch never deforms the original underneath.
+  if (drag.stretch) applyLiveMeshStretch(drag.stretch, drag.normal, 0);
+  clearPpPreviewMeshOnly();
+  if (!Number.isFinite(deltaMm) || Math.abs(deltaMm) < 0.01) {
+    clearPpBrepPreview();
+    return;
+  }
+  const facePoint = (drag.hitPoint || (drag.face && drag.face.centroid) || [drag.origin.x, drag.origin.y, drag.origin.z]);
+  const normal = drag.face && drag.face.normal ? drag.face.normal : [drag.normal.x, drag.normal.y, drag.normal.z];
+  ppBrep.pending = { partId: drag.partId, facePoint: [...facePoint], normal: [...normal], deltaMm, seq: ++ppBrep.seq };
+  if (ppBrep.timer) clearTimeout(ppBrep.timer);
+  ppBrep.timer = setTimeout(ppBrepFlush, ppBrep.inflight ? 45 : 20);
+}
+
+async function ppBrepFlush() {
+  ppBrep.timer = null;
+  if (ppBrep.inflight) { ppBrep.timer = setTimeout(ppBrepFlush, 30); return; }
+  const job = ppBrep.pending;
+  if (!job) return;
+  ppBrep.pending = null;
+  ppBrep.inflight = true;
+  try {
+    const r = await ppBrepRequest(job.partId, job.facePoint, job.normal, job.deltaMm);
+    if (job.seq !== ppBrep.seq) return; // stale
+    if (r.status === 404) {
+      // Older server without preview endpoint: fall back to client prism preview
+      ppBrep.unsupported = true;
+      return;
+    }
+    if (r.ok && r.data && Array.isArray(r.data.parts)) {
+      const part = r.data.parts.find(p => p.id === job.partId);
+      if (part && part.mesh) ppBrepShow(part, job.partId, job.deltaMm);
+      ppBrep.lastGood = { ...job };
+      ppBrep.failed = null;
+      ppHidePinchWarning();
+    } else {
+      const err = (r.data && r.data.error) || ('Error ' + r.status);
+      ppBrep.failed = { ...job, error: err };
+      ppBrep.maxMm = null;
+      ppShowPinchWarning(ppFriendlyError(err, job.deltaMm), job);
+    }
+  } catch (err) {
+    // network hiccup: keep whatever preview is showing
+  } finally {
+    ppBrep.inflight = false;
+    if (ppBrep.pending && !ppBrep.timer) ppBrep.timer = setTimeout(ppBrepFlush, 15);
+  }
+}
+
+// Largest |distance| in the same direction that the kernel can build (binary search via read-only previews).
+async function ppFindMaxValidDistance(f) {
+  const sign = f.deltaMm < 0 ? -1 : 1;
+  const ok = async (d) => {
+    try { const r = await ppBrepRequest(f.partId, f.facePoint, f.normal, d); return !!(r.ok && r.data && r.data.parts); }
+    catch (_) { return false; }
+  };
+  let hi = Math.abs(f.deltaMm);
+  let lo = 0;
+  // make sure something small works; walk down if needed
+  let probe = Math.min(hi, prefs.units === 'in' ? 0.79375 : 0.5);
+  let found = false;
+  for (let i = 0; i < 12; i++) {
+    if (await ok(sign * probe)) { lo = probe; found = true; break; }
+    probe *= 0.5;
+    if (probe < 0.01) break;
+  }
+  if (!found) return null;
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (hi - lo < 0.02) break;
+    if (await ok(sign * mid)) lo = mid; else hi = mid;
+  }
+  // back off slightly so Apply is safely inside the limit
+  const back = prefs.units === 'in' ? 0.005 * MM_PER_IN : 0.05;
+  let v = lo - back;
+  if (v <= 0) v = lo * 0.98;
+  const q = prefs.units === 'in' ? MM_PER_IN / 1000 : 0.01;
+  v = Math.floor(v / q) * q;
+  if (v <= 0) v = lo;
+  return sign * v;
+}
+
+let ppPinchEl = null;
+function ppEnsurePinchEl() {
+  if (ppPinchEl) return ppPinchEl;
+  ppPinchEl = document.createElement('div');
+  ppPinchEl.id = 'pp-pinch-warning';
+  ppPinchEl.style.cssText = 'position:fixed;z-index:120;display:none;align-items:center;gap:8px;max-width:340px;padding:7px 10px;border-radius:8px;background:#fff7ed;color:#9a3412;border:1px solid #fdba74;box-shadow:0 6px 18px rgba(0,0,0,0.18);font-size:12px;font-weight:600;line-height:1.3;';
+  const txt = document.createElement('span');
+  txt.id = 'pp-pinch-text';
+  const btn = document.createElement('button');
+  btn.id = 'pp-use-max';
+  btn.type = 'button';
+  btn.textContent = 'Use Max';
+  btn.style.cssText = 'flex:none;padding:3px 9px;border-radius:6px;border:1px solid #ea580c;background:#ea580c;color:#fff;font-weight:700;cursor:pointer;';
+  btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); ppUseMax(); });
+  ppPinchEl.appendChild(txt);
+  ppPinchEl.appendChild(btn);
+  document.body.appendChild(ppPinchEl);
+  return ppPinchEl;
+}
+
+function ppShowPinchWarning(text, job, withApply = false) {
+  const el = ppEnsurePinchEl();
+  el.querySelector('#pp-pinch-text').textContent = text;
+  const btn = el.querySelector('#pp-use-max');
+  btn.textContent = 'Use Max';
+  btn.disabled = false;
+  el.dataset.apply = withApply ? '1' : '';
+  el.style.display = 'flex';
+  const hud = document.getElementById('hud-pushpull');
+  let placed = false;
+  if (hud && !hud.classList.contains('hidden')) {
+    const r = hud.getBoundingClientRect();
+    el.style.left = r.left + 'px';
+    el.style.top = (r.bottom + 8) + 'px';
+    placed = true;
+  }
+  if (!placed) {
+    const vp = viewportEl.getBoundingClientRect();
+    el.style.left = (vp.left + vp.width / 2 - 150) + 'px';
+    el.style.top = (vp.bottom - 90) + 'px';
+  }
+  ppPinchEl._job = job;
+}
+
+function ppHidePinchWarning() {
+  if (ppPinchEl) ppPinchEl.style.display = 'none';
+}
+
+async function ppUseMax() {
+  const f = ppBrep.failed;
+  if (!f) return;
+  const btn = ppPinchEl?.querySelector('#pp-use-max');
+  if (btn) { btn.textContent = 'Finding…'; btn.disabled = true; }
+  const maxD = await ppFindMaxValidDistance(f);
+  if (maxD == null) {
+    if (btn) { btn.textContent = 'Use Max'; btn.disabled = false; }
+    ppShowPinchWarning('No smaller distance works on this face.', f);
+    return;
+  }
+  ppBrep.maxMm = maxD;
+  const applyNow = ppPinchEl?.dataset.apply === '1' || !ppDrag;
+  if (ppDrag) {
+    ppDrag.deltaMm = maxD;
+    ppDrag.wheelDeltaMm = maxD;
+    ppDrag.upTo = null;
+    ppDrag.upToRef = null;
+    ppClearUpToVisual();
+    ppApplyDeltaToPreview(ppDrag, null, null);
+  } else {
+    ppDistInput.value = fmtLen(maxD);
+  }
+  if (applyNow) {
+    ppHidePinchWarning();
+    const ok = await ppApplyFaceDistance(f, maxD);
+    if (ok) {
+      selectedFace = null;
+      selectedFaces = [];
+      hideHuds();
+      refreshHighlights();
+      showToast('Push / Pull ' + (maxD >= 0 ? '+' : '') + fmtLenUnit(maxD) + ' (max)');
+    }
+  } else {
+    ppHidePinchWarning();
+    showToast('Set to max valid distance ' + (maxD >= 0 ? '+' : '') + fmtLenUnit(maxD) + ' — press Enter or Apply');
+  }
+}
+
+// Apply a face Push/Pull with friendly error handling. Returns response or null.
+async function ppApplyFaceDistance(f, distMm) {
+  let res, data = null;
+  try {
+    res = await fetch('/api/parts/' + encodeURIComponent(f.partId) + '/push_pull', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ face_point: f.facePoint, normal: f.normal, distance: distMm }),
+    });
+    data = await res.json();
+  } catch (err) {
+    showToast('Connection error: ' + err.message, true);
+    return null;
+  }
+  if (!res.ok) {
+    const err = (data && data.error) || ('Error ' + res.status);
+    if (ppIsPinchError(err)) {
+      ppBrep.failed = { partId: f.partId, facePoint: [...f.facePoint], normal: [...f.normal], deltaMm: distMm, error: err };
+      ppShowPinchWarning(ppFriendlyError(err, distMm), ppBrep.failed, true);
+    } else {
+      showToast(err, true);
+    }
+    return null;
+  }
+  if (data.state) applyState(data.state, data.id || (data.ids && data.ids[0]) || null);
+  else if (data.parts) applyState(data);
+  ppBrep.failed = null;
+  ppHidePinchWarning();
+  return data;
+}
+
+function clearPpPreviewMeshOnly() {
+  if (ppPreviewMesh) {
+    scene.remove(ppPreviewMesh);
+    const disposeObj = (o) => {
+      o.geometry?.dispose();
+      if (Array.isArray(o.material)) o.material.forEach(m => m?.dispose());
+      else o.material?.dispose();
+    };
+    disposeObj(ppPreviewMesh);
+    ppPreviewMesh.traverse?.((o) => { if (o !== ppPreviewMesh) disposeObj(o); });
+    ppPreviewMesh = null;
+  }
 }
 
 function estimateTargetThickness(partId, normal) {
@@ -3572,8 +3981,12 @@ function ppApplyDeltaToPreview(drag, e, labelPrefix) {
     } else tag = ' · Join';
     ppDragBadge.style.background = (ppMode === 'cut' || (deltaMm < 0 && (drag.sketch.targetPartId || ppMode === 'auto'))) && !drag.ctrlNew && ppMode !== 'new' && ppMode !== 'join' ? '#ef4444' : (drag.ctrlNew ? '#2563eb' : '#10b981');
   } else {
-    if (drag.stretch && !drag.ctrlNew) applyLiveMeshStretch(drag.stretch, drag.normal, deltaMm);
-    if (!drag.isRadialCylinder) buildDragPreview(drag.partId, drag.faceIndex, drag.normal, deltaMm);
+    if (drag.ctrlNew && !drag.isRadialCylinder) {
+      clearPpBrepPreview();
+      buildDragPreview(drag.partId, drag.faceIndex, drag.normal, deltaMm);
+    } else {
+      schedulePpBrepPreview(drag, deltaMm);
+    }
     tag = drag.isRadialCylinder ? ' · Radius' : (drag.ctrlNew ? ' · New Part' : '');
     ppDragBadge.style.background = drag.ctrlNew ? '#2563eb' : (deltaMm >= 0 ? '#10b981' : '#ef4444');
   }
@@ -3683,14 +4096,18 @@ async function ppCommitDrag(drag) {
   const resolvedLink = drag.upToRef ? upToResolveTargetFace(drag, drag.upToRef) : null;
   const dispVal = toDisplay(drag.deltaMm);
   const dispStr = prefs.units === 'in' ? dispVal.toFixed(3) : dispVal.toFixed(1);
-  const ok = await apiCall('/api/parts/' + drag.partId + '/push_pull', {
-    method: 'POST',
-    body: {
-      face_point: drag.hitPoint || drag.face.centroid,
-      normal: drag.face.normal,
-      distance: drag.deltaMm,
-    },
-  });
+  const ok = await ppApplyFaceDistance({
+    partId: drag.partId,
+    facePoint: drag.hitPoint || drag.face.centroid,
+    normal: drag.face.normal,
+  }, drag.deltaMm);
+  if (!ok) {
+    // Keep the face selected so the inline Use Max button can finish the job.
+    selectedFace = { partId: drag.partId, faceIndex: drag.faceIndex, face: drag.face, hitPoint: drag.hitPoint };
+    selectedFaces = [selectedFace];
+    ppDistInput.value = fmtLen(drag.deltaMm);
+    if (drag.face) openPushPullHud(selectedFace);
+  }
   if (ok) {
     selectedFace = null;
     hideHuds();
@@ -6173,8 +6590,14 @@ ppDistInput.addEventListener('input', () => {
     ppDrag.upTo = null;
     ppDrag.upToRef = null;
     ppClearUpToVisual();
-    if (ppDrag.stretch && !ppDrag.ctrlNew) applyLiveMeshStretch(ppDrag.stretch, ppDrag.normal, d);
-    if (!ppDrag.isRadialCylinder && !ppDrag.isSketch) buildDragPreview(ppDrag.partId, ppDrag.faceIndex, ppDrag.normal, d);
+    if (!ppDrag.isSketch) {
+      if (ppDrag.ctrlNew && !ppDrag.isRadialCylinder) {
+        clearPpBrepPreview();
+        buildDragPreview(ppDrag.partId, ppDrag.faceIndex, ppDrag.normal, d);
+      } else {
+        schedulePpBrepPreview(ppDrag, d);
+      }
+    }
     else if (ppDrag.isSketch) buildSketchExtrudePreview(ppDrag.sketch, d, ppDrag.ctrlNew);
     updatePushPullGizmo();
   }
@@ -6213,14 +6636,11 @@ async function applyPushPull() {
     }
   }
   const resolvedLink = (activeDrag && activeDrag.upToRef) ? upToResolveTargetFace(activeDrag, activeDrag.upToRef) : null;
-  const ok = await apiCall(`/api/parts/${faceSel.partId}/push_pull`, {
-    method: 'POST',
-    body: {
-      face_point: faceSel.hitPoint || faceSel.face.centroid,
-      normal: faceSel.face.normal,
-      distance: distMm,
-    },
-  });
+  const ok = await ppApplyFaceDistance({
+    partId: faceSel.partId,
+    facePoint: faceSel.hitPoint || faceSel.face.centroid,
+    normal: faceSel.face.normal,
+  }, distMm);
   if (ok) {
     selectedFace = null;
     hideHuds();
