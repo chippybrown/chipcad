@@ -32,6 +32,11 @@ body { display: flex; flex-direction: column; }
   font-weight: 700; font-size: 15px; color: var(--accent);
   padding-right: 4px; letter-spacing: -0.01em;
 }
+/* CC-105: milled-chip ChipCAD logo in the top-left brand */
+.brand .brand-icon {
+  width: 22px; height: 22px; flex: 0 0 22px; display: block;
+  object-fit: contain; pointer-events: none;
+}
 .tb-sep { width: 1px; height: 24px; background: var(--border); margin: 0 2px; }
 .tb-group { display: flex; align-items: center; gap: 4px; }
 .tb-spacer { flex: 1; }
