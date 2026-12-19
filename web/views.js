@@ -590,6 +590,7 @@ function init(C) {
       hideBack: view.hideBack,
       grid: gridOn(),
       axes: axesOn(),
+      section: window.ChipCADSection ? window.ChipCADSection.capture() : undefined,
     };
   }
 
@@ -658,6 +659,8 @@ function init(C) {
     if (typeof v.grid === 'boolean' && v.grid !== gridOn()) document.getElementById('toggle-grid')?.click();
     if (typeof v.axes === 'boolean' && v.axes !== axesOn()) document.getElementById('toggle-axes')?.click();
     persistLocal(); syncUi();
+    if (v.section && window.ChipCADSection) { try { window.ChipCADSection.restore(v.section); } catch (_) {} }
+    else if (!v.section && window.ChipCADSection && window.ChipCADSection.getState().enabled) { try { window.ChipCADSection.setEnabled(false); } catch (_) {} }
     if (v.camera && Array.isArray(v.camera.position) && Array.isArray(v.camera.target)) {
       animateCamera(new THREE.Vector3().fromArray(v.camera.position), new THREE.Vector3().fromArray(v.camera.target),
         Array.isArray(v.camera.up) ? new THREE.Vector3().fromArray(v.camera.up) : new THREE.Vector3(0, 0, 1));
