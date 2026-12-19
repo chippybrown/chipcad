@@ -1734,6 +1734,32 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu .cc71-sep { b
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu .cc71-head { color: var(--muted); }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu button.cc71-danger { color: #f87171; }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu button.cc71-danger:hover { background: rgba(248,113,113,0.18); }
+/* ---- CC-75: compact right-click Push/Pull options menu ---- */
+.ctx-menu.cc75-pp-menu {
+  min-width: 186px; width: 200px; max-width: 214px;
+}
+.cc75-pp-menu button {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.cc75-pp-menu .cc75-lbl {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cc75-pp-menu .cc75-chk {
+  flex: 0 0 auto; font-size: 11px; font-weight: 700; color: #2563eb; min-width: 12px; text-align: right;
+}
+.cc75-pp-menu button.cc75-active {
+  background: rgba(37, 99, 235, 0.10); font-weight: 600;
+}
+.cc75-pp-menu button.cc75-primary {
+  color: #15803d; font-weight: 600;
+}
+.cc75-pp-menu button.cc75-primary:hover {
+  background: #dcfce7;
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc75-pp-menu .cc75-chk { color: #60a5fa; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc75-pp-menu button.cc75-active { background: rgba(96, 165, 250, 0.18); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc75-pp-menu button.cc75-primary { color: #4ade80; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc75-pp-menu button.cc75-primary:hover { background: rgba(74, 222, 128, 0.16); }
 /* ---- Compact single-line Part Steps ---- */
 .hist-row { padding: 4px 8px; margin-bottom: 3px; border-radius: 5px; min-height: 26px; box-sizing: border-box; }
 .hist-row-head { gap: 6px; font-size: 12px; line-height: 18px; min-height: 18px; flex-wrap: nowrap; }

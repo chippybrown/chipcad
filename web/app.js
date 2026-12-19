@@ -1150,6 +1150,7 @@ let selectedPartId = null;
 // 'select' | 'rect' | 'circle' | 'push_pull' | 'move' | 'rotate' | 'tape' | 'dim' | 'paint'
 let activeTool = 'push_pull';
 let ppMode = 'auto';          // 'auto' | 'join' | 'cut' | 'new'
+let ppBidirectional = false;  // CC-75: symmetric ±dist extrusion
 let hoveredFace = null;       // { partId, faceIndex }
 let selectedFace = null;      // { partId, faceIndex, face }
 let activeSketch = null;      // placed 2D rect/circle awaiting push/pull
@@ -3030,9 +3031,12 @@ function buildSketchExtrudePreview(sk, deltaMm, isNew) {
   clearPpPreview();
   if (Math.abs(deltaMm) < 0.05) return;
   let geom;
-  const h = Math.abs(deltaMm);
+  const bi = !!ppBidirectional;
+  const absD = Math.abs(deltaMm);
+  const h = bi ? absD * 2 : absD;
   const [cu, cv] = sketchCentroidUV(sk);
-  const color = deltaMm < 0 && sk.targetPartId && !isNew ? 0xef4444 : (isNew ? 0x2563eb : 0x10b981);
+  const isCut = (ppMode === 'cut' || (!bi && deltaMm < 0 && sk.targetPartId && ppMode === 'auto')) && !isNew && ppMode !== 'new' && ppMode !== 'join';
+  const color = isCut ? 0xef4444 : (isNew || ppMode === 'new' ? 0x2563eb : 0x10b981);
   const mat = new THREE.MeshStandardMaterial({
     color,
     transparent: true,
@@ -3050,7 +3054,7 @@ function buildSketchExtrudePreview(sk, deltaMm, isNew) {
     ppPreviewMesh.position.copy(sk.planeOrigin)
       .addScaledVector(sk.uAxis, cu)
       .addScaledVector(sk.vAxis, cv)
-      .addScaledVector(sk.normal, deltaMm * 0.5);
+      .addScaledVector(sk.normal, bi ? 0 : deltaMm * 0.5);
   } else if (sk.kind === 'circle') {
     geom = new THREE.CylinderGeometry(sk.radius, sk.radius, h, 36);
     geom.rotateX(Math.PI / 2);
@@ -3060,7 +3064,7 @@ function buildSketchExtrudePreview(sk, deltaMm, isNew) {
     ppPreviewMesh.position.copy(sk.planeOrigin)
       .addScaledVector(sk.uAxis, cu)
       .addScaledVector(sk.vAxis, cv)
-      .addScaledVector(sk.normal, deltaMm * 0.5);
+      .addScaledVector(sk.normal, bi ? 0 : deltaMm * 0.5);
   } else {
     const uvPts = sampleSketchOutlineUV(sk);
     if (uvPts.length < 3) return;
@@ -3070,9 +3074,107 @@ function buildSketchExtrudePreview(sk, deltaMm, isNew) {
     const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
     ppPreviewMesh.quaternion.setFromRotationMatrix(m);
     ppPreviewMesh.position.copy(sk.planeOrigin)
-      .addScaledVector(sk.normal, deltaMm < 0 ? deltaMm : 0);
+      .addScaledVector(sk.normal, bi ? -absD : (deltaMm < 0 ? deltaMm : 0));
   }
+  ppPreviewMesh.userData.bidirectional = bi;
   ppPreviewMesh.renderOrder = 940;
+  scene.add(ppPreviewMesh);
+}
+
+function ppFindOppositeFace(partId, normalArr) {
+  const part = appState?.parts.find(p => p.id === partId);
+  if (!part || !part.faces || !normalArr) return null;
+  const n = new THREE.Vector3(normalArr[0], normalArr[1], normalArr[2]).normalize();
+  let best = null, bestCoord = Infinity;
+  for (let i = 0; i < part.faces.length; i++) {
+    const f = part.faces[i];
+    if (!f.normal || !f.centroid) continue;
+    const fn = new THREE.Vector3(f.normal[0], f.normal[1], f.normal[2]).normalize();
+    if (fn.dot(n) > -0.98) continue;
+    const c = f.centroid[0] * n.x + f.centroid[1] * n.y + f.centroid[2] * n.z;
+    if (c < bestCoord) { bestCoord = c; best = { faceIndex: i, face: f }; }
+  }
+  return best;
+}
+
+function buildBidirectionalFacePreview(partId, faceIndex, normal, deltaMm) {
+  clearPpPreview();
+  if (!Number.isFinite(deltaMm) || Math.abs(deltaMm) <= 0.01) return;
+  const entry = partMeshes.get(partId);
+  if (!entry) return;
+  const group = new THREE.Group();
+  group.name = 'ppBidirectionalPreview';
+  group.userData.bidirectional = true;
+  const addHalf = (fIdx, dir, dMm) => {
+    const { triFaces, positions, indices } = entry;
+    const tris = [], edgeMap = new Map();
+    const ptKey = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+    for (let t = 0; t < triFaces.length; t++) {
+      if (triFaces[t] !== fIdx) continue;
+      const v = [];
+      for (let k = 0; k < 3; k++) {
+        const vi = indices[t * 3 + k] * 3;
+        v.push([positions[vi], positions[vi + 1], positions[vi + 2]]);
+      }
+      tris.push(v);
+      for (let k = 0; k < 3; k++) {
+        const a = v[k], b = v[(k + 1) % 3];
+        const ka = ptKey(...a), kb = ptKey(...b);
+        if (ka === kb) continue;
+        const ek = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+        const rec = edgeMap.get(ek);
+        if (rec) rec.count++; else edgeMap.set(ek, { count: 1, a, b });
+      }
+    }
+    if (!tris.length) return;
+    const dx = dir.x * dMm, dy = dir.y * dMm, dz = dir.z * dMm;
+    const verts = [], lines = [];
+    const push = (p, off) => verts.push(p[0] + (off ? dx : 0), p[1] + (off ? dy : 0), p[2] + (off ? dz : 0));
+    const pushL = (p, q, op, oq) => {
+      lines.push(p[0] + (op ? dx : 0), p[1] + (op ? dy : 0), p[2] + (op ? dz : 0));
+      lines.push(q[0] + (oq ? dx : 0), q[1] + (oq ? dy : 0), q[2] + (oq ? dz : 0));
+    };
+    for (const [a, b, c] of tris) {
+      push(a, false); push(b, false); push(c, false);
+      push(a, true); push(c, true); push(b, true);
+    }
+    for (const rec of edgeMap.values()) {
+      if (rec.count !== 1) continue;
+      const { a, b } = rec;
+      push(a, false); push(b, false); push(b, true);
+      push(a, false); push(b, true); push(a, true);
+      pushL(a, b, false, false); pushL(a, b, true, true);
+      pushL(a, a, false, true); pushL(b, b, false, true);
+    }
+    const color = dMm >= 0 ? 0x10b981 : 0xef4444;
+    const edgeColor = dMm >= 0 ? 0x065f46 : 0x991b1b;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    g.computeVertexNormals();
+    const solid = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+      color, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false,
+      roughness: 0.6, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    }));
+    solid.renderOrder = 940;
+    group.add(solid);
+    if (lines.length) {
+      const lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+      const ls = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: 0.95, depthTest: false }));
+      ls.renderOrder = 945;
+      group.add(ls);
+    }
+  };
+  addHalf(faceIndex, normal, deltaMm);
+  const opp = ppFindOppositeFace(partId, [normal.x, normal.y, normal.z]);
+  if (opp && opp.faceIndex !== faceIndex && opp.face && opp.face.normal) {
+    const oppN = new THREE.Vector3(...opp.face.normal).normalize();
+    addHalf(opp.faceIndex, oppN, deltaMm);
+  } else {
+    addHalf(faceIndex, normal, -deltaMm);
+  }
+  group.renderOrder = 940;
+  ppPreviewMesh = group;
   scene.add(ppPreviewMesh);
 }
 
@@ -3597,13 +3699,22 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
     if (Math.abs(deltaMm) >= thick - 0.25) through = true;
   }
   if (mode === 'cut' && ppThroughInput && ppThroughInput.checked) through = true;
+  const bi = !!ppBidirectional && !through;
+  let extrudeOrigin = sk.planeOrigin;
+  let extrudeDist = deltaMm;
+  if (bi) {
+    const absD = Math.abs(deltaMm);
+    extrudeOrigin = sk.planeOrigin.clone().addScaledVector(sk.normal, -absD);
+    extrudeDist = absD * 2;
+    if (mode === 'auto' && sk.targetPartId) mode = deltaMm < 0 ? 'cut' : 'add';
+  }
   const body = {
     shape: sk.kind,
-    plane_origin: [sk.planeOrigin.x, sk.planeOrigin.y, sk.planeOrigin.z],
+    plane_origin: [extrudeOrigin.x, extrudeOrigin.y, extrudeOrigin.z],
     u_axis: [sk.uAxis.x, sk.uAxis.y, sk.uAxis.z],
     v_axis: [sk.vAxis.x, sk.vAxis.y, sk.vAxis.z],
     normal: [sk.normal.x, sk.normal.y, sk.normal.z],
-    distance: deltaMm,
+    distance: extrudeDist,
     mode,
     target_part_id: sk.targetPartId || null,
     through,
@@ -3621,6 +3732,7 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
   const before = appState ? appState.parts.length : 0;
   const ok = await apiCall('/api/sketch/extrude', { method: 'POST', body });
   if (ok) {
+    ppBidirectional = false;
     clearActiveSketch();
     hideHuds();
     const after = appState ? appState.parts.length : 0;
@@ -3628,7 +3740,7 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
     if (mode === 'new' || (mode === 'auto' && after > before)) verb = 'New part';
     else if (mode === 'cut' || mode === 'auto') verb = through ? 'Cut through' : 'Cut';
     else verb = 'Joined';
-    showToast(`${verb} (${deltaMm >= 0 ? '+' : ''}${fmtLenUnit(deltaMm)})`);
+    showToast(bi ? `${verb} symmetric (±${fmtLenUnit(Math.abs(deltaMm))})` : `${verb} (${deltaMm >= 0 ? '+' : ''}${fmtLenUnit(deltaMm)})`);
   }
   return ok;
 }
@@ -3900,27 +4012,31 @@ function ppFindUpToRef(e, drag) {
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
   if (mx < 0 || my < 0 || mx > rect.width || my > rect.height) return null;
   const refs = drag.refs;
-  let best = null, bd = 12;
-  for (const ep of refs.eps) {
-    const sc = ppScreenOf(ep.pos, rect); if (!sc) continue;
-    const d = Math.hypot(sc.x - mx, sc.y - my);
-    if (d < bd) { bd = d; best = { kind: 'Vertex', pos: ep.pos.clone(), partId: ep.partId || null }; }
+  const pm = drag.pickMode || null; // null | 'surface' | 'point'
+  if (pm !== 'surface') {
+    let best = null, bd = pm === 'point' ? 18 : 12;
+    for (const ep of refs.eps) {
+      const sc = ppScreenOf(ep.pos, rect); if (!sc) continue;
+      const d = Math.hypot(sc.x - mx, sc.y - my);
+      if (d < bd) { bd = d; best = { kind: pm === 'point' ? 'Corner' : 'Vertex', pos: ep.pos.clone(), partId: ep.partId || null }; }
+    }
+    if (best) return best;
+    bd = pm === 'point' ? 16 : 11;
+    for (const mp of refs.mids) {
+      const sc = ppScreenOf(mp.pos, rect); if (!sc) continue;
+      const d = Math.hypot(sc.x - mx, sc.y - my);
+      if (d < bd) { bd = d; best = { kind: 'Midpoint', pos: mp.pos.clone(), partId: mp.partId || null }; }
+    }
+    if (best) return best;
+    if (pm === 'point') return null;
+    bd = 8;
+    for (const s of refs.segs) {
+      const sa = ppScreenOf(s.a, rect), sb = ppScreenOf(s.b, rect); if (!sa || !sb) continue;
+      const r = ppSegScreenDist(mx, my, sa, sb);
+      if (r.dist < bd) { bd = r.dist; best = { kind: 'Edge', pos: s.a.clone().lerp(s.b, r.t), partId: s.partId || null }; }
+    }
+    if (best) return best;
   }
-  if (best) return best;
-  bd = 11;
-  for (const mp of refs.mids) {
-    const sc = ppScreenOf(mp.pos, rect); if (!sc) continue;
-    const d = Math.hypot(sc.x - mx, sc.y - my);
-    if (d < bd) { bd = d; best = { kind: 'Midpoint', pos: mp.pos.clone(), partId: mp.partId || null }; }
-  }
-  if (best) return best;
-  bd = 8;
-  for (const s of refs.segs) {
-    const sa = ppScreenOf(s.a, rect), sb = ppScreenOf(s.b, rect); if (!sa || !sb) continue;
-    const r = ppSegScreenDist(mx, my, sa, sb);
-    if (r.dist < bd) { bd = r.dist; best = { kind: 'Edge', pos: s.a.clone().lerp(s.b, r.t), partId: s.partId || null }; }
-  }
-  if (best) return best;
   const fh = ppWithOriginalGeometry(drag, () => pickFaceAtEvent(e));
   if (fh && fh.point) {
     if (!drag.isSketch && fh.partId === drag.partId && fh.faceIndex === drag.faceIndex) return null;
@@ -4013,18 +4129,24 @@ function ppApplyDeltaToPreview(drag, e, labelPrefix) {
     } else tag = ' · Join';
     ppDragBadge.style.background = (ppMode === 'cut' || (deltaMm < 0 && (drag.sketch.targetPartId || ppMode === 'auto'))) && !drag.ctrlNew && ppMode !== 'new' && ppMode !== 'join' ? '#ef4444' : (drag.ctrlNew ? '#2563eb' : '#10b981');
   } else {
-    if (drag.ctrlNew && !drag.isRadialCylinder) {
+    if (ppBidirectional && !drag.isRadialCylinder) {
+      clearPpBrepPreview();
+      buildBidirectionalFacePreview(drag.partId, drag.faceIndex, drag.normal, deltaMm);
+    } else if ((drag.ctrlNew || drag.throughAll) && !drag.isRadialCylinder) {
       clearPpBrepPreview();
       buildDragPreview(drag.partId, drag.faceIndex, drag.normal, deltaMm);
     } else {
       schedulePpBrepPreview(drag, deltaMm);
     }
-    tag = drag.isRadialCylinder ? ' · Radius' : (drag.ctrlNew ? ' · New Part' : '');
-    ppDragBadge.style.background = drag.ctrlNew ? '#2563eb' : (deltaMm >= 0 ? '#10b981' : '#ef4444');
+    tag = drag.isRadialCylinder ? ' · Radius' : (ppBidirectional ? ' · Bidirectional' : (drag.throughAll ? ' · Through All' : (drag.ctrlNew ? ' · New Part' : '')));
+    ppDragBadge.style.background = drag.ctrlNew ? '#2563eb' : (drag.throughAll || ppMode === 'cut' ? '#ef4444' : (deltaMm >= 0 ? '#10b981' : '#ef4444'));
   }
   if (labelPrefix) {
     ppDragBadge.textContent = labelPrefix + ' (' + ppFmtDelta(deltaMm) + ' ' + prefs.units + ')';
-    ppDragBadge.style.background = '#d97706';
+    ppDragBadge.style.background = drag.throughAll ? '#ef4444' : '#d97706';
+  } else if (ppBidirectional) {
+    const absDisp = prefs.units === 'in' ? toDisplay(Math.abs(deltaMm)).toFixed(3) : toDisplay(Math.abs(deltaMm)).toFixed(1);
+    ppDragBadge.textContent = '±' + absDisp + ' ' + prefs.units + (drag.isSketch ? tag + ' · Bidirectional' : tag);
   } else {
     ppDragBadge.textContent = ppFmtDelta(deltaMm) + ' ' + prefs.units + tag;
   }
@@ -4128,6 +4250,8 @@ async function ppCommitDrag(drag) {
     }
   }
   const resolvedLink = drag.upToRef ? upToResolveTargetFace(drag, drag.upToRef) : null;
+  const bi = !!ppBidirectional && !drag.isRadialCylinder;
+  const opp = bi && drag.face && drag.face.normal ? ppFindOppositeFace(drag.partId, drag.face.normal) : null;
   const dispVal = toDisplay(drag.deltaMm);
   const dispStr = prefs.units === 'in' ? dispVal.toFixed(3) : dispVal.toFixed(1);
   const ok = await ppApplyFaceDistance({
@@ -4143,9 +4267,20 @@ async function ppCommitDrag(drag) {
     if (drag.face) openPushPullHud(selectedFace);
   }
   if (ok) {
+    let biApplied = false;
+    if (bi && opp && opp.face && opp.face.normal) {
+      biApplied = await ppApplyFaceDistance({
+        partId: drag.partId,
+        facePoint: opp.face.centroid,
+        normal: opp.face.normal,
+      }, drag.deltaMm);
+    }
+    ppBidirectional = false;
     selectedFace = null;
     hideHuds();
-    showToast('Push / Pull ' + (drag.deltaMm >= 0 ? '+' : '') + dispStr + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : ''));
+    showToast(biApplied
+      ? 'Push / Pull symmetric ±' + Math.abs(dispVal).toFixed(prefs.units === 'in' ? 3 : 1) + ' ' + prefs.units
+      : 'Push / Pull ' + (drag.deltaMm >= 0 ? '+' : '') + dispStr + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : ''));
     if (drag.face && drag.face.normal && !drag.isRadialCylinder) {
       if (resolvedLink) {
         recordUpToLink(drag.partId, drag.face.normal, resolvedLink.targetPartId, resolvedLink.targetNormal);
@@ -4172,6 +4307,7 @@ function ppCancelDrag(clearSelection = false) {
     ppClearUpToVisual();
   }
   if (clearSelection) {
+    ppBidirectional = false;
     selectedFace = null;
     clearActiveSketch();
     hideHuds();
@@ -4195,6 +4331,14 @@ function ppStartWheelMode(tgt, e) {
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  if (ctxMenuEl) {
+    // Clicking outside the open Push/Pull right-click menu dismisses it without committing/cancelling Push/Pull
+    closePartContextMenu();
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
+    return;
+  }
   const tgt = getActivePpTarget();
   if (ppGizmoGroup.visible && tgt) {
     const rect = renderer.domElement.getBoundingClientRect();
@@ -4222,7 +4366,62 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
       return;
     }
   }
+<<<<<<< ours
   // Click-away auto-apply and Up To commit are handled on clean pointerup (< 5px) so orbit drags never auto-apply Push/Pull
+=======
+  if (ppDrag && ppDrag.sticky && !ppDrag.draggingArrow) {
+    if (ppDrag.pickMode === 'point' || ppDrag.pickMode === 'surface') {
+      const ref = ppFindUpToRef(e, ppDrag);
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
+      if (ref) {
+        const d = ppUpToDistance(ppDrag, ref);
+        if (Number.isFinite(d)) {
+          const snapped = Math.round(d * 1e6) / 1e6;
+          ppDrag.deltaMm = snapped;
+          ppDrag.wheelDeltaMm = snapped;
+          ppDrag.upTo = 'Up to ' + ref.kind;
+          ppDrag.upToRef = ref;
+          const modeWas = ppDrag.pickMode;
+          ppDrag.pickMode = null;
+          ppApplyDeltaToPreview(ppDrag, e, ppDrag.upTo);
+          ppDrawUpToVisual(ppDrag, ref);
+          showToast((modeWas === 'surface' ? 'Up To Surface' : 'Up To ' + ref.kind) + ': ' + ppFmtDelta(snapped) + ' ' + prefs.units);
+          ppStickyHint(ppDrag);
+        }
+      } else {
+        ppDrag.pickMode = null;
+        ppStickyHint(ppDrag);
+      }
+      return;
+    }
+    const ref = ppFindUpToRef(e, ppDrag);
+    if (ref) {
+      const d = ppUpToDistance(ppDrag, ref);
+      if (Number.isFinite(d)) {
+        ppDrag.deltaMm = Math.round(d * 1e6) / 1e6;
+        ppDrag.upTo = 'Up to ' + ref.kind;
+        ppDrag.upToRef = ref;
+      }
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
+      const drag = ppDrag;
+      ppCommitDrag(drag);
+      return;
+    }
+    if (Math.abs(ppDrag.deltaMm) >= 0.05) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      ppSuppressNextClick = true; setTimeout(() => { ppSuppressNextClick = false; }, 120);
+      const drag = ppDrag;
+      ppCommitDrag(drag);
+      return;
+    }
+    ppCancelDrag(false);
+  }
+>>>>>>> theirs
 }, true);
 
 window.addEventListener('pointermove', (e) => {
@@ -4274,10 +4473,20 @@ window.addEventListener('wheel', (e) => {
 }, { passive: false, capture: true });
 
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && ctxMenuEl) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    closePartContextMenu();
+    return;
+  }
   if (!ppDrag) return;
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
   if (e.key === 'Escape') {
     e.preventDefault(); e.stopImmediatePropagation();
+    if (ppDrag.pickMode) {
+      ppDrag.pickMode = null;
+      ppStickyHint(ppDrag);
+      return;
+    }
     ppCancelDrag(true);
     statusHintEl.textContent = 'Push/Pull cancelled.';
   } else if (e.key === 'Enter' && ppDrag.sticky && !vcbBuffer.length) {
@@ -4295,6 +4504,11 @@ window.ChipCADPP = {
   getUpTo: () => (ppDrag ? ppDrag.upTo : null),
   getBadge: () => ppDragBadge.textContent,
   getUpToLinks: () => upToLinks.map(l => ({ ...l })),
+  isBidirectional: () => !!ppBidirectional,
+  isThroughAll: () => ppIsThroughAllActive(),
+  getPickMode: () => (ppDrag ? ppDrag.pickMode || null : null),
+  getMode: () => ppMode,
+  getRefs: () => (ppDrag && ppDrag.refs ? { eps: ppDrag.refs.eps.length, mids: ppDrag.refs.mids.length } : null),
 };
 // ==== end CC-63 ====
 
@@ -6953,7 +7167,34 @@ function syncPpModeUi() {
   document.querySelectorAll('[data-ppmode]').forEach(b => b.classList.toggle('active', b.dataset.ppmode === ppMode));
 }
 
+function ppSyncNormalTag() {
+  if (!ppNormalTag) return;
+  let base = '';
+  if (activeSketch && activeSketch.normal) base = normalLabel([activeSketch.normal.x, activeSketch.normal.y, activeSketch.normal.z]);
+  else if (selectedFace) base = selectedFace.isRadialCylinder ? 'Radius' : normalLabel(selectedFace.face.normal);
+  else return;
+  ppNormalTag.textContent = ppBidirectional ? base + ' · ±' : base;
+}
+
+function ppSetMode(mode) {
+  ppMode = mode;
+  syncPpModeUi();
+  if (activeSketch && ppThroughRow) {
+    if (activeSketch.targetPartId || ppMode === 'cut') ppThroughRow.classList.remove('hidden');
+    else ppThroughRow.classList.add('hidden');
+  }
+  if (ppDrag) {
+    ppDrag.ctrlNew = !ppDrag.isRadialCylinder && ppMode === 'new';
+    if (ppMode !== 'cut') {
+      ppDrag.throughAll = false;
+      if (ppThroughInput) ppThroughInput.checked = false;
+    }
+    if (Math.abs(ppDrag.deltaMm) >= 0.05) ppApplyDeltaToPreview(ppDrag, null, null);
+  }
+}
+
 function openPushPullHud(sel) {
+  ppBidirectional = false;
   ppHudTitle.textContent = sel.isRadialCylinder ? 'Push / Pull Radius' : 'Push / Pull Face';
   ppNormalTag.textContent = sel.isRadialCylinder ? 'Radius' : normalLabel(sel.face.normal);
   ppDistInput.value = fmtLen(0);
@@ -6964,6 +7205,7 @@ function openPushPullHud(sel) {
 }
 
 function openPushPullHudForSketch(sk) {
+  ppBidirectional = false;
   ppHudTitle.textContent = sk.kind === 'rect' ? 'Push / Pull Rect' : sk.kind === 'circle' ? 'Push / Pull Circle' : 'Push / Pull Profile';
   ppNormalTag.textContent = normalLabel([sk.normal.x, sk.normal.y, sk.normal.z]);
   ppDistInput.value = fmtLen(0);
@@ -6975,7 +7217,7 @@ function openPushPullHudForSketch(sk) {
 }
 
 document.querySelectorAll('[data-ppmode]').forEach(btn => {
-  btn.onclick = () => { ppMode = btn.dataset.ppmode; syncPpModeUi(); };
+  btn.onclick = () => { ppSetMode(btn.dataset.ppmode); };
 });
 
 ppDistInput.addEventListener('keydown', (e) => {
@@ -7038,15 +7280,26 @@ async function applyPushPull() {
     }
   }
   const resolvedLink = (activeDrag && activeDrag.upToRef) ? upToResolveTargetFace(activeDrag, activeDrag.upToRef) : null;
+  const bi = !!ppBidirectional && !faceSel.isRadialCylinder;
+  const opp = bi && faceSel.face && faceSel.face.normal ? ppFindOppositeFace(faceSel.partId, faceSel.face.normal) : null;
   const ok = await ppApplyFaceDistance({
     partId: faceSel.partId,
     facePoint: faceSel.hitPoint || faceSel.face.centroid,
     normal: faceSel.face.normal,
   }, distMm);
   if (ok) {
+    let biApplied = false;
+    if (bi && opp && opp.face && opp.face.normal) {
+      biApplied = await ppApplyFaceDistance({
+        partId: faceSel.partId,
+        facePoint: opp.face.centroid,
+        normal: opp.face.normal,
+      }, distMm);
+    }
+    ppBidirectional = false;
     selectedFace = null;
     hideHuds();
-    showToast(`Push / Pull ${distMm > 0 ? '+' : ''}${fmtLenUnit(distMm)}`);
+    showToast(biApplied ? `Push / Pull symmetric (±${fmtLenUnit(Math.abs(distMm))})` : `Push / Pull ${distMm > 0 ? '+' : ''}${fmtLenUnit(distMm)}`);
     if (faceSel.face && faceSel.face.normal && !faceSel.isRadialCylinder) {
       if (resolvedLink) {
         recordUpToLink(faceSel.partId, faceSel.face.normal, resolvedLink.targetPartId, resolvedLink.targetNormal);
@@ -7399,6 +7652,176 @@ function openContextMenu(clientX, clientY, kind, partId) {
   window.ChipCAD?.updateContextBar?.();
 }
 
+// ==== CC-75: Compact Right-Click Options Menu during active Push/Pull ====
+function isPushPullActiveForContextMenu() {
+  if (ppDrag) return true;
+  if (hudPushPull && !hudPushPull.classList.contains('hidden') && (activeSketch || selectedFace)) return true;
+  return false;
+}
+
+function ensurePpDrag() {
+  if (ppDrag) return ppDrag;
+  const tgt = getActivePpTarget();
+  if (tgt) ppStartWheelMode(tgt, null);
+  return ppDrag;
+}
+
+function ppIsThroughAllActive() {
+  return !!(ppThroughInput?.checked || ppDrag?.throughAll);
+}
+
+function ppActivateUpToMode(kind) {
+  const drag = ensurePpDrag();
+  if (!drag) return;
+  if (!drag.refs) ppSnapshotRefs(drag);
+  drag.sticky = true;
+  drag.draggingArrow = false;
+  drag.pickMode = (drag.pickMode === kind) ? null : kind;
+  if (drag.pickMode === 'surface') {
+    statusHintEl.textContent = 'Push/Pull · Up To Surface: click any reference face to snap & link parametrically · Esc cancels';
+    showToast('Up To Surface: click any face to snap & link');
+  } else if (drag.pickMode === 'point') {
+    statusHintEl.textContent = 'Push/Pull · Up To Point: hover & click any corner or edge midpoint to snap distance · Esc cancels';
+    showToast('Up To Point / Inference: click any corner or midpoint');
+  } else {
+    ppStickyHint(drag);
+  }
+}
+
+function ppToggleThroughAll() {
+  const drag = ensurePpDrag();
+  if (!drag) return;
+  const next = !ppIsThroughAllActive();
+  if (next) {
+    ppBidirectional = false;
+    ppSyncNormalTag();
+    ppSetMode('cut');
+    drag.throughAll = true;
+    drag.pickMode = null;
+    drag.upTo = null;
+    drag.upToRef = null;
+    ppClearUpToVisual();
+    if (drag.isSketch && drag.sketch) {
+      if (ppThroughRow) ppThroughRow.classList.remove('hidden');
+      if (ppThroughInput) ppThroughInput.checked = true;
+      const thick = drag.sketch.targetPartId ? estimateTargetThickness(drag.sketch.targetPartId, drag.normal) : 20;
+      const depth = -Math.max(thick + 1, 10);
+      drag.deltaMm = depth;
+      drag.wheelDeltaMm = depth;
+    } else {
+      const thick = estimateTargetThickness(drag.partId, drag.normal);
+      const depth = -Math.max(thick, 1);
+      drag.deltaMm = depth;
+      drag.wheelDeltaMm = depth;
+    }
+    ppApplyDeltaToPreview(drag, null, 'Through All (Cut)');
+    showToast('Through All (Cut): ' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units);
+  } else {
+    drag.throughAll = false;
+    if (ppThroughInput) ppThroughInput.checked = false;
+    ppApplyDeltaToPreview(drag, null, null);
+    showToast('Through All off');
+  }
+}
+
+function ppToggleBidirectional() {
+  const drag = ensurePpDrag();
+  if (!drag) return;
+  ppBidirectional = !ppBidirectional;
+  if (ppBidirectional) {
+    drag.throughAll = false;
+    if (ppThroughInput) ppThroughInput.checked = false;
+    if (Math.abs(drag.deltaMm) < 0.05) {
+      const def = prefs.units === 'in' ? 6.35 : 5;
+      drag.deltaMm = def;
+      drag.wheelDeltaMm = def;
+    }
+    ppSyncNormalTag();
+    ppApplyDeltaToPreview(drag, null, null);
+    showToast('Bidirectional (Symmetric): ±' + fmtLenUnit(Math.abs(drag.deltaMm)));
+  } else {
+    ppSyncNormalTag();
+    ppApplyDeltaToPreview(drag, null, null);
+    showToast('Bidirectional off');
+  }
+}
+
+function openPushPullContextMenu(clientX, clientY) {
+  closePartContextMenu();
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu cc71-menu cc75-pp-menu';
+  menu.dataset.kind = 'push_pull';
+  menu.setAttribute('role', 'menu');
+  // Prevent clicks inside the menu from bubbling to canvas / click-away auto-apply listeners
+  menu.addEventListener('pointerdown', (e) => e.stopPropagation());
+  menu.addEventListener('mousedown', (e) => e.stopPropagation());
+
+  const header = (text) => {
+    const h = document.createElement('div');
+    h.className = 'cc71-head';
+    h.textContent = text;
+    menu.appendChild(h);
+  };
+  const divider = () => {
+    const d = document.createElement('div');
+    d.className = 'cc71-sep';
+    menu.appendChild(d);
+  };
+  const addItem = (label, fn, opts = {}) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.action = opts.id || label;
+    const lbl = document.createElement('span');
+    lbl.className = 'cc75-lbl';
+    lbl.textContent = label;
+    b.appendChild(lbl);
+    if (opts.checked !== undefined) {
+      const chk = document.createElement('span');
+      chk.className = 'cc75-chk';
+      chk.textContent = opts.checked ? '✓' : '';
+      b.appendChild(chk);
+      if (opts.checked) b.classList.add('cc75-active');
+    }
+    if (opts.danger) b.classList.add('cc71-danger');
+    if (opts.primary) b.classList.add('cc75-primary');
+    if (opts.disabled) { b.disabled = true; b.classList.add('cc71-disabled'); }
+    b.onclick = (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      closePartContextMenu();
+      if (!opts.disabled) fn();
+    };
+    menu.appendChild(b);
+  };
+
+  const pm = ppDrag ? ppDrag.pickMode : null;
+  const throughOn = ppIsThroughAllActive();
+
+  header('Push / Pull Options');
+  addItem('Up To Surface', () => ppActivateUpToMode('surface'), { id: 'pp_up_to_surface', checked: pm === 'surface' });
+  addItem('Up To Point / Inference', () => ppActivateUpToMode('point'), { id: 'pp_up_to_point', checked: pm === 'point' });
+  addItem('Through All (Cut)', () => ppToggleThroughAll(), { id: 'pp_through_all', checked: throughOn });
+  addItem('Bidirectional (Symmetric)', () => ppToggleBidirectional(), { id: 'pp_bidirectional', checked: !!ppBidirectional });
+
+  divider();
+  addItem('Auto', () => ppSetMode('auto'), { id: 'pp_mode_auto', checked: ppMode === 'auto' });
+  addItem('Join', () => ppSetMode('join'), { id: 'pp_mode_join', checked: ppMode === 'join' });
+  addItem('Cut', () => ppSetMode('cut'), { id: 'pp_mode_cut', checked: ppMode === 'cut' });
+  addItem('New Part', () => ppSetMode('new'), { id: 'pp_mode_new', checked: ppMode === 'new' });
+
+  divider();
+  addItem('Apply', () => applyPushPull(), { id: 'pp_apply', primary: true });
+  addItem('Cancel', () => ppCancelDrag(true), { id: 'pp_cancel', danger: true });
+
+  document.body.appendChild(menu);
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  const x = Math.max(4, Math.min(clientX, window.innerWidth - w - 6));
+  const y = Math.max(4, Math.min(clientY, window.innerHeight - h - 6));
+  menu.style.left = x + 'px';
+  menu.style.top = y + 'px';
+  ctxMenuEl = menu;
+}
+
 // Right-click selection: same hit priority as left-click (corner > edge > face).
 function cc71SelectForRightClick(e) {
   const eng = ensureInferenceEngine();
@@ -7453,6 +7876,10 @@ function cc71SelectForRightClick(e) {
     pendingCtx = null;
     const moved = start ? Math.max(start.moved, Math.hypot(e.clientX - start.x, e.clientY - start.y)) : 0;
     if (!start || moved >= 5) { closePartContextMenu(); return; } // right-drag orbit: never open
+    if (isPushPullActiveForContextMenu()) {
+      openPushPullContextMenu(e.clientX, e.clientY);
+      return;
+    }
     const sel = cc71SelectForRightClick(e);
     if (sel.kind !== 'empty') {
       renderPartsList(); renderInspector(); refreshHighlights();
