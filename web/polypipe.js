@@ -869,8 +869,18 @@
     const seg = pickSegmentAt(e);
     if (!seg) return;
     e.stopPropagation();
+    e.stopImmediatePropagation();
     e.preventDefault();
+    suppressClickUntil = performance.now() + 400;
     toggleSegment(seg);
+  }
+  let suppressClickUntil = 0;
+  function onClickCapture(e) {
+    if (state.open && performance.now() < suppressClickUntil) {
+      suppressClickUntil = 0;
+      e.stopPropagation();
+      e.preventDefault();
+    }
   }
   function onKey(e) {
     if (state.open && e.key === 'Escape' && !(e.target instanceof HTMLInputElement)) close();
@@ -930,7 +940,10 @@
     const canvas = C().renderer && C().renderer.domElement;
     if (canvas) {
       canvas.addEventListener('pointerdown', onPointerDown, true);
-      canvas.addEventListener('pointerup', onPointerUp, true);
+      // Window capture runs before the app's own canvas pointerup handlers.
+      window.addEventListener('pointerup', (e) => { if (e.target === canvas) onPointerUp(e); }, true);
+      canvas.addEventListener('click', onClickCapture, true);
+      canvas.addEventListener('dblclick', onClickCapture, true);
     }
     window.addEventListener('keydown', onKey, true);
     const controls = C().controls;
