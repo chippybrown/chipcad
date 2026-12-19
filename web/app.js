@@ -13518,3 +13518,75 @@ window.ChipCADFiles = ChipCADFiles;
 
 // CC-83: Load Scaled 2D Drawing Sheets (PDF/SVG), Searchable Settings, and LAN Live View
 import('./sheets.js?v=0.1.36').catch(err => console.error('Failed to load sheets.js:', err));
+
+// ==== CC-84: hooks for Multi-Project Document Tabs (web/tabs.js) ====
+window.ChipCADDocHost = {
+  // Cancel any live tool preview / selection so nothing leaks between project tabs.
+  prepareForSwitch() {
+    try { setTool('select'); } catch (_) {}
+    try { cancelActiveToolOp(); } catch (_) {}
+    try { clearActiveSketch(); } catch (_) {}
+    try { if (typeof clearFcBrepPreview === 'function') clearFcBrepPreview(); } catch (_) {}
+    selectedFace = null;
+    selectedEdges = [];
+    selectedPartId = null;
+    try { hideHuds(); } catch (_) {}
+    document.querySelectorAll('.float-hud, .ctx-menu, .context-menu, #cc-context-menu, .pp-rmb-menu').forEach((el) => el.classList.add('hidden'));
+    document.querySelectorAll('.cc-modal-backdrop').forEach((m) => m.remove());
+    camAnim = null;
+    try { refreshHighlights(); } catch (_) {}
+  },
+  getCamera() {
+    return {
+      pos: camera.position.toArray(),
+      target: controls.target.toArray(),
+      up: camera.up.toArray(),
+      zoom: camera.zoom,
+    };
+  },
+  setCamera(c) {
+    camAnim = null;
+    if (!c || !Array.isArray(c.pos) || !Array.isArray(c.target)) {
+      camera.up.set(0, 0, 1);
+      camera.position.set(170, -170, 140);
+      controls.target.set(0, 0, 0);
+      camera.zoom = 1;
+    } else {
+      camera.position.fromArray(c.pos);
+      controls.target.fromArray(c.target);
+      if (Array.isArray(c.up)) camera.up.fromArray(c.up);
+      camera.zoom = c.zoom || 1;
+    }
+    camera.updateProjectionMatrix();
+    controls.update();
+  },
+  fitView: () => { try { fitView(); } catch (_) {} },
+  // Client-only sketch geometry / guides / dims travel with their tab (kept by reference).
+  takeClientState() {
+    const s = {
+      sketches: drawnSketches.splice(0, drawnSketches.length),
+      guides: constructionGuides.splice(0, constructionGuides.length),
+      dims: placedDims,
+    };
+    placedDims = [];
+    return s;
+  },
+  putClientState(s) {
+    drawnSketches.splice(0, drawnSketches.length);
+    constructionGuides.splice(0, constructionGuides.length);
+    if (s) {
+      for (const sk of s.sketches || []) drawnSketches.push(sk);
+      for (const g of s.guides || []) constructionGuides.push(g);
+      placedDims = Array.isArray(s.dims) ? s.dims : [];
+    } else {
+      placedDims = [];
+    }
+    try { renderDrawnSketches(); } catch (_) {}
+    try { renderGuides3D(); syncGuideLabels(); } catch (_) {}
+    try { renderPlacedDims3D(); syncPlacedDimBadges(); } catch (_) {}
+  },
+  clearHierarchyCache() {
+    try { localStorage.removeItem('chipcad.partHierarchy'); } catch (_) {}
+  },
+  applyState: (st) => applyState(st),
+};
