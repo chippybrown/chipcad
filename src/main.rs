@@ -7,6 +7,7 @@ mod params;
 mod catalog;
 mod projects;
 mod skp;
+mod polypipe;
 
 use std::env;
 use std::fs;
@@ -1053,6 +1054,18 @@ fn handle_request(
             };
             let mut st = state.lock().unwrap();
             match st.sketch_loft(body.sections, body.name) {
+                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/parts/polypipe") => {
+            let body: polypipe::PolyPipeReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            match st.polypipe(&body) {
                 Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
                 Err(e) => json_err(400, e),
             }

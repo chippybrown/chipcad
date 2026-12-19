@@ -3198,3 +3198,49 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc112-tree-btn:hover { 
   background: var(--panel-alt); border: 1px solid var(--border); white-space: nowrap;
 }
 #fc-count.fc-count-badge.has-edges { background: var(--accent-soft); border-color: #93c5fd; color: var(--accent); }
+/* CC-49: PolyPipe panel (clean-room, inspired by Eldon Brown WA0UWH's PolyPipeX) */
+.pp-panel {
+  position: absolute; top: 12px; right: 12px; z-index: 60;
+  width: 292px; max-width: calc(100% - 24px); max-height: calc(100% - 24px);
+  overflow-y: auto; overflow-x: hidden;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+  padding: 10px 12px 12px; font-size: 12px;
+}
+.pp-panel.hidden { display: none; }
+.pp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pp-ico { display: inline-flex; width: 24px; height: 24px; color: var(--accent); }
+.pp-ico svg { width: 24px; height: 24px; }
+.pp-titles { flex: 1; min-width: 0; }
+.pp-title { font-weight: 700; font-size: 14px; }
+.pp-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pp-x { border: 0; background: transparent; color: var(--muted); font-size: 18px; cursor: pointer; line-height: 1; padding: 2px 4px; }
+.pp-sec { border-top: 1px solid var(--border); padding: 6px 0 4px; }
+.pp-sec-h { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 4px; }
+.pp-path-info { font-size: 11.5px; margin-bottom: 5px; }
+.pp-samples, .pp-shapes, .pp-seg, .pp-row2 { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
+.pp-samples button, .pp-shapes button, .pp-seg button, .pp-mini {
+  border: 1px solid var(--border); background: var(--panel-alt); color: var(--text);
+  border-radius: 6px; padding: 3px 7px; font-size: 11.5px; cursor: pointer;
+}
+.pp-samples button.active, .pp-shapes button.active, .pp-seg button.active {
+  background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600;
+}
+.pp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+.pp-field { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); min-width: 0; }
+.pp-inwrap { display: flex; align-items: center; gap: 3px; }
+.pp-inwrap input, .pp-target select {
+  width: 100%; min-width: 0; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); color: var(--text); font-size: 12px;
+}
+.pp-u { font-style: normal; font-size: 10.5px; }
+.pp-check { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 3px 0; cursor: pointer; }
+.pp-slider { grid-column: 1 / -1; margin: 2px 0; }
+.pp-slider-top { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.pp-slider input { width: 100%; accent-color: var(--accent); }
+.pp-target { margin-top: 4px; }
+.pp-status { font-size: 11px; color: var(--muted); margin: 6px 0; min-height: 14px; }
+.pp-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.pp-btn { border: 1px solid var(--border); background: var(--panel-alt); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.pp-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.pp-primary:disabled { opacity: 0.6; cursor: default; }

@@ -1,0 +1,947 @@
+// ChipCAD PolyPipe (web/polypipe.js) - CC-49
+// Clean-room profile-along-path pipe tool, inspired by Eldon Brown (WA0UWH)'s PolyPipeX.
+// Original code: path chaining from picked part edges / sketch curves, 6 profile shapes,
+// hollow, rotate/offset/twist, trim & extend, Bishop-frame live 3D preview, and real
+// solid creation through POST /api/parts/polypipe (New / Add / Remove / Intersect).
+(function () {
+  'use strict';
+  const CREDIT = 'Eldon Brown (WA0UWH \u00b7 inspired by PolyPipeX)';
+  const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18c4 0 4-12 9-12s4 8 9 8" stroke-width="4.2" opacity="0.35"/><path d="M3 18c4 0 4-12 9-12s4 8 9 8"/><ellipse cx="3" cy="18" rx="1.4" ry="2.4" fill="currentColor" fill-opacity="0.2"/><ellipse cx="21" cy="14" rx="1.4" ry="2.4"/></svg>';
+  const C = () => window.ChipCAD || {};
+  const THREE = () => C().THREE;
+  const MM = 25.4;
+
+  const state = {
+    open: false,
+    segs: [],          // picked segments [{a:[3], b:[3], key}]
+    path: [],          // ordered points
+    closed: false,
+    sample: null,
+    profile: { shape: 'circle', diameter: 12.7, arc_sweep_deg: 180, thickness: 3.175, sides: 5, dent_pct: 40,
+      width: 19.05, height: 12.7, end_dent_pct: 0, length: 25.4, flat_end: false, swap_flat_end: false,
+      round_height: 12.7, round_flip: false },
+    hollow: false, wall: 1.6, wall_outside: false,
+    rotate_deg: 0, offset_x: 0, offset_y: 0, twist_turns: 0,
+    trim_from: 0, trim_to: 100, extend_start: 0, extend_end: 0, reverse: false,
+    stations: false, station_count: 9,
+    mode: 'new', target: null,
+  };
+
+  let panel = null, group = null, raf = 0, downPt = null;
+
+  // ---------------- units ----------------
+  const units = () => { try { return C().getUnits() || 'mm'; } catch (_) { return 'mm'; } };
+  const toDisp = (mm) => (units() === 'in' ? mm / MM : mm);
+  const fromDisp = (v) => (units() === 'in' ? v * MM : v);
+  const unitLbl = () => (units() === 'in' ? 'in' : 'mm');
+  const fmtNum = (mm) => { const v = toDisp(mm); return String(Number(v.toFixed(units() === 'in' ? 4 : 2))); };
+  function parseLen(str) {
+    try { const v = C().parseLenMm(str); if (Number.isFinite(v)) return v; } catch (_) {}
+    const n = parseFloat(str);
+    return Number.isFinite(n) ? fromDisp(n) : NaN;
+  }
+
+  // ---------------- math ----------------
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const len = (a) => Math.hypot(a[0], a[1], a[2]);
+  const dist = (a, b) => len(sub(a, b));
+  const unit = (a) => { const n = len(a); return n > 1e-12 ? mul(a, 1 / n) : null; };
+  const TAU = Math.PI * 2;
+  function rotAbout(v, ax, ang) {
+    const s = Math.sin(ang), c = Math.cos(ang), k = cross(ax, v), d = dot(ax, v) * (1 - c);
+    return [v[0] * c + k[0] * s + ax[0] * d, v[1] * c + k[1] * s + ax[1] * d, v[2] * c + k[2] * s + ax[2] * d];
+  }
+  function transport(v, a, b) {
+    const ax = cross(a, b), s = len(ax), c = Math.max(-1, Math.min(1, dot(a, b)));
+    if (s < 1e-12) {
+      if (c > 0) return v;
+      const h = Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      return rotAbout(v, unit(cross(a, h)) || [0, 0, 1], Math.PI);
+    }
+    return rotAbout(v, mul(ax, 1 / s), Math.atan2(s, c));
+  }
+  function startFrame(t) {
+    const z = [0, 0, 1];
+    let v = unit(sub(z, mul(t, dot(z, t))));
+    if (!v) { const x = [1, 0, 0]; v = unit(sub(x, mul(t, dot(x, t)))) || [0, 1, 0]; }
+    return [cross(v, t), v];
+  }
+  function area2(p) { let a = 0; for (let i = 0; i < p.length; i++) { const q = p[i], r = p[(i + 1) % p.length]; a += q[0] * r[1] - r[0] * q[1]; } return a / 2; }
+  function dedupe(pts) {
+    const out = [];
+    for (const p of pts) { const l = out[out.length - 1]; if (l && Math.hypot(p[0] - l[0], p[1] - l[1]) < 1e-7) continue; out.push(p); }
+    if (out.length > 2) { const f = out[0], l = out[out.length - 1]; if (Math.hypot(f[0] - l[0], f[1] - l[1]) < 1e-7) out.pop(); }
+    return out;
+  }
+  const ccw = (p) => (area2(p) < 0 ? p.slice().reverse() : p);
+  function circlePts(r, n, ccwDir) { const o = []; for (let i = 0; i < n; i++) { let t = TAU * i / n; if (!ccwDir) t = -t; o.push([r * Math.cos(t), r * Math.sin(t)]); } return o; }
+  function arcPts(cx, cy, r, a0, a1) {
+    const sw = a1 - a0, n = Math.max(2, Math.ceil(Math.abs(sw) * 180 / Math.PI / 5)), o = [];
+    for (let i = 0; i <= n; i++) { const t = a0 + sw * i / n; o.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]); }
+    return o;
+  }
+
+  // ---------------- profiles (mirrors src/polypipe.rs) ----------------
+  function profileOutline(p) {
+    const P = Math.PI;
+    switch (p.shape) {
+      case 'circle': return { outer: circlePts(Math.max(p.diameter, 0.01) / 2, 64, true), hole: null };
+      case 'arc': {
+        const r = Math.max(p.diameter, 0.01) / 2;
+        const sweep = Math.max(1, Math.min(360, p.arc_sweep_deg));
+        const t = p.thickness > 1e-9 ? Math.min(p.thickness, r) : r;
+        const ri = r - t;
+        if (sweep >= 359.999) return ri > 1e-6 ? { outer: circlePts(r, 64, true), hole: circlePts(ri, 64, false) } : { outer: circlePts(r, 64, true), hole: null };
+        const half = sweep * P / 360, a0 = P / 2 - half, a1 = P / 2 + half;
+        let pts = arcPts(0, 0, r, a0, a1);
+        if (ri > 1e-6) pts = pts.concat(arcPts(0, 0, ri, a1, a0)); else pts.push([0, 0]);
+        return { outer: ccw(dedupe(pts)), hole: null };
+      }
+      case 'polygon': {
+        const r = Math.max(p.diameter, 0.01) / 2, n = Math.max(3, Math.min(64, Math.round(p.sides)));
+        const dent = Math.max(-2, Math.min(0.95, p.dent_pct / 100));
+        const rm = r * Math.cos(P / n) * (1 - dent);
+        const pts = [];
+        for (let i = 0; i < n; i++) {
+          const a = P / 2 + TAU * i / n;
+          pts.push([r * Math.cos(a), r * Math.sin(a)]);
+          if (Math.abs(dent) > 1e-9) { const am = a + P / n; pts.push([rm * Math.cos(am), rm * Math.sin(am)]); }
+        }
+        return { outer: ccw(dedupe(pts)), hole: null };
+      }
+      case 'rectangle': {
+        const hw = Math.max(p.width, 0.01) / 2, hh = Math.max(p.height, 0.01) / 2;
+        const dent = Math.max(-2, Math.min(0.95, p.end_dent_pct / 100));
+        let pts;
+        if (Math.abs(dent) > 1e-9) { const dx = hw * dent; pts = [[-hw, -hh], [hw, -hh], [hw - dx, 0], [hw, hh], [-hw, hh], [-hw + dx, 0]]; }
+        else pts = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+        return { outer: ccw(pts), hole: null };
+      }
+      case 'slot': {
+        const w = Math.max(p.width, 0.01), l = Math.max(p.length, w), r = w / 2, c = (l - w) / 2;
+        let pts = [];
+        if (p.flat_end && !p.swap_flat_end) pts.push([c + r, -r], [c + r, r]); else pts = pts.concat(arcPts(c, 0, r, -P / 2, P / 2));
+        if (p.flat_end && p.swap_flat_end) pts.push([-c - r, r], [-c - r, -r]); else pts = pts.concat(arcPts(-c, 0, r, P / 2, 1.5 * P));
+        return { outer: ccw(dedupe(pts)), hole: null };
+      }
+      case 'round_over': {
+        const r = Math.max(p.diameter, 0.01) / 2, h = p.round_height > 1e-6 ? Math.max(p.round_height, r) : r;
+        const pts = [[0, 0], [h, 0]];
+        for (let i = 0; i <= 16; i++) { const t = -(i / 16) * P / 2; pts.push([h + r * Math.cos(t), h + r * Math.sin(t)]); }
+        pts.push([0, h]);
+        if (p.round_flip) pts.forEach(q => { q[0] = -q[0]; });
+        return { outer: ccw(dedupe(pts)), hole: null };
+      }
+    }
+    return { outer: circlePts(6, 64, true), hole: null };
+  }
+
+  function offsetPolygon(poly, d) {
+    const n = poly.length; if (n < 3) return null;
+    const ccwIn = area2(poly) > 0;
+    const lines = [];
+    for (let i = 0; i < n; i++) {
+      const a = poly[i], b = poly[(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
+      if (l < 1e-12) return null;
+      const tx = dx / l, ty = dy / l, nx = ccwIn ? ty : -ty, ny = ccwIn ? -tx : tx;
+      lines.push({ p: [a[0] + nx * d, a[1] + ny * d], d: [tx, ty], l });
+    }
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const A = lines[(i + n - 1) % n], B = lines[i], den = A.d[0] * B.d[1] - A.d[1] * B.d[0], v = poly[i];
+      if (Math.abs(den) < 1e-9) {
+        const m1 = [A.p[0] + A.d[0] * A.l, A.p[1] + A.d[1] * A.l];
+        out.push([(m1[0] + B.p[0]) / 2, (m1[1] + B.p[1]) / 2]);
+      } else {
+        const t = ((B.p[0] - A.p[0]) * B.d[1] - (B.p[1] - A.p[1]) * B.d[0]) / den;
+        let x = A.p[0] + A.d[0] * t, y = A.p[1] + A.d[1] * t;
+        const spike = Math.hypot(x - v[0], y - v[1]), lim = Math.abs(d) * 8 + 1e-9;
+        if (spike > lim) { const s = lim / spike; x = v[0] + (x - v[0]) * s; y = v[1] + (y - v[1]) * s; }
+        out.push([x, y]);
+      }
+    }
+    const a = area2(out);
+    if (Math.abs(a) < 1e-6 || (a > 0) !== ccwIn) return null;
+    return dedupe(out);
+  }
+
+  function profileRegion() {
+    const base = profileOutline(state.profile);
+    const rot = state.rotate_deg * Math.PI / 180, s = Math.sin(rot), c = Math.cos(rot);
+    const xf = (p) => [p[0] * c - p[1] * s + state.offset_x, p[0] * s + p[1] * c + state.offset_y];
+    const outer = base.outer.map(xf);
+    const inh = base.hole ? base.hole.map(xf) : null;
+    if (!state.hollow || inh) return { outer, hole: inh, warn: state.hollow && inh ? 'Hollow is not available for a full 360\u00b0 arc band' : null };
+    const wall = state.wall;
+    if (!(wall > 1e-6)) return { outer, hole: null, warn: 'Wall thickness must be > 0' };
+    if (state.wall_outside) {
+      const g = offsetPolygon(outer, wall);
+      if (!g) return { outer, hole: null, warn: 'Wall too large' };
+      return { outer: g, hole: outer.slice().reverse(), warn: null };
+    }
+    const h = offsetPolygon(outer, -wall);
+    if (!h) return { outer, hole: null, warn: 'Wall thickness is too large for this profile' };
+    return { outer, hole: h.reverse(), warn: null };
+  }
+
+  // ---------------- path ----------------
+  function cleanPath(pts, closed) {
+    const out = [];
+    for (const p of pts) { const l = out[out.length - 1]; if (l && dist(p, l) < 1e-7) continue; out.push(p.slice()); }
+    if (closed && out.length > 2 && dist(out[0], out[out.length - 1]) < 1e-7) out.pop();
+    return out;
+  }
+  function pathLength(pts, closed) {
+    let l = 0; for (let i = 1; i < pts.length; i++) l += dist(pts[i - 1], pts[i]);
+    if (closed && pts.length > 2) l += dist(pts[pts.length - 1], pts[0]);
+    return l;
+  }
+  function pointAt(pts, closed, s) {
+    const n = pts.length, segs = closed ? n : n - 1; let acc = 0;
+    for (let i = 0; i < segs; i++) {
+      const a = pts[i], b = pts[(i + 1) % n], l = dist(a, b);
+      if (s <= acc + l || i === segs - 1) { const t = l > 1e-12 ? Math.max(0, Math.min(1, (s - acc) / l)) : 0; return add(a, mul(sub(b, a), t)); }
+      acc += l;
+    }
+    return pts[n - 1];
+  }
+  function subPath(pts, closed, s0, s1) {
+    const n = pts.length, segs = closed ? n : n - 1, out = [pointAt(pts, closed, s0)]; let acc = 0;
+    for (let i = 0; i < segs; i++) { const b = pts[(i + 1) % n]; acc += dist(pts[i], b); if (acc > s0 + 1e-7 && acc < s1 - 1e-7) out.push(b); }
+    out.push(pointAt(pts, closed, s1));
+    return cleanPath(out, false);
+  }
+  function shorten(path, atStart, remain) {
+    const L = pathLength(path, false);
+    if (remain >= L - 1e-6) return null;
+    remain = Math.max(0, remain);
+    if (atStart) {
+      const np = [pointAt(path, false, remain)]; let acc = 0;
+      for (let i = 1; i < path.length; i++) { acc += dist(path[i - 1], path[i]); if (acc > remain + 1e-7) np.push(path[i]); }
+      return cleanPath(np, false);
+    }
+    const target = L - remain, np = [path[0]]; let acc = 0;
+    for (let i = 1; i < path.length; i++) { acc += dist(path[i - 1], path[i]); if (acc < target - 1e-7) np.push(path[i]); }
+    np.push(pointAt(path, false, target));
+    return cleanPath(np, false);
+  }
+  function preparePath() {
+    let closed = state.closed;
+    let pts = cleanPath(state.path, closed);
+    if (closed && pts.length < 3) closed = false;
+    if (pts.length < 2) return { error: 'Click edges in the view or choose a sample path' };
+    if (state.reverse) pts.reverse();
+    const total = pathLength(pts, closed);
+    const f0 = Math.max(0, Math.min(100, state.trim_from)), f1 = Math.max(0, Math.min(100, state.trim_to));
+    if (f1 - f0 < 1e-6) return { error: 'Path trim: To % must be greater than From %' };
+    const trimmed = f0 > 1e-9 || f1 < 100 - 1e-9;
+    const isClosed = closed && !trimmed;
+    let open = trimmed ? subPath(pts, closed, total * f0 / 100, total * f1 / 100) : pts;
+    if (!isClosed) {
+      if (open.length < 2) return { error: 'Trimmed path is too short' };
+      const es = state.extend_start, ee = state.extend_end;
+      if (es > 1e-9) { const t = unit(sub(open[1], open[0])); open.unshift(sub(open[0], mul(t, es))); }
+      else if (es < -1e-9) { const r = shorten(open, true, -es); if (!r) return { error: 'Shorten amount is longer than the path' }; open = r; }
+      if (ee > 1e-9) { const n = open.length, t = unit(sub(open[n - 1], open[n - 2])); open.push(add(open[n - 1], mul(t, ee))); }
+      else if (ee < -1e-9) { const r = shorten(open, false, -ee); if (!r) return { error: 'Shorten amount is longer than the path' }; open = r; }
+    }
+    return { path: open, closed: isClosed };
+  }
+
+  // Bishop-frame stations with mitred corner sections (same construction as the Rust fallback).
+  const SMOOTH_COS = Math.cos(7.5 * Math.PI / 180);
+  function stations(path, closed, twist) {
+    const n = path.length, segs = closed ? n : n - 1;
+    const tans = [], lens = [];
+    for (let i = 0; i < segs; i++) { tans.push(unit(sub(path[(i + 1) % n], path[i])) || [1, 0, 0]); lens.push(dist(path[(i + 1) % n], path[i])); }
+    const total = Math.max(1e-12, lens.reduce((a, b) => a + b, 0));
+    const vkind = (i) => { const tin = i === 0 ? tans[segs - 1] : tans[i - 1], tout = tans[i % segs]; return [tin, tout, dot(tin, tout) >= SMOOTH_COS]; };
+    const raw = [];
+    if (closed) {
+      const [tin, tout, sm] = vkind(0);
+      if (sm) raw.push({ p: path[0], t: unit(add(tin, tout)) || tout, s: 0, m: null });
+      else { raw.push({ p: path[0], t: tin, s: 0, m: null }); raw.push({ p: path[0], t: unit(add(tin, tout)) || tout, s: 0, m: tin }); raw.push({ p: path[0], t: tout, s: 0, m: null }); }
+    } else raw.push({ p: path[0], t: tans[0], s: 0, m: null });
+    let acc = 0;
+    for (let i = 0; i < segs; i++) {
+      const a = path[i], b = path[(i + 1) % n];
+      const k = Math.abs(twist) < 1e-9 ? 1 : Math.max(1, Math.ceil(Math.abs(twist) * lens[i] / total * 24));
+      for (let j = 1; j < k; j++) { const f = j / k; raw.push({ p: add(a, mul(sub(b, a), f)), t: tans[i], s: acc + lens[i] * f, m: null }); }
+      acc += lens[i];
+      const vi = (i + 1) % n;
+      if (!closed && i === segs - 1) { raw.push({ p: path[n - 1], t: tans[i], s: acc, m: null }); break; }
+      if (closed && vi === 0) {
+        const [tin, , sm] = vkind(0);
+        if (!sm) raw.push({ p: path[0], t: tin, s: acc, m: null });
+        raw.push({ p: path[0], t: raw[0].t, s: acc, m: raw[0].m });
+        break;
+      }
+      const [tin, tout, sm] = vkind(vi);
+      if (sm) raw.push({ p: path[vi], t: unit(add(tin, tout)) || tout, s: acc, m: null });
+      else { const m = unit(add(tin, tout)) || tin; raw.push({ p: path[vi], t: tin, s: acc, m: null }); raw.push({ p: path[vi], t: m, s: acc, m: tin }); raw.push({ p: path[vi], t: tout, s: acc, m: null }); }
+    }
+    const out = [];
+    let u = startFrame(raw[0].t)[0], prev = raw[0].t;
+    for (let k = 0; k < raw.length; k++) {
+      const r = raw[k];
+      if (k > 0) u = transport(u, prev, r.t);
+      prev = r.t;
+      u = unit(sub(u, mul(r.t, dot(u, r.t)))) || u;
+      let v = cross(r.t, u), mx = 0, my = 0;
+      if (r.m) { const d = dot(r.m, r.t); if (Math.abs(d) > 1e-6) { mx = -dot(u, r.t) / d; my = -dot(v, r.t) / d; } }
+      const st = { p: r.p, u, v, n: r.t, mx, my, s: r.s };
+      if (Math.abs(twist) > 1e-12) {
+        const ang = TAU * twist * st.s / total, sn = Math.sin(ang), cs = Math.cos(ang);
+        st.u = add(mul(u, cs), mul(v, sn)); st.v = add(mul(v, cs), mul(u, -sn));
+      }
+      out.push(st);
+    }
+    if (closed && out.length > 2 && Math.abs(twist) < 1e-12) {
+      const f = out[0], l = out[out.length - 1];
+      const ang = Math.atan2(dot(cross(l.u, f.u), l.n), dot(l.u, f.u));
+      if (Math.abs(ang) > 1e-9) {
+        const sl = Math.max(1e-12, l.s);
+        for (const st of out) { const a = ang * st.s / sl, sn = Math.sin(a), cs = Math.cos(a); const u0 = st.u, v0 = st.v; st.u = add(mul(u0, cs), mul(v0, sn)); st.v = add(mul(v0, cs), mul(u0, -sn)); }
+      }
+    }
+    return out;
+  }
+  const place = (st, q) => { const along = st.mx * q[0] + st.my * q[1]; return add(st.p, add(add(mul(st.u, q[0]), mul(st.v, q[1])), mul(st.n, along))); };
+
+  // ---------------- chaining picked segments ----------------
+  function chainSegments(segs) {
+    if (!segs.length) return { path: [], closed: false };
+    const tol = 1e-3;
+    const used = new Array(segs.length).fill(false);
+    used[0] = true;
+    let chain = [segs[0].a.slice(), segs[0].b.slice()];
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (let i = 0; i < segs.length; i++) {
+        if (used[i]) continue;
+        const s = segs[i], head = chain[0], tail = chain[chain.length - 1];
+        if (dist(s.a, tail) < tol) chain.push(s.b.slice());
+        else if (dist(s.b, tail) < tol) chain.push(s.a.slice());
+        else if (dist(s.b, head) < tol) chain.unshift(s.a.slice());
+        else if (dist(s.a, head) < tol) chain.unshift(s.b.slice());
+        else continue;
+        used[i] = true; grew = true;
+      }
+    }
+    // merge collinear tessellation pieces of curved edges
+    const closed = chain.length > 3 && dist(chain[0], chain[chain.length - 1]) < tol;
+    return { path: chain, closed, unused: used.filter(u => !u).length };
+  }
+
+  function samplePath(kind) {
+    const pts = [];
+    if (kind === 'straight') return { path: [[0, 0, 0], [101.6, 0, 0]], closed: false };
+    if (kind === 'elbow') {
+      const R = 19.05;
+      pts.push([0, 0, 0], [50.8 - R, 0, 0]);
+      for (let i = 0; i <= 12; i++) { const a = -Math.PI / 2 + (Math.PI / 2) * i / 12; pts.push([50.8 - R + R * Math.cos(a), R + R * Math.sin(a), 0]); }
+      pts.push([50.8, 50.8, 0]);
+      return { path: pts, closed: false };
+    }
+    if (kind === 'ubend') {
+      const R = 25.4;
+      pts.push([0, 0, 0], [50.8, 0, 0]);
+      for (let i = 1; i <= 24; i++) { const a = -Math.PI / 2 + Math.PI * i / 24; pts.push([50.8 + R * Math.cos(a), R + R * Math.sin(a), 0]); }
+      pts.push([0, 2 * R, 0]);
+      return { path: pts, closed: false };
+    }
+    if (kind === 'helix') {
+      const R = 25.4, H = 76.2, turns = 2, N = 96;
+      for (let i = 0; i <= N; i++) { const t = i / N, a = TAU * turns * t; pts.push([R * Math.cos(a), R * Math.sin(a), H * t]); }
+      return { path: pts, closed: false };
+    }
+    return { path: [], closed: false };
+  }
+
+  // ---------------- preview ----------------
+  function ensureGroup() {
+    const T = THREE();
+    if (!group && T && C().scene) { group = new T.Group(); group.name = 'polypipe-preview'; C().scene.add(group); }
+    return group;
+  }
+  function clearGroup() {
+    if (!group) return;
+    for (const ch of group.children.slice()) {
+      group.remove(ch);
+      if (ch.geometry) ch.geometry.dispose();
+      if (ch.material) { if (ch.material.map) ch.material.map.dispose(); ch.material.dispose(); }
+    }
+  }
+  function schedulePreview() { if (raf) cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { raf = 0; updatePreview(); }); }
+
+  function buildPreviewMesh(sts, closed, reg) {
+    const T = THREE();
+    const pos = [];
+    const rings = sts.map(st => { const o = reg.outer.map(q => place(st, q)); const h = reg.hole ? reg.hole.map(q => place(st, q)) : null; return { o, h, all: h ? o.concat(h) : o }; });
+    const tri = (a, b, c) => { pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]); };
+    const nR = rings.length;
+    const spans = closed ? nR - 1 : nR - 1; // closed station list repeats first at end
+    for (let i = 0; i < spans; i++) {
+      const A = rings[i], B = rings[i + 1];
+      const no = A.o.length;
+      for (let j = 0; j < no; j++) {
+        const k = (j + 1) % no;
+        tri(A.o[j], B.o[j], B.o[k]); tri(A.o[j], B.o[k], A.o[k]);
+      }
+      if (A.h) {
+        const nh = A.h.length;
+        for (let j = 0; j < nh; j++) {
+          const k = (j + 1) % nh;
+          tri(A.h[j], B.h[k], B.h[j]); tri(A.h[j], A.h[k], B.h[k]);
+        }
+      }
+    }
+    if (!closed) {
+      for (const [R, flip] of [[rings[0], false], [rings[nR - 1], true]] ) {
+        const capTris = capTriangles(reg);
+        for (const [a, b, c] of capTris) {
+          const pa = R.all[a], pb = R.all[b], pc = R.all[c];
+          if (flip) tri(pa, pc, pb); else tri(pa, pb, pc);
+        }
+      }
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+    g.computeVertexNormals();
+    return g;
+  }
+
+  // Ear clipping of outer ring with optional hole bridged in.
+  function capTriangles(reg) {
+    let outer = reg.outer.map((p, i) => ({ p, i }));
+    if (area2(reg.outer) < 0) outer.reverse();
+    let idx = outer.map(o => o.i);
+    const pts = reg.outer.slice();
+    if (reg.hole) {
+      let hole = reg.hole.map((p, i) => ({ p, i: reg.outer.length + i }));
+      if (area2(reg.hole) > 0) hole.reverse();
+      reg.hole.forEach(p => pts.push(p));
+      // bridge: hole vertex with max x to nearest outer vertex to its right
+      let hi = 0; hole.forEach((h, i) => { if (h.p[0] > hole[hi].p[0]) hi = i; });
+      const hp = hole[hi].p;
+      let oi = 0, best = Infinity;
+      idx.forEach((id, i) => { const d = Math.hypot(pts[id][0] - hp[0], pts[id][1] - hp[1]); if (d < best) { best = d; oi = i; } });
+      const merged = [];
+      for (let i = 0; i <= oi; i++) merged.push(idx[i]);
+      for (let k = 0; k <= hole.length; k++) merged.push(hole[(hi + k) % hole.length].i);
+      for (let i = oi; i < idx.length; i++) merged.push(idx[i]);
+      idx = merged;
+    }
+    const tris = [];
+    const crossZ = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const inTri = (p, a, b, c) => { const d1 = crossZ(a, b, p), d2 = crossZ(b, c, p), d3 = crossZ(c, a, p); const neg = d1 < 0 || d2 < 0 || d3 < 0, posv = d1 > 0 || d2 > 0 || d3 > 0; return !(neg && posv); };
+    let guard = 0;
+    while (idx.length > 3 && guard++ < 5000) {
+      let clipped = false;
+      for (let i = 0; i < idx.length; i++) {
+        const a = idx[(i + idx.length - 1) % idx.length], b = idx[i], c = idx[(i + 1) % idx.length];
+        if (crossZ(pts[a], pts[b], pts[c]) <= 1e-12) continue;
+        let any = false;
+        for (const q of idx) { if (q === a || q === b || q === c) continue; if (inTri(pts[q], pts[a], pts[b], pts[c]) && Math.abs(crossZ(pts[a], pts[b], pts[q])) > 1e-12) { any = true; break; } }
+        if (any) continue;
+        tris.push([a, b, c]); idx.splice(i, 1); clipped = true; break;
+      }
+      if (!clipped) { idx.splice(1, 1); }
+    }
+    if (idx.length === 3) tris.push([idx[0], idx[1], idx[2]]);
+    return tris;
+  }
+
+  let lastInfo = { stations: 0, length: 0, tris: 0, error: null };
+
+  function updatePreview() {
+    const T = THREE();
+    if (!state.open || !T) { clearGroup(); return; }
+    const g = ensureGroup();
+    if (!g) return;
+    clearGroup();
+    const pp = preparePath();
+    const info = panel && panel.querySelector('.pp-status');
+    if (pp.error) { lastInfo = { stations: 0, length: 0, tris: 0, error: pp.error }; if (info) info.textContent = pp.error; return; }
+    const reg = profileRegion();
+    // rings need 'all' for caps
+    const sts = stations(pp.path, pp.closed, state.twist_turns);
+    const geom = buildPreviewMesh(sts, pp.closed, reg);
+    const colors = { new: 0x3b82f6, add: 0x22a35a, remove: 0xef4444, intersect: 0xa855f7 };
+    const mat = new T.MeshStandardMaterial({ color: colors[state.mode] || 0x3b82f6, transparent: true, opacity: 0.62, roughness: 0.45, metalness: 0.05, side: T.DoubleSide, depthWrite: false });
+    const mesh = new T.Mesh(geom, mat);
+    mesh.renderOrder = 20;
+    g.add(mesh);
+    // edge outline of rings (subtle) - skip
+    // path line
+    const pathPts = pp.path.map(p => new T.Vector3(p[0], p[1], p[2]));
+    if (pp.closed) pathPts.push(pathPts[0].clone());
+    const pathLine = new T.Line(new T.BufferGeometry().setFromPoints(pathPts), new T.LineBasicMaterial({ color: 0xf59e0b, depthTest: false }));
+    pathLine.renderOrder = 30;
+    g.add(pathLine);
+    // start / end marks
+    const mk = (p, col) => { const m = new T.Mesh(new T.SphereGeometry(1, 12, 8), new T.MeshBasicMaterial({ color: col, depthTest: false })); m.position.set(p[0], p[1], p[2]); m.renderOrder = 31; m.userData.marker = true; g.add(m); };
+    if (!pp.closed) { mk(pp.path[0], 0x16a34a); mk(pp.path[pp.path.length - 1], 0xdc2626); }
+    // profile stations
+    if (state.stations) {
+      const cnt = Math.max(2, Math.min(40, state.station_count));
+      const L = pathLength(pp.path, pp.closed);
+      const linePos = [];
+      for (let i = 0; i < cnt; i++) {
+        const f = pp.closed ? i / cnt : i / (cnt - 1);
+        const s = f * L;
+        // nearest station frame by arc length, interpolate position along path
+        let best = sts[0];
+        for (const st of sts) if (Math.abs(st.s - s) < Math.abs(best.s - s)) best = st;
+        const p = pointAt(pp.path, pp.closed, s);
+        const st = { ...best, p };
+        for (const loop of [reg.outer, reg.hole]) {
+          if (!loop) continue;
+          for (let j = 0; j < loop.length; j++) {
+            const a = place(st, loop[j]), b = place(st, loop[(j + 1) % loop.length]);
+            linePos.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+          }
+        }
+      }
+      const sg = new T.BufferGeometry();
+      sg.setAttribute('position', new T.Float32BufferAttribute(linePos, 3));
+      const rings = new T.LineSegments(sg, new T.LineBasicMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.75, depthTest: false }));
+      rings.renderOrder = 32;
+      g.add(rings);
+    }
+    scaleMarkers();
+    lastInfo = { stations: sts.length, length: pathLength(pp.path, pp.closed), tris: geom.getAttribute('position').count / 3, error: reg.warn };
+    if (info) {
+      const L = lastInfo.length;
+      info.textContent = reg.warn ? reg.warn : `Path ${fmtNum(L)} ${unitLbl()} \u00b7 ${sts.length} stations \u00b7 live preview`;
+    }
+  }
+
+  function scaleMarkers() {
+    if (!group) return;
+    const cam = C().camera;
+    if (!cam) return;
+    for (const ch of group.children) {
+      if (ch.userData && ch.userData.marker) {
+        const d = cam.position.distanceTo(ch.position);
+        const s = Math.max(0.3, d * 0.008);
+        ch.scale.setScalar(s);
+      }
+    }
+  }
+
+  // ---------------- picking ----------------
+  function candidateSegments() {
+    const out = [];
+    const pm = C().getPartMeshes ? C().getPartMeshes() : null;
+    const st = C().getState ? C().getState() : null;
+    const vis = new Map((st && st.parts ? st.parts : []).map(p => [p.id, p.visible !== false]));
+    if (pm && pm.forEach) {
+      pm.forEach((entry, id) => {
+        if (vis.has(id) && !vis.get(id)) return;
+        const e = entry && entry.edges;
+        if (!e || !e.geometry) return;
+        const attr = e.geometry.getAttribute('position');
+        if (!attr) return;
+        e.updateMatrixWorld();
+        const T = THREE();
+        const va = new T.Vector3(), vb = new T.Vector3();
+        for (let i = 0; i + 1 < attr.count; i += 2) {
+          va.fromBufferAttribute(attr, i).applyMatrix4(e.matrixWorld);
+          vb.fromBufferAttribute(attr, i + 1).applyMatrix4(e.matrixWorld);
+          out.push({ a: [va.x, va.y, va.z], b: [vb.x, vb.y, vb.z], key: 'p:' + id + ':' + i });
+        }
+      });
+    }
+    const scene = C().scene;
+    if (scene) {
+      scene.traverse(obj => {
+        if (!obj.isLine || obj.userData == null || obj.userData.sketchId == null || !obj.visible) return;
+        const attr = obj.geometry.getAttribute('position');
+        if (!attr) return;
+        obj.updateMatrixWorld();
+        const T = THREE();
+        for (let i = 0; i + 1 < attr.count; i++) {
+          const va = new T.Vector3().fromBufferAttribute(attr, i).applyMatrix4(obj.matrixWorld);
+          const vb = new T.Vector3().fromBufferAttribute(attr, i + 1).applyMatrix4(obj.matrixWorld);
+          out.push({ a: [va.x, va.y, va.z], b: [vb.x, vb.y, vb.z], key: 's:' + obj.userData.sketchId + ':' + i });
+        }
+      });
+    }
+    return out;
+  }
+
+  function pickSegmentAt(ev) {
+    const canvas = C().renderer && C().renderer.domElement;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+    let best = null, bestD = 9;
+    for (const s of candidateSegments()) {
+      let pa, pb;
+      try { pa = C().projectToScreen(s.a); pb = C().projectToScreen(s.b); } catch (_) { continue; }
+      if (!pa || !pb) continue;
+      const ax = pa.x ?? pa[0], ay = pa.y ?? pa[1], bx = pb.x ?? pb[0], by = pb.y ?? pb[1];
+      if (![ax, ay, bx, by].every(Number.isFinite)) continue;
+      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+      let t = l2 > 1e-9 ? ((mx - ax) * dx + (my - ay) * dy) / l2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(mx - (ax + dx * t), my - (ay + dy * t));
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
+  function sameSeg(x, y) {
+    const tol = 1e-3;
+    return (dist(x.a, y.a) < tol && dist(x.b, y.b) < tol) || (dist(x.a, y.b) < tol && dist(x.b, y.a) < tol);
+  }
+
+  function toggleSegment(seg) {
+    const i = state.segs.findIndex(s => sameSeg(s, seg));
+    if (i >= 0) state.segs.splice(i, 1); else state.segs.push(seg);
+    state.sample = null;
+    const ch = chainSegments(state.segs);
+    state.path = ch.path; state.closed = ch.closed;
+    syncPathInfo(ch.unused || 0);
+    schedulePreview();
+  }
+
+  function useSelectedEdges() {
+    const sel = C().getSelection ? C().getSelection() : null;
+    const edges = (sel && sel.edges) || [];
+    if (!edges.length) { toast('Select one or more part edges first, or click edges in the view', true); return; }
+    state.segs = edges.map((e, i) => ({ a: [e.a.x, e.a.y, e.a.z], b: [e.b.x, e.b.y, e.b.z], key: 'sel:' + i }));
+    state.sample = null;
+    const ch = chainSegments(state.segs);
+    state.path = ch.path; state.closed = ch.closed;
+    syncPathInfo(ch.unused || 0);
+    schedulePreview();
+  }
+
+  function setSample(kind) {
+    const s = samplePath(kind);
+    state.segs = [];
+    state.sample = kind;
+    state.path = s.path; state.closed = s.closed;
+    syncPathInfo(0);
+    schedulePreview();
+  }
+
+  function syncPathInfo(unused) {
+    if (!panel) return;
+    const el = panel.querySelector('.pp-path-info');
+    if (!el) return;
+    if (state.sample) el.textContent = 'Sample path: ' + ({ straight: 'Straight', elbow: '90\u00b0 Elbow', ubend: 'U-Bend', helix: 'Helix' }[state.sample] || state.sample);
+    else if (!state.segs.length) el.textContent = 'No path yet \u2014 click edges or pick a sample';
+    else el.textContent = `${state.segs.length} edge segment${state.segs.length === 1 ? '' : 's'} \u00b7 ${state.closed ? 'closed loop' : state.path.length + ' points'}${unused ? ' \u00b7 ' + unused + ' not connected (ignored)' : ''}`;
+    panel.querySelectorAll('[data-sample]').forEach(b => b.classList.toggle('active', b.dataset.sample === state.sample));
+  }
+
+  function toast(msg, err) { try { C().showToast(msg, !!err); } catch (_) {} }
+
+  // ---------------- panel ----------------
+  const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function lenField(id, label, mm, opts = {}) {
+    return `<label class="pp-field"><span>${label}</span><span class="pp-inwrap"><input type="text" inputmode="decimal" data-len="${id}" value="${esc(fmtNum(mm))}" ${opts.signed ? 'data-signed="1"' : ''}><em class="pp-u">${unitLbl()}</em></span></label>`;
+  }
+  function numField(id, label, v, attrs = '') {
+    return `<label class="pp-field"><span>${label}</span><span class="pp-inwrap"><input type="number" data-num="${id}" value="${esc(v)}" ${attrs}></span></label>`;
+  }
+  function slider(id, label, v, min, max, step, suffix) {
+    return `<div class="pp-slider"><div class="pp-slider-top"><span>${label}</span><b data-out="${id}">${esc(v)}${suffix || ''}</b></div><input type="range" data-range="${id}" min="${min}" max="${max}" step="${step}" value="${v}"></div>`;
+  }
+
+  function profileFields() {
+    const p = state.profile;
+    switch (p.shape) {
+      case 'circle': return lenField('diameter', 'Diameter', p.diameter);
+      case 'arc': return lenField('diameter', 'Diameter', p.diameter) + lenField('thickness', 'Thickness', p.thickness) + slider('arc_sweep_deg', 'Sweep angle', p.arc_sweep_deg, 1, 360, 1, '\u00b0');
+      case 'polygon': return numField('sides', 'Sides (3\u201364)', p.sides, 'min="3" max="64" step="1"') + lenField('diameter', 'Diameter', p.diameter) + slider('dent_pct', 'Dent (+) / Bulge (\u2212) %', p.dent_pct, -100, 95, 1, '%');
+      case 'rectangle': return lenField('width', 'Width', p.width) + lenField('height', 'Height', p.height) + slider('end_dent_pct', 'End dent (+) / bulge (\u2212) %', p.end_dent_pct, -100, 95, 1, '%');
+      case 'slot': return lenField('length', 'Length', p.length) + lenField('width', 'Width', p.width) +
+        `<label class="pp-check"><input type="checkbox" data-chk="flat_end" ${p.flat_end ? 'checked' : ''}> Flat end</label>` +
+        (p.flat_end ? `<label class="pp-check"><input type="checkbox" data-chk="swap_flat_end" ${p.swap_flat_end ? 'checked' : ''}> Flat end on other side</label>` : '');
+      case 'round_over': return lenField('diameter', 'Diameter (2 \u00d7 radius)', p.diameter) + lenField('round_height', 'Height', p.round_height) +
+        `<label class="pp-check"><input type="checkbox" data-chk="round_flip" ${p.round_flip ? 'checked' : ''}> Round on the other side</label>`;
+    }
+    return '';
+  }
+
+  function partsOptions() {
+    const st = C().getState ? C().getState() : null;
+    const parts = (st && st.parts) || [];
+    if (!state.target || !parts.some(p => p.id === state.target)) {
+      const sel = C().getSelectedPartId ? C().getSelectedPartId() : null;
+      state.target = (sel && parts.some(p => p.id === sel)) ? sel : (parts[0] ? parts[0].id : null);
+    }
+    return parts.map(p => `<option value="${esc(p.id)}" ${p.id === state.target ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  }
+
+  function renderPanel() {
+    if (!panel) return;
+    const shapes = [['circle', 'Circle'], ['arc', 'Arc'], ['polygon', 'Polygon / Star'], ['rectangle', 'Rectangle'], ['slot', 'Slot'], ['round_over', 'Round-over']];
+    panel.innerHTML = `
+      <div class="pp-head">
+        <span class="pp-ico">${ICON}</span>
+        <div class="pp-titles"><div class="pp-title">PolyPipe</div><div class="pp-sub" title="${esc(CREDIT)}">${esc(CREDIT)}</div></div>
+        <button type="button" class="pp-x" title="Close (Esc)" aria-label="Close">\u00d7</button>
+      </div>
+      <div class="pp-sec">
+        <div class="pp-sec-h">Path</div>
+        <div class="pp-path-info"></div>
+        <div class="pp-samples">
+          <button type="button" data-sample="straight">Straight</button>
+          <button type="button" data-sample="elbow">90\u00b0 Elbow</button>
+          <button type="button" data-sample="ubend">U-Bend</button>
+          <button type="button" data-sample="helix">Helix</button>
+        </div>
+        <div class="pp-row2">
+          <button type="button" class="pp-mini" data-act="use-sel">Use selected edges</button>
+          <button type="button" class="pp-mini" data-act="clear-path">Clear path</button>
+        </div>
+        <label class="pp-check"><input type="checkbox" data-top="reverse" ${state.reverse ? 'checked' : ''}> Reverse path direction</label>
+      </div>
+      <div class="pp-sec">
+        <div class="pp-sec-h">Profile shape</div>
+        <div class="pp-shapes">${shapes.map(([k, n]) => `<button type="button" data-shape="${k}" class="${state.profile.shape === k ? 'active' : ''}">${n}</button>`).join('')}</div>
+        <div class="pp-grid">${profileFields()}</div>
+      </div>
+      <div class="pp-sec">
+        <div class="pp-sec-h">Pipe</div>
+        <label class="pp-check"><input type="checkbox" data-top="hollow" ${state.hollow ? 'checked' : ''}> Hollow</label>
+        ${state.hollow ? `<div class="pp-grid">${lenField('wall', 'Wall thickness', state.wall)}</div>
+        <div class="pp-seg"><button type="button" data-wall="in" class="${!state.wall_outside ? 'active' : ''}">Wall inside</button><button type="button" data-wall="out" class="${state.wall_outside ? 'active' : ''}">Wall outside</button></div>` : ''}
+        <div class="pp-grid">${numField('rotate_deg', 'Rotate \u00b0', state.rotate_deg, 'step="5"')}${lenField('offset_x', 'Offset X', state.offset_x, { signed: true })}${lenField('offset_y', 'Offset Y', state.offset_y, { signed: true })}${numField('twist_turns', 'Twist (turns)', state.twist_turns, 'step="0.25"')}</div>
+      </div>
+      <div class="pp-sec">
+        <div class="pp-sec-h">Path trim &amp; ends</div>
+        <div class="pp-grid">${numField('trim_from', 'From %', state.trim_from, 'min="0" max="100" step="1"')}${numField('trim_to', 'To %', state.trim_to, 'min="0" max="100" step="1"')}${lenField('extend_start', 'Start end (+ext / \u2212short)', state.extend_start, { signed: true })}${lenField('extend_end', 'End end (+ext / \u2212short)', state.extend_end, { signed: true })}</div>
+        <label class="pp-check"><input type="checkbox" data-top="stations" ${state.stations ? 'checked' : ''}> Show profile stations</label>
+        ${state.stations ? `<div class="pp-grid">${numField('station_count', 'Stations', state.station_count, 'min="2" max="40" step="1"')}</div>` : ''}
+      </div>
+      <div class="pp-sec">
+        <div class="pp-sec-h">Result</div>
+        <div class="pp-seg pp-modes">
+          <button type="button" data-mode="new" class="${state.mode === 'new' ? 'active' : ''}">New Part</button>
+          <button type="button" data-mode="add" class="${state.mode === 'add' ? 'active' : ''}">Add</button>
+          <button type="button" data-mode="remove" class="${state.mode === 'remove' ? 'active' : ''}">Remove</button>
+          <button type="button" data-mode="intersect" class="${state.mode === 'intersect' ? 'active' : ''}">Intersect</button>
+        </div>
+        ${state.mode !== 'new' ? `<label class="pp-field pp-target"><span>Target part</span><select data-target>${partsOptions()}</select></label>` : ''}
+      </div>
+      <div class="pp-status"></div>
+      <div class="pp-actions">
+        <button type="button" class="pp-btn" data-act="cancel">Cancel</button>
+        <button type="button" class="pp-btn pp-primary" data-act="create">Create PolyPipe</button>
+      </div>`;
+    syncPathInfo(0);
+    updatePreview();
+  }
+
+  function refreshProfileFields() { renderPanel(); }
+
+  function onPanelInput(e) {
+    const t = e.target;
+    if (!(t instanceof HTMLElement)) return;
+    if (t.dataset.len) {
+      const v = parseLen(t.value);
+      if (!Number.isFinite(v)) return;
+      setLen(t.dataset.len, v);
+      schedulePreview();
+    } else if (t.dataset.num) {
+      const v = parseFloat(t.value);
+      if (!Number.isFinite(v)) return;
+      setNum(t.dataset.num, v);
+      schedulePreview();
+    } else if (t.dataset.range) {
+      const v = parseFloat(t.value);
+      state.profile[t.dataset.range] = v;
+      const out = panel.querySelector(`[data-out="${t.dataset.range}"]`);
+      if (out) out.textContent = v + (t.dataset.range.endsWith('pct') ? '%' : '\u00b0');
+      schedulePreview();
+    } else if (t.dataset.target !== undefined && t.tagName === 'SELECT') {
+      state.target = t.value;
+    }
+  }
+  function setLen(id, mm) {
+    if (id === 'wall') state.wall = mm;
+    else if (['offset_x', 'offset_y', 'extend_start', 'extend_end'].includes(id)) state[id] = mm;
+    else state.profile[id] = mm;
+  }
+  function setNum(id, v) {
+    if (id === 'sides') state.profile.sides = Math.max(3, Math.min(64, Math.round(v)));
+    else if (id === 'station_count') state.station_count = Math.max(2, Math.min(40, Math.round(v)));
+    else if (id in state.profile) state.profile[id] = v;
+    else state[id] = v;
+  }
+
+  function onPanelChange(e) {
+    const t = e.target;
+    if (!(t instanceof HTMLInputElement)) return;
+    if (t.dataset.chk) {
+      state.profile[t.dataset.chk] = t.checked;
+      if (t.dataset.chk === 'flat_end') renderPanel(); else schedulePreview();
+    } else if (t.dataset.top) {
+      state[t.dataset.top] = t.checked;
+      if (t.dataset.top === 'hollow' || t.dataset.top === 'stations') renderPanel(); else schedulePreview();
+    }
+  }
+
+  function onPanelClick(e) {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.classList.contains('pp-x') || b.dataset.act === 'cancel') { close(); return; }
+    if (b.dataset.act === 'create') { create(); return; }
+    if (b.dataset.act === 'use-sel') { useSelectedEdges(); return; }
+    if (b.dataset.act === 'clear-path') { state.segs = []; state.path = []; state.closed = false; state.sample = null; syncPathInfo(0); schedulePreview(); return; }
+    if (b.dataset.sample) { setSample(b.dataset.sample); return; }
+    if (b.dataset.shape) { state.profile.shape = b.dataset.shape; refreshProfileFields(); return; }
+    if (b.dataset.wall) { state.wall_outside = b.dataset.wall === 'out'; renderPanel(); return; }
+    if (b.dataset.mode) { state.mode = b.dataset.mode; renderPanel(); return; }
+  }
+
+  function requestBody() {
+    return {
+      path: state.path, closed: state.closed, reverse: state.reverse,
+      profile: state.profile,
+      hollow: state.hollow, wall: state.wall, wall_outside: state.wall_outside,
+      rotate_deg: state.rotate_deg, offset_x: state.offset_x, offset_y: state.offset_y, twist_turns: state.twist_turns,
+      trim_from: state.trim_from, trim_to: state.trim_to, extend_start: state.extend_start, extend_end: state.extend_end,
+      mode: state.mode, target_part_id: state.mode === 'new' ? null : state.target,
+    };
+  }
+
+  async function create() {
+    const pp = preparePath();
+    if (pp.error) { toast(pp.error, true); return null; }
+    if (state.mode !== 'new' && !state.target) { toast('Choose a target part', true); return null; }
+    const btn = panel && panel.querySelector('[data-act="create"]');
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating\u2026'; }
+    let res = null;
+    try {
+      res = await C().apiCall('/api/parts/polypipe', { method: 'POST', body: JSON.stringify(requestBody()) });
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Create PolyPipe'; }
+    }
+    if (res && res.id) {
+      toast('PolyPipe created');
+      close();
+    }
+    return res;
+  }
+
+  function buildPanel() {
+    if (panel) return panel;
+    panel = document.createElement('div');
+    panel.id = 'polypipe-panel';
+    panel.className = 'pp-panel hidden';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'PolyPipe');
+    const host = document.getElementById('viewport-wrap') || document.body;
+    host.appendChild(panel);
+    panel.addEventListener('input', onPanelInput);
+    panel.addEventListener('change', onPanelChange);
+    panel.addEventListener('click', onPanelClick);
+    panel.addEventListener('pointerdown', e => e.stopPropagation());
+    panel.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && e.target instanceof HTMLInputElement) { e.preventDefault(); e.target.blur(); }
+      if (e.key === 'Escape') { e.stopPropagation(); close(); }
+      e.stopPropagation();
+    });
+    return panel;
+  }
+
+  // ---------------- viewport click capture ----------------
+  function onPointerDown(e) { if (e.button === 0) downPt = [e.clientX, e.clientY]; }
+  function onPointerUp(e) {
+    if (!state.open || e.button !== 0 || !downPt) return;
+    const moved = Math.hypot(e.clientX - downPt[0], e.clientY - downPt[1]);
+    downPt = null;
+    if (moved > 4) return;
+    const seg = pickSegmentAt(e);
+    if (!seg) return;
+    e.stopPropagation();
+    e.preventDefault();
+    toggleSegment(seg);
+  }
+  function onKey(e) {
+    if (state.open && e.key === 'Escape' && !(e.target instanceof HTMLInputElement)) close();
+  }
+
+  function open() {
+    buildPanel();
+    state.open = true;
+    panel.classList.remove('hidden');
+    const sel = C().getSelection ? C().getSelection() : null;
+    if (sel && sel.edges && sel.edges.length && !state.segs.length && !state.sample) {
+      state.segs = sel.edges.map((e, i) => ({ a: [e.a.x, e.a.y, e.a.z], b: [e.b.x, e.b.y, e.b.z], key: 'sel:' + i }));
+      const ch = chainSegments(state.segs);
+      state.path = ch.path; state.closed = ch.closed;
+    }
+    if (!state.path.length) setSampleSilent('elbow');
+    renderPanel();
+    try { C().setHint('PolyPipe: click part edges or sketch lines to chain a path, adjust the profile, then Create PolyPipe'); } catch (_) {}
+  }
+  function setSampleSilent(kind) { const s = samplePath(kind); state.sample = kind; state.path = s.path; state.closed = s.closed; }
+
+  function close() {
+    state.open = false;
+    if (panel) panel.classList.add('hidden');
+    clearGroup();
+  }
+
+  // ---------------- menu injection (Build / Create 3D group) ----------------
+  function injectMenu() {
+    const panelEl = document.querySelector('#grp-create3d')?.parentElement?.querySelector('.cad-dropdown-panel');
+    if (panelEl && !panelEl.querySelector('[data-pp-menu]')) {
+      const list = panelEl.querySelector('.cad-dd-list') || panelEl;
+      const row = document.createElement('div');
+      row.className = 'cad-dd-item';
+      row.dataset.ppMenu = '1';
+      row.dataset.tool = 'polypipe';
+      row.title = 'PolyPipe \u2014 sweep a profile along a path \u00b7 ' + CREDIT;
+      const btn = document.createElement('button');
+      btn.className = 'cad-dd-main';
+      btn.innerHTML = `<span class="cad-dd-ico">${ICON}</span><span class="cad-dd-text"><span class="cad-dd-name">PolyPipe</span><span class="cad-dd-desc">Sweep Circle, Arc, Star, Rectangle, Slot or Round-over profiles along edges</span></span>`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        panelEl.classList.add('hidden');
+        document.getElementById('grp-create3d')?.classList.remove('open');
+        open();
+      });
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+  }
+
+  function init() {
+    buildPanel();
+    injectMenu();
+    const mo = new MutationObserver(() => injectMenu());
+    mo.observe(document.body, { childList: true, subtree: true });
+    const canvas = C().renderer && C().renderer.domElement;
+    if (canvas) {
+      canvas.addEventListener('pointerdown', onPointerDown, true);
+      canvas.addEventListener('pointerup', onPointerUp, true);
+    }
+    window.addEventListener('keydown', onKey, true);
+    const controls = C().controls;
+    if (controls && controls.addEventListener) controls.addEventListener('change', () => { if (state.open) scaleMarkers(); });
+    window.ChipCADPolyPipe = {
+      open, close, create, setSample, useSelectedEdges,
+      getState: () => JSON.parse(JSON.stringify({ ...state, preview: lastInfo, previewChildren: group ? group.children.length : 0 })),
+      set: (patch) => { Object.assign(state, patch || {}); if (patch && patch.profile) state.profile = { ...state.profile, ...patch.profile }; if (state.open) renderPanel(); },
+      requestBody,
+      _stations: () => { const pp = preparePath(); return pp.error ? [] : stations(pp.path, pp.closed, state.twist_turns); },
+    };
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(init, 0));
+  else setTimeout(init, 0);
+})();
