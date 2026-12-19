@@ -1352,6 +1352,17 @@ fn handle_request(
                     }
                 }
 
+                (Method::Get, [part_id, "history_preview"]) => {
+                    // Non-destructive history rollback preview: evaluate the part with only the
+                    // first `upto` feature steps, without touching the project, cache, or undo.
+                    let upto = query_param(query, "upto").and_then(|v| v.parse::<usize>().ok());
+                    let st = state.lock().unwrap();
+                    match st.history_preview(part_id, upto) {
+                        Ok(v) => json_ok(&v),
+                        Err(e) => json_err(404, e),
+                    }
+                }
+
                 (Method::Post, [part_id, "freeze"]) => {
                     let body: FreezeReq = match read_json(req) {
                         Ok(v) => v,
