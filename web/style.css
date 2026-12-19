@@ -1711,3 +1711,26 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .history-btn.hist-off { 
 .hk-help-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 2px 0; }
 .hk-help-keys { white-space: nowrap; }
 .hk-help-foot { font-size: 11px; color: var(--muted); margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
+/* ---- CC-71: compact geometry-aware right-click context menu ---- */
+.ctx-menu.cc71-menu {
+  min-width: 176px; width: 186px; max-width: 196px; padding: 3px;
+  border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,0.22);
+  font-size: 12px; line-height: 1.25; user-select: none;
+}
+.cc71-menu .cc71-head {
+  font-size: 10.5px; color: #94a3b8; padding: 3px 10px 4px; letter-spacing: 0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cc71-menu button {
+  padding: 4px 10px; font-size: 12px; border-radius: 4px; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cc71-menu .cc71-sep { height: 1px; margin: 3px 6px; background: #e2e8f0; }
+.cc71-menu button.cc71-danger { color: #dc2626; }
+.cc71-menu button.cc71-danger:hover { background: #fee2e2; }
+.cc71-menu button.cc71-disabled { opacity: 0.45; cursor: default; }
+.cc71-menu button.cc71-disabled:hover { background: transparent; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu .cc71-sep { background: var(--th-border); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu .cc71-head { color: var(--muted); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu button.cc71-danger { color: #f87171; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu button.cc71-danger:hover { background: rgba(248,113,113,0.18); }

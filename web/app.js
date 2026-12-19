@@ -6410,56 +6410,303 @@ async function deletePartById(partId) {
   await apiCall(`/api/parts/${partId}`, { method: 'DELETE' });
 }
 
+// ==== CC-71: Compact geometry-aware right-click context menu ====
 let ctxMenuEl = null;
 function closePartContextMenu() {
   if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; }
 }
-function openPartContextMenu(clientX, clientY, partId) {
-  closePartContextMenu();
+
+function cc71PartName(partId) {
+  const p = appState?.parts.find(x => x.id === partId);
+  return p ? p.name : 'Part';
+}
+
+function cc71RenamePart(partId) {
   const part = appState?.parts.find(p => p.id === partId);
   if (!part) return;
-  selectedPartId = partId;
-  renderPartsList(); renderInspector(); rebuildScene();
+  selectedPartId = part.id;
+  renderPartsList();
+  const row = partsListEl.querySelector('.part-row[data-part-id="' + part.id + '"] .part-name');
+  if (row) startInlinePartRename(part, row);
+  else { const v = prompt('Rename part', part.name); if (v && v.trim()) apiCall('/api/parts/' + part.id, { method: 'PATCH', body: { name: v.trim() } }); }
+}
+
+async function cc71DuplicatePart(partId) {
+  const entry = partMeshes.get(partId);
+  let dx = 20;
+  if (entry) {
+    const b = new THREE.Box3().setFromObject(entry.mesh);
+    if (!b.isEmpty()) dx = Math.max(5, (b.max.x - b.min.x) * 1.15);
+  }
+  const res = await apiCall('/api/parts/' + partId + '/transform', { method: 'POST', body: { dx, dy: 0, dz: 0, copy: true } });
+  if (res) showToast('Duplicated ' + cc71PartName(partId));
+}
+
+function cc71HidePart(partId) {
+  apiCall('/api/parts/' + partId, { method: 'PATCH', body: { visible: false } });
+  if (selectedFace?.partId === partId) { selectedFace = null; selectedFaces = []; }
+  selectedEdges = selectedEdges.filter(x => x.partId !== partId);
+  if (selectedVertex?.partId === partId) selectedVertex = null;
+  refreshHighlights();
+  showToast('Hid ' + cc71PartName(partId) + ' — show it again from the Parts list');
+}
+
+function cc71StartPushPull() {
+  if (!selectedFace) return;
+  const sf = selectedFace;
+  setTool('push_pull');
+  selectedFace = sf;
+  selectedFaces = [sf];
+  refreshHighlights();
+  openPushPullHud(sf);
+}
+
+function cc71SketchOnFace() {
+  setTool('line');
+  statusHintEl.textContent = 'Sketch on Face: draw lines on the selected face (Line / Rect / Circle tools all sketch on faces).';
+}
+
+// Bounding box of the current selection (face / edge(s) / corner), falling back to the selected part.
+function cc71SelectionBox() {
+  const box = new THREE.Box3();
+  const pt = new THREE.Vector3();
+  if (selectedVertex && !selectedFaces.length && !selectedEdges.length) {
+    // Corner: frame the part so the corner is in context, but focus on the corner
+    const entry = partMeshes.get(selectedVertex.partId);
+    if (entry) box.expandByObject(entry.mesh);
+    if (box.isEmpty()) box.expandByPoint(selectedVertex.point);
+    return { box, focus: selectedVertex.point.clone() };
+  }
+  if (selectedEdges.length && !selectedFaces.length) {
+    for (const se of selectedEdges) { box.expandByPoint(se.a); box.expandByPoint(se.b); }
+    return { box };
+  }
+  if (selectedFaces.length) {
+    for (const sf of selectedFaces) {
+      const entry = partMeshes.get(sf.partId);
+      if (!entry || !entry.positions || !entry.triFaces) continue;
+      const { positions, indices, triFaces } = entry;
+      for (let t = 0; t < triFaces.length; t++) {
+        if (triFaces[t] !== sf.faceIndex) continue;
+        for (let k = 0; k < 3; k++) {
+          const vi = (indices ? indices[t * 3 + k] : t * 3 + k) * 3;
+          pt.set(positions[vi], positions[vi + 1], positions[vi + 2]);
+          entry.mesh.localToWorld(pt);
+          box.expandByPoint(pt);
+        }
+      }
+    }
+    if (!box.isEmpty()) return { box };
+  }
+  if (selectedPartId && partMeshes.get(selectedPartId)) {
+    box.expandByObject(partMeshes.get(selectedPartId).mesh);
+  }
+  return { box };
+}
+
+function zoomToSelection() {
+  let { box, focus } = cc71SelectionBox();
+  if (box.isEmpty()) { fitView(); return; }
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  const minExt = Math.max(size.length() * 0.08, 1);
+  if (size.x < minExt) box.expandByVector(new THREE.Vector3((minExt - size.x) / 2, 0, 0));
+  if (size.y < minExt) box.expandByVector(new THREE.Vector3(0, (minExt - size.y) / 2, 0));
+  if (size.z < minExt) box.expandByVector(new THREE.Vector3(0, 0, (minExt - size.z) / 2));
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  if (focus) center.lerp(focus, 0.35);
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-4) dir.set(0.72, -0.78, 0.62);
+  dir.normalize();
+  const corners = [];
+  for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
+  // Largest fraction of the viewport (width or height) covered by the box when viewed from `dist`.
+  const probe = camera.clone();
+  const coverage = (dist) => {
+    probe.position.copy(center).addScaledVector(dir, dist);
+    probe.up.set(0, 0, 1);
+    probe.lookAt(center);
+    probe.updateMatrixWorld(true);
+    probe.updateProjectionMatrix();
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const c of corners) {
+      const v = c.clone().project(probe);
+      minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x);
+      minY = Math.min(minY, v.y); maxY = Math.max(maxY, v.y);
+    }
+    return Math.max((maxX - minX) / 2, (maxY - minY) / 2);
+  };
+  const want = 0.60;
+  let lo = 0.5, hi = Math.max(1000, camera.position.distanceTo(center) * 4, size.length() * 40);
+  for (let i = 0; i < 48; i++) {
+    const mid = (lo + hi) / 2;
+    if (coverage(mid) > want) lo = mid; else hi = mid;
+  }
+  const dist = Math.max((lo + hi) / 2, controls.minDistance + 0.1);
+  animateCameraTo(center.clone().addScaledVector(dir, dist), center, new THREE.Vector3(0, 0, 1));
+}
+
+function openContextMenu(clientX, clientY, kind, partId) {
+  closePartContextMenu();
   const menu = document.createElement('div');
-  menu.className = 'ctx-menu';
-  const addItem = (label, fn) => {
+  menu.className = 'ctx-menu cc71-menu';
+  menu.dataset.kind = kind;
+  menu.setAttribute('role', 'menu');
+  const header = (text) => {
+    const h = document.createElement('div');
+    h.className = 'cc71-head';
+    h.textContent = text;
+    menu.appendChild(h);
+  };
+  const divider = () => {
+    const d = document.createElement('div');
+    d.className = 'cc71-sep';
+    menu.appendChild(d);
+  };
+  const addItem = (label, fn, opts = {}) => {
     const b = document.createElement('button');
+    b.type = 'button';
     b.textContent = label;
-    b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); };
+    b.dataset.action = opts.id || label;
+    if (opts.danger) b.classList.add('cc71-danger');
+    if (opts.disabled) { b.disabled = true; b.classList.add('cc71-disabled'); }
+    b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); if (!opts.disabled) fn(); };
     menu.appendChild(b);
   };
-  if (isLinkedReplica(part)) addItem(`Make Unique (Linked ×${replicaCount(part)})`, () => makePartUnique(part.id));
-  addItem('Rename', () => {
-    selectedPartId = part.id;
-    renderPartsList();
-    const row = partsListEl.querySelector(`.part-row[data-part-id="${part.id}"] .part-name`);
-    if (row) startInlinePartRename(part, row);
-    else { const v = prompt('Rename part', part.name); if (v && v.trim()) apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { name: v.trim() } }); }
-  });
-  addItem('Delete', () => deletePartById(part.id));
+  const part = partId ? appState?.parts.find(p => p.id === partId) : null;
+  const pname = part ? part.name : '';
+
+  if (kind === 'face') {
+    header('Face · ' + pname);
+    addItem('Push / Pull', () => cc71StartPushPull(), { id: 'push_pull' });
+    addItem('Offset', () => { if (!cc66HandleContextAction('face', 'offset')) setTool('offset'); }, { id: 'offset' });
+    addItem('Shell', () => setTool('shell'), { id: 'shell' });
+    addItem('Hole', () => { if (!cc66HandleContextAction('face', 'hole_wizard')) setTool('hole_wizard'); }, { id: 'hole' });
+    addItem('Draft', () => { if (!cc66HandleContextAction('face', 'draft')) setTool('draft'); }, { id: 'draft' });
+    addItem('Sketch on Face', () => cc71SketchOnFace(), { id: 'sketch' });
+    divider();
+    addItem('Zoom to Selection', () => zoomToSelection(), { id: 'zoom_sel' });
+    addItem('Duplicate', () => cc71DuplicatePart(partId), { id: 'duplicate' });
+    if (part && isLinkedReplica(part)) addItem('Make Unique (Linked ×' + replicaCount(part) + ')', () => makePartUnique(part.id), { id: 'make_unique' });
+    addItem('Rename', () => cc71RenamePart(partId), { id: 'rename' });
+    addItem('Hide', () => cc71HidePart(partId), { id: 'hide' });
+    addItem('Delete', () => deletePartById(partId), { id: 'delete', danger: true });
+  } else if (kind === 'edge') {
+    const n = selectedEdges.length;
+    header((n > 1 ? n + ' Edges' : 'Edge') + ' · ' + pname);
+    addItem('Fillet', () => cc66HandleContextAction('edge', 'fillet'), { id: 'fillet' });
+    addItem('Chamfer', () => cc66HandleContextAction('edge', 'chamfer'), { id: 'chamfer' });
+    addItem('Measure', () => cc66HandleContextAction('edge', 'dim'), { id: 'measure' });
+    addItem('Select All Edges', () => cc66HandleContextAction('edge', 'cc66_select_loop'), { id: 'all_edges' });
+    divider();
+    addItem('Zoom to Selection', () => zoomToSelection(), { id: 'zoom_sel' });
+    addItem('Rename Part', () => cc71RenamePart(partId), { id: 'rename' });
+    addItem('Delete Part', () => deletePartById(partId), { id: 'delete', danger: true });
+  } else if (kind === 'corner') {
+    header('Corner · ' + pname);
+    addItem('Move from Corner', () => cc66HandleContextAction('corner', 'cc66_move_corner'), { id: 'move_corner' });
+    addItem('Rotate Here', () => cc66HandleContextAction('corner', 'cc66_rotate_corner'), { id: 'rotate_corner' });
+    addItem('Fillet Corner', () => cc66HandleContextAction('corner', 'cc66_fillet_corner'), { id: 'fillet_corner' });
+    addItem('Chamfer Corner', () => cc66HandleContextAction('corner', 'cc66_chamfer_corner'), { id: 'chamfer_corner' });
+    addItem('Measure', () => cc66HandleContextAction('corner', 'cc66_measure_corner'), { id: 'measure' });
+    divider();
+    addItem('Zoom to Selection', () => zoomToSelection(), { id: 'zoom_sel' });
+  } else {
+    addItem('Zoom to Fit All', () => fitView(), { id: 'fit_all' });
+    addItem('Reset View', () => snapView('home'), { id: 'reset_view' });
+    addItem('Toggle Grid', () => document.getElementById('toggle-grid')?.click(), { id: 'toggle_grid' });
+    divider();
+    addItem('Undo', () => document.getElementById('btn-undo')?.click(), { id: 'undo', disabled: !appState?.can_undo });
+    addItem('Redo', () => document.getElementById('btn-redo')?.click(), { id: 'redo', disabled: !appState?.can_redo });
+  }
+
   document.body.appendChild(menu);
   const w = menu.offsetWidth, h = menu.offsetHeight;
-  menu.style.left = `${Math.min(clientX, window.innerWidth - w - 6)}px`;
-  menu.style.top = `${Math.min(clientY, window.innerHeight - h - 6)}px`;
+  const x = Math.max(4, Math.min(clientX, window.innerWidth - w - 6));
+  const y = Math.max(4, Math.min(clientY, window.innerHeight - h - 6));
+  menu.style.left = x + 'px';
+  menu.style.top = y + 'px';
   ctxMenuEl = menu;
+  window.ChipCAD?.updateContextBar?.();
 }
+
+// Right-click selection: same hit priority as left-click (corner > edge > face).
+function cc71SelectForRightClick(e) {
+  const eng = ensureInferenceEngine();
+  const sub = eng ? eng.pickSubEntity(e) : null;
+  if (!sub) return { kind: 'empty', partId: null };
+  selectedPartId = sub.partId;
+  if (sub.kind === 'vertex') {
+    const same = selectedVertex && selectedVertex.partId === sub.partId && selectedVertex.point.distanceTo(sub.pos) < 0.05;
+    if (!same) {
+      selectedVertex = { partId: sub.partId, point: sub.pos.clone(), key: sub.key || null };
+      selectedFace = null; selectedFaces = []; selectedEdges = [];
+    }
+    return { kind: 'corner', partId: sub.partId };
+  }
+  if (sub.kind === 'edge') {
+    const already = selectedFaces.length === 0 && selectedEdges.some(x => x.partId === sub.partId && x.edgeKey === sub.edgeKey);
+    if (!already) {
+      selectedVertex = null; selectedFace = null; selectedFaces = [];
+      selectedEdges = [{ partId: sub.partId, edgeKey: sub.edgeKey, a: sub.a.clone(), b: sub.b.clone(), isSplitLoop: !!sub.isSplitLoop, splitId: sub.splitId || null }];
+    }
+    return { kind: 'edge', partId: sub.partId };
+  }
+  // face
+  const splitHit = pickSplitRegionOnFace(sub);
+  const region = splitHit ? splitHit.region : null;
+  const already = !selectedVertex && selectedFace && selectedFace.partId === sub.partId && selectedFace.faceIndex === sub.faceIndex
+    && (selectedFace.splitRegion || null) === region && selectedEdges.length === 0;
+  if (!already) {
+    selectedVertex = null; selectedEdges = [];
+    selectedFace = { partId: sub.partId, faceIndex: sub.faceIndex, face: sub.face, splitLoop: splitHit ? splitHit.loop : null, splitRegion: region };
+    selectedFaces = [selectedFace];
+  }
+  return { kind: 'face', partId: sub.partId };
+}
+
 (function setupPartContextMenu() {
   let down = null;
-  renderer.domElement.addEventListener('pointerdown', (e) => {
-    if (e.button === 2) down = { x: e.clientX, y: e.clientY };
-    if (ctxMenuEl && !ctxMenuEl.contains(e.target)) closePartContextMenu();
-  });
-  renderer.domElement.addEventListener('pointerup', (e) => {
-    if (e.button !== 2 || !down) return;
-    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+  const canvas = renderer.domElement;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button === 2) down = { x: e.clientX, y: e.clientY, moved: 0 };
+  }, true);
+  canvas.addEventListener('pointermove', (e) => {
+    if (down && (e.buttons & 2)) down.moved = Math.max(down.moved, Math.hypot(e.clientX - down.x, e.clientY - down.y));
+  }, true);
+  // Decide on release, so a right-drag orbit never opens the menu.
+  // Windows/Linux-Firefox fire 'contextmenu' on release; Linux Chrome / macOS fire it on press,
+  // so in that case wait for the matching pointerup before deciding.
+  let pendingCtx = null; // press-time contextmenu waiting for release
+  const finishRightClick = (e) => {
+    const start = down;
     down = null;
-    if (moved >= 4) return; // right-drag orbit
-    const hit = pickFaceAtEvent(e);
-    if (hit) openPartContextMenu(e.clientX, e.clientY, hit.partId);
-    else closePartContextMenu();
+    pendingCtx = null;
+    const moved = start ? Math.max(start.moved, Math.hypot(e.clientX - start.x, e.clientY - start.y)) : 0;
+    if (!start || moved >= 5) { closePartContextMenu(); return; } // right-drag orbit: never open
+    const sel = cc71SelectForRightClick(e);
+    if (sel.kind !== 'empty') {
+      renderPartsList(); renderInspector(); refreshHighlights();
+    }
+    openContextMenu(e.clientX, e.clientY, sel.kind, sel.partId);
+  };
+  canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if ((e.buttons & 2) && down) { pendingCtx = { x: e.clientX, y: e.clientY }; return; } // fired on press
+    finishRightClick(e);
   });
+  window.addEventListener('pointerup', (e) => {
+    if (e.button !== 2 || !pendingCtx) return;
+    finishRightClick(e);
+  }, true);
+  window.addEventListener('pointercancel', () => { pendingCtx = null; }, true);
+  window.addEventListener('pointerdown', (e) => {
+    if (ctxMenuEl && !ctxMenuEl.contains(e.target)) closePartContextMenu();
+  }, true);
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePartContextMenu(); });
   window.addEventListener('wheel', () => closePartContextMenu(), { passive: true });
+  window.addEventListener('blur', () => closePartContextMenu());
 })();
 
 function renderPartsList() {
