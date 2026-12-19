@@ -239,6 +239,7 @@
         </div>
 
         <div class="cat-tabs" role="tablist">
+          <button type="button" class="cat-tab cat-tab-shapes" data-cat-tab="shapes" role="tab">◆ Shapes (Direct Modeling)</button>
           <button type="button" class="cat-tab" data-cat-tab="mcmaster" role="tab">McMaster-Carr</button>
           <button type="button" class="cat-tab" data-cat-tab="maker" role="tab">Thingiverse / Printables</button>
           <button type="button" class="cat-tab" data-cat-tab="onshape" role="tab">Onshape</button>
@@ -271,7 +272,8 @@
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-selected', active ? 'true' : 'false');
       });
-      if (tab === 'mcmaster') renderMcMaster(bodyEl, close);
+      if (tab === 'shapes' && window.ChipCADShapes) window.ChipCADShapes.renderTab(bodyEl, close);
+      else if (tab === 'mcmaster') renderMcMaster(bodyEl, close);
       else if (tab === 'maker') renderMaker(bodyEl, close);
       else if (tab === 'onshape') renderOnshape(bodyEl, close);
       else if (tab === 'sketchup') renderSketchUp(bodyEl, close);
