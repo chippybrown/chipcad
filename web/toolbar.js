@@ -372,8 +372,13 @@ export const CONTEXT_ACTIONS = {
     { id: 'shell', label: 'Shell' }, { id: 'draft', label: 'Draft' }, { id: 'paint', label: 'Paint' },
   ],
   edge: [
-    { id: 'fillet', label: 'Fillet' }, { id: 'chamfer', label: 'Chamfer' }, { id: 'follow_me', label: 'Follow Me' },
-    { id: 'move', label: 'Move' }, { id: 'dim', label: 'Dimension' },
+    { id: 'fillet', label: 'Fillet' }, { id: 'chamfer', label: 'Chamfer' },
+    { id: 'dim', label: 'Measure / Dim', icon: 'dim' }, { id: 'cc66_select_loop', label: 'All Edges', icon: 'select' },
+  ],
+  corner: [
+    { id: 'cc66_move_corner', label: 'Move from Corner', icon: 'move' }, { id: 'cc66_rotate_corner', label: 'Rotate here', icon: 'rotate' },
+    { id: 'cc66_fillet_corner', label: 'Fillet Corner', icon: 'fillet' }, { id: 'cc66_chamfer_corner', label: 'Chamfer Corner', icon: 'chamfer' },
+    { id: 'cc66_measure_corner', label: 'Measure', icon: 'tape' },
   ],
   part: [
     { id: 'move', label: 'Move' }, { id: 'rotate', label: 'Rotate' }, { id: 'scale', label: 'Scale' },
@@ -528,13 +533,15 @@ function selectionSignature(sel) {
   if (!sel) return '';
   const f = (sel.faces || []).map(x => x.partId + ':' + x.faceIndex + ':' + (x.splitRegion ?? '')).join(',');
   const e = (sel.edges || []).map(x => x.partId + ':' + x.edgeKey).join(',');
-  return (sel.partId || '') + '|' + f + '|' + e + '|' + (ctxState.partFromList ? 'L' : '') + (ctxState.wholePart ? 'W' : '');
+  const v = sel.vertex ? 'V:' + sel.vertex.partId + ':' + [sel.vertex.point.x, sel.vertex.point.y, sel.vertex.point.z].map(n => n.toFixed(2)).join(',') : '';
+  return (sel.partId || '') + '|' + f + '|' + e + '|' + v + '|' + (ctxState.partFromList ? 'L' : '') + (ctxState.wholePart ? 'W' : '');
 }
 
 export function classifySelection(sel) {
   if (!sel) return null;
   const faces = sel.faces || [];
   const edges = sel.edges || [];
+  if (sel.vertex && faces.length === 0 && edges.length === 0) return 'corner';
   if ((ctxState.wholePart || ctxState.partFromList) && sel.partId) return 'part';
   if (faces.length === 0 && edges.length === 0) return null;
   if (edges.length > 0 && faces.length === 0) return 'edge';
@@ -577,16 +584,26 @@ function renderCtxBar(kind) {
       b.dataset.tool = a.id;
       b.dataset.cat = iconCategory(a.id);
       b.title = t ? tip(t) : a.label;
-      b.innerHTML = iconSvg(a.id, 18) + '<span>' + a.label + '</span>';
+      b.dataset.kind = kind;
+      b.innerHTML = iconSvg(a.icon || a.id, 18) + '<span>' + a.label + '</span>';
       b.addEventListener('click', (e) => {
         e.stopPropagation();
+        // CC-66: edge/corner/face actions run instantly (live preview + wheel) when handled.
+        const handled = window.ChipCAD?.handleContextAction?.(kind, a.id);
         // Switch straight into the tool; selection arrays are untouched by setTool.
-        window.ChipCAD?.setTool?.(a.id);
+        if (!handled) window.ChipCAD?.setTool?.(a.id);
         bar.classList.add('hidden');
         ctxState.dismissedSig = ctxState.lastSig;
       });
       bar.appendChild(b);
     }
+  }
+  // CC-66: badge text reflects multi-selection ("2 EDGES")
+  const tagEl = bar.querySelector('.cc-ctx-tag');
+  if (tagEl) {
+    const sel = window.ChipCAD?.getSelection?.();
+    const n = (sel?.edges || []).length;
+    tagEl.textContent = kind === 'face' ? 'Face' : kind === 'edge' ? (n > 1 ? n + ' Edges' : 'Edge') : kind === 'corner' ? 'Corner' : 'Part';
   }
   bar.classList.remove('hidden');
   const cur = window.ChipCAD?.getActiveTool?.();

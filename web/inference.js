@@ -908,8 +908,8 @@
       if (!rect.width || !rect.height) return null;
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      const vTol = opts.vertexTol || 10;
-      const eTol = opts.edgeTol || 8;
+      const vTol = opts.vertexTol || 12;
+      const eTol = opts.edgeTol || 15;
 
       // Pre-check frontmost visible face world distance to ignore occluded back-side vertices/edges
       const fh = pickFaceAtEvent(e);

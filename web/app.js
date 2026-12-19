@@ -917,8 +917,8 @@ if (!window.SketchUpInference) {
       if (!rect.width || !rect.height) return null;
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      const vTol = opts.vertexTol || 10;
-      const eTol = opts.edgeTol || 8;
+      const vTol = opts.vertexTol || 12;
+      const eTol = opts.edgeTol || 15;
 
       // Pre-check frontmost visible face world distance to ignore occluded back-side vertices/edges
       const fh = pickFaceAtEvent(e);
@@ -2215,6 +2215,7 @@ let faceSplitLoops = [];       // [{ id, partId, faceIndex, planeOrigin, uAxis, 
 let splitLoopUndoStack = [];
 let splitLoopRedoStack = [];
 let selectedEdges = [];        // [{ partId, edgeKey, a, b, isSplitLoop, splitId }]
+let selectedVertex = null;     // CC-66: { partId, point: Vector3, key } corner selection
 let selectedFaces = [];        // [{ partId, faceIndex, face, splitLoop?, splitRegion? }]
 let hoveredSubEntity = null;   // { kind: 'vertex'|'edge'|'face', ... }
 let lastSelectClick = null;    // { time, x, y, count, partId, faceIndex, edgeKey }
@@ -2385,12 +2386,31 @@ function buildSplitRegionOverlay(loop, region, colorHex, opacity) {
   return new THREE.Mesh(geom2d, mat);
 }
 
-function buildEdgeHighlight(a, b, colorHex) {
+function buildVertexMarker(p, colorHex, scale = 1) {
+  const r = Math.max(camera.position.distanceTo(p) * 0.0065, 0.7) * scale;
+  const m = new THREE.Mesh(
+    new THREE.SphereGeometry(r, 18, 14),
+    new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false, transparent: true, opacity: 0.95 })
+  );
+  m.position.copy(p);
+  m.renderOrder = 962;
+  const ring = new THREE.Mesh(
+    new THREE.SphereGeometry(r * 1.35, 18, 14),
+    new THREE.MeshBasicMaterial({ color: 0x0f172a, depthTest: false, transparent: true, opacity: 0.55 })
+  );
+  ring.position.copy(p);
+  ring.renderOrder = 961;
+  const g = new THREE.Group();
+  g.add(ring); g.add(m);
+  return g;
+}
+
+function buildEdgeHighlight(a, b, colorHex, thick = 1) {
   const grp = new THREE.Group();
   const dir = b.clone().sub(a);
   const len = dir.length();
   if (len < 1e-4) return grp;
-  const rad = Math.max(camera.position.distanceTo(a.clone().add(b).multiplyScalar(0.5)) * 0.0028, 0.28);
+  const rad = Math.max(camera.position.distanceTo(a.clone().add(b).multiplyScalar(0.5)) * 0.0028, 0.28) * thick;
   const cylGeom = new THREE.CylinderGeometry(rad, rad, len, 6, 1, false);
   const cylMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false, transparent: true, opacity: 0.92 });
   const mesh = new THREE.Mesh(cylGeom, cylMat);
@@ -5348,12 +5368,22 @@ function refreshHighlights() {
   }
 
   for (const se of selectedEdges) {
-    const eh = buildEdgeHighlight(se.a, se.b, 0x2563eb);
+    const eh = buildEdgeHighlight(se.a, se.b, 0xf97316, 1.9);
     if (eh) highlightGroup.add(eh);
   }
 
-  if (hoveredSubEntity && hoveredSubEntity.kind === 'edge') {
-    const eh = buildEdgeHighlight(hoveredSubEntity.a, hoveredSubEntity.b, 0x0ea5e9);
+  // CC-66: selected corner marker
+  if (selectedVertex && selectedVertex.point) {
+    highlightGroup.add(buildVertexMarker(selectedVertex.point, 0xf97316, 1.35));
+  }
+
+  if (hoveredSubEntity && hoveredSubEntity.kind === 'vertex' && activeTool === 'select') {
+    // CC-66: subtle hover dot on the corner under the cursor
+    const already = selectedVertex && selectedVertex.point.distanceTo(hoveredSubEntity.pos) < 1e-3;
+    if (!already) highlightGroup.add(buildVertexMarker(hoveredSubEntity.pos, 0xfacc15, 1.0));
+  } else if (hoveredSubEntity && hoveredSubEntity.kind === 'edge') {
+    // CC-66: bright, unmistakable hover highlight along the hovered edge
+    const eh = buildEdgeHighlight(hoveredSubEntity.a, hoveredSubEntity.b, 0xfacc15, 2.2);
     if (eh) highlightGroup.add(eh);
   } else if (hoveredFace) {
     const alreadySelected = selFaceList.some(sf => sf.partId === hoveredFace.partId && sf.faceIndex === hoveredFace.faceIndex && sf.splitRegion === hoveredFace.splitRegion);
@@ -5934,11 +5964,12 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   if (activeTool === 'select') {
     const eng = ensureInferenceEngine();
     const sub = eng ? eng.pickSubEntity(e) : null;
-    if (!sub || sub.kind === 'vertex') {
+    if (!sub) {
       if (!e.shiftKey) {
         selectedFace = null;
         selectedFaces = [];
         selectedEdges = [];
+        selectedVertex = null;
       }
       clearActiveSketch();
       hideHuds();
@@ -5958,16 +5989,30 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     selectedPartId = sub.partId;
     hideHuds();
 
-    if (clickCount === 3) {
+    if (sub.kind === 'vertex' && clickCount < 3) {
+      // CC-66: corner selection
+      selectedVertex = { partId: sub.partId, point: sub.pos.clone(), key: sub.key || null };
+      selectedFace = null;
+      selectedFaces = [];
+      selectedEdges = [];
+    } else if (clickCount === 3) {
+      selectedVertex = null;
       const part = appState?.parts.find(p => p.id === sub.partId);
       selectedFaces = (part?.faces || []).map(f => ({ partId: sub.partId, faceIndex: f.index, face: f }));
       selectedFace = selectedFaces[0] || null;
       selectedEdges = eng ? eng.getPartEdges(sub.partId).map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone(), isSplitLoop: !!s.isSplitLoop, splitId: s.splitId || null })) : [];
       showToast(`Selected whole part: ${part?.name || sub.partId} (${selectedFaces.length} faces, ${selectedEdges.length} edges)`);
     } else if (sub.kind === 'edge') {
+      selectedVertex = null;
       const edgeRec = { partId: sub.partId, edgeKey: sub.edgeKey, a: sub.a.clone(), b: sub.b.clone(), isSplitLoop: !!sub.isSplitLoop, splitId: sub.splitId || null };
-      if (e.shiftKey) {
-        const idx = selectedEdges.findIndex(x => x.edgeKey === edgeRec.edgeKey);
+      // CC-66: Shift+click, Ctrl+click or Cmd/Meta+click toggles edges in/out of a multi-edge selection
+      const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+      if (additive) {
+        const hadEdgesOnly = selectedEdges.length > 0 && selectedFaces.length === 0;
+        if (!hadEdgesOnly) selectedEdges = [];
+        selectedFace = null;
+        selectedFaces = [];
+        const idx = selectedEdges.findIndex(x => x.partId === edgeRec.partId && x.edgeKey === edgeRec.edgeKey);
         if (idx >= 0) selectedEdges.splice(idx, 1);
         else selectedEdges.push(edgeRec);
       } else {
@@ -5976,6 +6021,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
         selectedEdges = [edgeRec];
       }
     } else if (sub.kind === 'face') {
+      selectedVertex = null;
       const splitHit = pickSplitRegionOnFace(sub);
       const faceRec = {
         partId: sub.partId,
@@ -9456,6 +9502,441 @@ async function handleV013Vcb(raw) {
 // ============================================================================
 // ChipCAD v0.1.4 Bridge, Custom SVG Toolbar & 31 Advanced Tools Init
 // ============================================================================
+// ==== CC-66: Edge / Corner selection action bars + instant live previews with mouse-wheel scrubbing ====
+const cc66PreviewGroup = new THREE.Group();
+scene.add(cc66PreviewGroup);
+let cc66Live = null; // { kind: 'offset'|'hole'|'draft', ... }
+
+function cc66LenStep(e) {
+  const inches = prefs.units === 'in';
+  if (e && e.shiftKey) return inches ? 25.4 / 32 : 0.1;
+  if (e && (e.ctrlKey || e.altKey || e.metaKey)) return inches ? 25.4 / 4 : 5;
+  return inches ? 25.4 / 16 : 1;
+}
+function cc66DefaultOffsetMm() { return prefs.units === 'in' ? 6.35 : 5; }   // 0.25" / 5 mm
+function cc66DefaultHoleDiaMm() { return prefs.units === 'in' ? 6.35 : 6; }  // 0.25" / 6 mm
+
+function cc66EdgesMeetingVertex(v) {
+  const eng = ensureInferenceEngine();
+  if (!eng || !v) return [];
+  const tol = 0.05;
+  return eng.getPartEdges(v.partId).filter(s => s.a.distanceTo(v.point) < tol || s.b.distanceTo(v.point) < tol);
+}
+
+function cc66EdgeToFc(se) {
+  const a = se.a, b = se.b;
+  return { partId: se.partId, a: [a.x, a.y, a.z], b: [b.x, b.y, b.z], mid: [(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2] };
+}
+
+function cc66FocusInput(id) {
+  const inp = document.getElementById(id);
+  if (!inp) return;
+  setTimeout(() => { try { inp.focus({ preventScroll: true }); inp.select?.(); } catch {} }, 30);
+}
+
+// Start Fillet / Chamfer immediately on the given edge records with live preview + wheel
+function cc66StartFilletChamfer(mode, edgeRecs, partId, allEdges = false) {
+  setTool(mode);
+  fcState.mode = mode;
+  fcState.partId = partId;
+  fcState.allEdges = !!allEdges;
+  fcState.edges = allEdges ? [] : edgeRecs.map(cc66EdgeToFc);
+  fcSyncUnits(true);
+  document.getElementById('hud-fillet')?.classList.remove('hidden');
+  syncFilletHudUi();
+  renderFilletChamferOverlay();
+  cc66FocusInput('fc-val');
+  statusHintEl.textContent = (mode === 'fillet' ? 'Fillet' : 'Chamfer') + ': live preview on ' +
+    (allEdges ? 'all edges' : edgeRecs.length + ' edge' + (edgeRecs.length === 1 ? '' : 's')) +
+    ' — roll the mouse wheel to change the ' + (mode === 'fillet' ? 'radius' : 'distance') + ', Apply / Enter commits, Esc cancels.';
+}
+
+function cc66SelectLoop() {
+  if (!selectedEdges.length) return;
+  const eng = ensureInferenceEngine();
+  const pid = selectedEdges[0].partId;
+  const all = eng ? eng.getPartEdges(pid) : [];
+  selectedEdges = all.map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone(), isSplitLoop: !!s.isSplitLoop, splitId: s.splitId || null }));
+  selectedFace = null; selectedFaces = []; selectedVertex = null;
+  refreshHighlights();
+  window.ChipCAD?.updateContextBar?.();
+  showToast('Selected all ' + selectedEdges.length + ' edges on this part — click Fillet or Chamfer to round/bevel them all');
+}
+
+function cc66MeasureEdge() {
+  if (!selectedEdges.length) return;
+  const se = selectedEdges[0];
+  setTool('dim');
+  beginDimPullOut(se.a, se.b, se.partId);
+}
+
+function cc66MoveFromCorner() {
+  const v = selectedVertex;
+  if (!v) return;
+  const pid = v.partId;
+  const pt = v.point.clone();
+  setTool('move');
+  selectedPartId = pid;
+  renderPartsList(); renderInspector();
+  moveState = { partId: pid, basePt: pt, curDelta: new THREE.Vector3(), axisLock: null, copy: false };
+  statusHintEl.textContent = 'Move from Corner: move the mouse to move the whole part from this corner (snaps + RGB axes), click to place, type distance + Enter. Esc cancels.';
+}
+
+function cc66RotateHere() {
+  const v = selectedVertex;
+  if (!v) return;
+  const pid = v.partId;
+  const pt = v.point.clone();
+  setTool('rotate');
+  selectedPartId = pid;
+  renderPartsList(); renderInspector();
+  rotState = { phase: 'arm', partId: pid, pivot: pt, axis: new THREE.Vector3(0, 0, 1), refArm: null, angleDeg: 0 };
+  statusHintEl.textContent = 'Rotate here: pivot locked to this corner — click to set the reference arm, then move/click or type degrees + Enter.';
+}
+
+function cc66MeasureCorner() {
+  const v = selectedVertex;
+  if (!v) return;
+  const pt = v.point.clone();
+  setTool('tape');
+  tapeState = { kind: 'measure', startPt: pt };
+  statusHintEl.textContent = 'Tape Measure: anchored at this corner — click the second point to measure.';
+}
+
+function cc66CornerFillet(mode) {
+  const v = selectedVertex;
+  if (!v) return;
+  const edges = cc66EdgesMeetingVertex(v);
+  if (!edges.length) { showToast('No edges meet at this corner', true); return; }
+  cc66StartFilletChamfer(mode, edges, v.partId);
+}
+
+// ---- Compact live-preview HUD (Offset / Hole / Draft) ----
+function cc66EnsureLiveHud() {
+  let hud = document.getElementById('cc66-live-hud');
+  if (hud) return hud;
+  hud = document.createElement('div');
+  hud.id = 'cc66-live-hud';
+  hud.className = 'float-hud hidden';
+  hud.innerHTML = [
+    '<div class="hud-title"><span id="cc66-live-title">Offset</span><button class="hud-close" id="cc66-live-close" title="Cancel (Esc)">×</button></div>',
+    '<div class="hud-row" id="cc66-live-extra"></div>',
+    '<div class="hud-row">',
+    '<label class="hud-label" id="cc66-live-lbl">Distance</label>',
+    '<input id="cc66-live-val" type="text" inputmode="decimal" class="hud-input" />',
+    '<button id="cc66-live-apply" class="btn-primary">Apply</button>',
+    '</div>',
+    '<div class="hud-row" style="font-size:11px;opacity:.8;"><span id="cc66-live-hint">Roll the mouse wheel to adjust · Enter applies · Esc cancels</span></div>',
+  ].join('');
+  (document.querySelector('.viewport-wrap') || document.body).appendChild(hud);
+  hud.addEventListener('pointerdown', (e) => e.stopPropagation());
+  document.getElementById('cc66-live-close').onclick = () => cc66CancelLive();
+  document.getElementById('cc66-live-apply').onclick = () => cc66ApplyLive();
+  const inp = document.getElementById('cc66-live-val');
+  inp.addEventListener('input', () => {
+    if (!cc66Live) return;
+    const raw = inp.value.trim();
+    if (cc66Live.kind === 'draft') {
+      const a = parseFloat(raw);
+      if (Number.isFinite(a)) { cc66Live.angle = Math.max(-45, Math.min(45, a)); cc66RenderLive(); }
+      return;
+    }
+    const v = parseLenMm(raw);
+    if (!Number.isFinite(v)) return;
+    if (cc66Live.kind === 'offset') { cc66Live.distMm = raw.startsWith('+') ? Math.abs(v) : (raw.startsWith('-') ? -Math.abs(v) : (cc66Live.distMm < 0 ? -Math.abs(v) : v)); }
+    else if (cc66Live.kind === 'hole') { if (v > 0) cc66Live.diaMm = v; }
+    cc66RenderLive();
+  });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); cc66ApplyLive(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cc66CancelLive(); }
+  });
+  return hud;
+}
+
+function cc66ShowLiveHud(title, label) {
+  const hud = cc66EnsureLiveHud();
+  document.getElementById('cc66-live-title').textContent = title;
+  document.getElementById('cc66-live-lbl').textContent = label;
+  document.getElementById('cc66-live-extra').style.display = 'none';
+  hud.classList.remove('hidden');
+}
+
+function cc66SyncLiveInput() {
+  const inp = document.getElementById('cc66-live-val');
+  if (!inp || !cc66Live || document.activeElement === inp && inp.dataset.typing === '1') return;
+  if (cc66Live.kind === 'offset') inp.value = (cc66Live.distMm >= 0 ? '+' : '-') + fmtLen(Math.abs(cc66Live.distMm));
+  else if (cc66Live.kind === 'hole') inp.value = fmtLen(cc66Live.diaMm);
+  else if (cc66Live.kind === 'draft') inp.value = cc66Live.angle.toFixed(1);
+}
+
+function cc66CancelLive() {
+  cc66Live = null;
+  clearGroup(cc66PreviewGroup);
+  document.getElementById('cc66-live-hud')?.classList.add('hidden');
+  setDragReadout(null);
+  if (activeTool !== 'select') setTool('select');
+  refreshHighlights();
+}
+
+function cc66LineLoop(pts, color) {
+  const g = new THREE.BufferGeometry().setFromPoints(pts.concat([pts[0]]));
+  const ln = new THREE.Line(g, new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.98 }));
+  ln.renderOrder = 978;
+  return ln;
+}
+
+function cc66RenderLive() {
+  clearGroup(cc66PreviewGroup);
+  if (!cc66Live) return;
+  if (cc66Live.kind === 'offset') {
+    const src = cc66Live.src;
+    const pts = offsetPolygonJS(sampleSketchOutlineUV(src), cc66Live.distMm);
+    cc66Live.previewPts = pts;
+    if (pts) {
+      const wp = pts.map(([u, v]) => uvToWorld(src, u, v, 0.3));
+      cc66PreviewGroup.add(cc66LineLoop(wp, 0x10b981));
+      const shape = new THREE.Shape(pts.map(([u, v]) => new THREE.Vector2(u, v)));
+      const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
+      const m = new THREE.Matrix4().makeBasis(src.uAxis, src.vAxis, src.normal);
+      mesh.quaternion.setFromRotationMatrix(m);
+      mesh.position.copy(src.planeOrigin).addScaledVector(src.normal, 0.25);
+      mesh.renderOrder = 977;
+      cc66PreviewGroup.add(mesh);
+    }
+    const txt = pts ? 'Offset: ' + (cc66Live.distMm >= 0 ? '+' : '') + fmtLenUnit(cc66Live.distMm) + (cc66Live.distMm < 0 ? ' (inward)' : ' (outward)') : 'Offset too large inward';
+    statusHintEl.textContent = txt + ' — roll the mouse wheel to grow/shrink, Apply / Enter commits, Esc cancels.';
+  } else if (cc66Live.kind === 'hole') {
+    const L = cc66Live;
+    const r = Math.max(L.diaMm / 2, 0.05);
+    const basis = makePlaneBasis([L.normal.x, L.normal.y, L.normal.z]);
+    const pts = [];
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2;
+      pts.push(L.center.clone().addScaledVector(basis.u, Math.cos(a) * r).addScaledVector(basis.v, Math.sin(a) * r).addScaledVector(L.normal, 0.3));
+    }
+    cc66PreviewGroup.add(cc66LineLoop(pts, 0xf43f5e));
+    const depth = L.depthMm || 20;
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r, r, depth, 40, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false }));
+    cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), L.normal.clone().negate());
+    cyl.position.copy(L.center).addScaledVector(L.normal, -depth / 2);
+    cyl.renderOrder = 977;
+    cc66PreviewGroup.add(cyl);
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(Math.max(r * 0.12, 0.3), 12, 10), new THREE.MeshBasicMaterial({ color: 0xf43f5e, depthTest: false }));
+    dot.position.copy(L.center).addScaledVector(L.normal, 0.3);
+    dot.renderOrder = 979;
+    cc66PreviewGroup.add(dot);
+    statusHintEl.textContent = 'Hole Ø ' + fmtLenUnit(L.diaMm) + ' — roll the mouse wheel to change the diameter, click another spot on the face to move it, Apply / Enter cuts it, Esc cancels.';
+  } else if (cc66Live.kind === 'draft') {
+    const L = cc66Live;
+    const part = appState?.parts?.find(p => p.id === L.partId);
+    if (part) {
+      const ov = buildFaceOverlay(part.id, L.faceIndex, 0xa855f7, 0.32);
+      if (ov) cc66PreviewGroup.add(ov);
+      const c = new THREE.Vector3(...L.centroid);
+      const n = L.normal.clone();
+      const up = Math.abs(n.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+      const lean = n.clone().multiplyScalar(Math.cos(L.angle * Math.PI / 180)).addScaledVector(up, Math.sin(L.angle * Math.PI / 180)).normalize();
+      const len = 40;
+      const straight = new THREE.Line(new THREE.BufferGeometry().setFromPoints([c, c.clone().addScaledVector(n, len)]),
+        new THREE.LineDashedMaterial({ color: 0x94a3b8, dashSize: 3, gapSize: 2, depthTest: false }));
+      straight.computeLineDistances(); straight.renderOrder = 978;
+      cc66PreviewGroup.add(straight);
+      const tilted = new THREE.ArrowHelper(lean, c, len, 0xa855f7, 8, 5);
+      tilted.traverse(o => { if (o.material) { o.material.depthTest = false; } o.renderOrder = 979; });
+      cc66PreviewGroup.add(tilted);
+    }
+    statusHintEl.textContent = 'Draft ' + L.angle.toFixed(1) + '° on the clicked face — roll the mouse wheel to change the angle, Apply / Enter commits, Esc cancels.';
+  }
+  cc66SyncLiveInput();
+}
+
+async function cc66ApplyLive() {
+  const L = cc66Live;
+  if (!L) return;
+  if (L.kind === 'offset') {
+    if (!L.previewPts) { showToast('Offset too large inward', true); return; }
+    const src = L.src, pts = L.previewPts, d = L.distMm;
+    cc66CancelLive();
+    if (src.targetPartId != null && src.faceIndex != null) commitOffsetSplitLoop(src, pts, d);
+    return;
+  }
+  if (L.kind === 'hole') {
+    const res = await apiCall('/api/parts/' + L.partId + '/hole-wizard', {
+      method: 'POST',
+      body: {
+        hole_type: 'simple', face_point: [L.center.x, L.center.y, L.center.z], normal: [L.normal.x, L.normal.y, L.normal.z],
+        diameter: L.diaMm, depth: L.depthMm || 15, through: true,
+        cbore_dia: 0, cbore_depth: 0, csink_dia: 0, csink_angle: 0, thread_spec: null,
+      },
+    });
+    if (res) { showToast('Placed hole Ø ' + fmtLenUnit(L.diaMm)); cc66CancelLive(); }
+    return;
+  }
+  if (L.kind === 'draft') {
+    const part = appState?.parts?.find(p => p.id === L.partId);
+    if (!part) return;
+    const face = (part.faces || []).find(f => f.index === L.faceIndex);
+    const pts = face ? [face.centroid] : [L.centroid];
+    const pull = Math.abs(L.normal.z) > 0.7 ? [1, 0, 0] : [0, 0, 1];
+    const res = await apiCall('/api/parts/' + L.partId + '/draft', {
+      method: 'POST',
+      body: { face_points: pts, neutral_origin: part.bbox_min, pull_dir: pull, angle_deg: L.angle },
+    });
+    if (res) { showToast('Draft ' + L.angle.toFixed(1) + '° applied'); cc66CancelLive(); }
+  }
+}
+
+function cc66FaceRecFromSelection() {
+  const sf = selectedFace || (selectedFaces.length ? selectedFaces[selectedFaces.length - 1] : null);
+  if (!sf || !sf.face) return null;
+  return sf;
+}
+
+function cc66StartOffset() {
+  const sf = cc66FaceRecFromSelection();
+  if (!sf) return false;
+  let src = null;
+  if (sf.splitLoop && sf.splitRegion === 'inner') {
+    const l = sf.splitLoop;
+    src = { id: 'split_src_' + l.id, kind: 'polygon', closed: true, planeOrigin: l.planeOrigin.clone(), uAxis: l.uAxis.clone(), vAxis: l.vAxis.clone(), normal: l.normal.clone(), targetPartId: l.partId, faceIndex: l.faceIndex, points: l.innerPoints.map(p => [p[0], p[1]]) };
+  } else {
+    src = extractFaceBoundarySketch({ partId: sf.partId, faceIndex: sf.faceIndex, face: sf.face });
+    if (src) src.faceIndex = sf.faceIndex;
+  }
+  if (!src) { showToast('Offset needs a flat face', true); return true; }
+  setTool('offset');
+  const d = -cc66DefaultOffsetMm();
+  cc66Live = { kind: 'offset', src, distMm: d, previewPts: null };
+  if (!offsetPolygonJS(sampleSketchOutlineUV(src), d)) cc66Live.distMm = d / 4;
+  cc66ShowLiveHud('Offset Face', 'Distance (inward −)');
+  cc66RenderLive();
+  cc66FocusInput('cc66-live-val');
+  return true;
+}
+
+function cc66StartHole() {
+  const sf = cc66FaceRecFromSelection();
+  if (!sf) return false;
+  if (!sf.face.normal) { showToast('Hole needs a flat face', true); return true; }
+  const partId = sf.partId, faceIndex = sf.faceIndex;
+  const n = new THREE.Vector3(...sf.face.normal).normalize();
+  const c = new THREE.Vector3(...sf.face.centroid);
+  const part = appState?.parts?.find(p => p.id === partId);
+  let depth = 15;
+  if (part?.bbox_min && part?.bbox_max) depth = new THREE.Vector3(...part.bbox_max).sub(new THREE.Vector3(...part.bbox_min)).length();
+  cc66Live = { kind: 'hole', partId, faceIndex, normal: n, center: c, diaMm: cc66DefaultHoleDiaMm(), depthMm: depth };
+  cc66ShowLiveHud('Hole', 'Diameter (' + prefs.units + ')');
+  cc66RenderLive();
+  cc66FocusInput('cc66-live-val');
+  return true;
+}
+
+function cc66StartDraft() {
+  const sf = cc66FaceRecFromSelection();
+  if (!sf) return false;
+  if (!sf.face.normal) { showToast('Draft needs a flat face', true); return true; }
+  cc66Live = { kind: 'draft', partId: sf.partId, faceIndex: sf.faceIndex, normal: new THREE.Vector3(...sf.face.normal).normalize(), centroid: [...sf.face.centroid], angle: 5 };
+  cc66ShowLiveHud('Draft Face', 'Angle (°)');
+  cc66RenderLive();
+  cc66FocusInput('cc66-live-val');
+  return true;
+}
+
+// Called by the bottom context bar. Returns true if handled instantly.
+function cc66HandleContextAction(kind, id) {
+  if (cc66Live) cc66CancelLive();
+  if (kind === 'edge') {
+    const edges = selectedEdges.slice();
+    if (!edges.length) return false;
+    if (id === 'fillet' || id === 'chamfer') { cc66StartFilletChamfer(id, edges, edges[0].partId); return true; }
+    if (id === 'dim') { cc66MeasureEdge(); return true; }
+    if (id === 'cc66_select_loop') { cc66SelectLoop(); return true; }
+    return false;
+  }
+  if (kind === 'corner') {
+    if (!selectedVertex) return false;
+    if (id === 'cc66_move_corner') { cc66MoveFromCorner(); return true; }
+    if (id === 'cc66_rotate_corner') { cc66RotateHere(); return true; }
+    if (id === 'cc66_fillet_corner') { cc66CornerFillet('fillet'); return true; }
+    if (id === 'cc66_chamfer_corner') { cc66CornerFillet('chamfer'); return true; }
+    if (id === 'cc66_measure_corner') { cc66MeasureCorner(); return true; }
+    return false;
+  }
+  if (kind === 'face') {
+    if (id === 'offset') return cc66StartOffset();
+    if (id === 'hole_wizard') return cc66StartHole();
+    if (id === 'draft') return cc66StartDraft();
+  }
+  return false;
+}
+
+// Wheel: scrub the active live value instead of zooming the camera
+window.addEventListener('wheel', (e) => {
+  const fcActive = (activeTool === 'fillet' || activeTool === 'chamfer') && (fcState.edges.length > 0 || fcState.allEdges);
+  if (!cc66Live && !fcActive) return;
+  if (e.target && e.target.closest && e.target.closest('textarea, select')) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  let dy = e.deltaY;
+  if (e.deltaMode === 1) dy *= 16; else if (e.deltaMode === 2) dy *= 100;
+  if (!dy) return;
+  const dir = dy < 0 ? 1 : -1;
+  if (cc66Live) {
+    if (cc66Live.kind === 'draft') {
+      const st = e.shiftKey ? 0.5 : 1;
+      cc66Live.angle = Math.max(-45, Math.min(45, Math.round((cc66Live.angle + dir * st) * 10) / 10));
+    } else {
+      const st = cc66LenStep(e);
+      if (cc66Live.kind === 'offset') {
+        const next = Math.round((cc66Live.distMm + dir * st) * 1e6) / 1e6;
+        if (next < 0 && !offsetPolygonJS(sampleSketchOutlineUV(cc66Live.src), next)) return;
+        cc66Live.distMm = next;
+      } else if (cc66Live.kind === 'hole') {
+        cc66Live.diaMm = Math.max(st, Math.round((cc66Live.diaMm + dir * st) * 1e6) / 1e6);
+      }
+    }
+    cc66RenderLive();
+    return;
+  }
+  const inp = document.getElementById('fc-val');
+  if (!inp) return;
+  const st = cc66LenStep(e);
+  const cur = fcRequestedMm();
+  const next = Math.max(st, Math.round((cur + dir * st) * 1e6) / 1e6);
+  inp.value = fmtLen(next);
+  fcValEdited = true;
+  fcValUnits = prefs.units;
+  renderFilletChamferOverlay();
+  statusHintEl.textContent = (fcState.mode === 'fillet' ? 'Fillet radius ' : 'Chamfer distance ') + fmtLenUnit(next) + ' — roll the wheel to adjust, Apply / Enter commits, Esc cancels.';
+}, { passive: false, capture: true });
+
+// Enter / Escape for live previews (capture so the global Escape handler doesn't race)
+window.addEventListener('keydown', (e) => {
+  if (!cc66Live) return;
+  if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); cc66ApplyLive(); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cc66CancelLive(); }
+}, true);
+
+// Hole preview: clicking another spot on the same face moves the hole center
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!cc66Live || cc66Live.kind !== 'hole' || e.button !== 0) return;
+  const hit = pickFaceAtEvent(e);
+  if (!hit || hit.partId !== cc66Live.partId || hit.faceIndex !== cc66Live.faceIndex || !hit.point) return;
+  cc66Live.center = hit.point.clone();
+  cc66RenderLive();
+});
+
+// Any tool switch cancels a live preview
+{
+  const origSetTool = setTool;
+  setTool = function (tool) {
+    if (cc66Live) { cc66Live = null; clearGroup(cc66PreviewGroup); document.getElementById('cc66-live-hud')?.classList.add('hidden'); }
+    return origSetTool(tool);
+  };
+}
+
 window.ChipCAD = {
   THREE,
   importCadFile,
@@ -9563,7 +10044,12 @@ window.ChipCAD = {
   getInferenceEngine: () => ensureInferenceEngine(),
   findSnap: (e, opts) => findSnap(e, opts),
   getFaceSplitLoops: () => faceSplitLoops,
-  getSelection: () => ({ partId: selectedPartId, faces: selectedFaces, edges: selectedEdges }),
+  getSelection: () => ({ partId: selectedPartId, faces: selectedFaces, edges: selectedEdges, vertex: selectedVertex }),
+  handleContextAction: (kind, id) => cc66HandleContextAction(kind, id),
+  getLivePreview: () => (cc66Live ? { kind: cc66Live.kind, distMm: cc66Live.distMm, diaMm: cc66Live.diaMm, angle: cc66Live.angle, previewChildren: cc66PreviewGroup.children.length } : null),
+  getFilletState: () => ({ mode: fcState.mode, edges: fcState.edges.length, allEdges: fcState.allEdges, value: document.getElementById('fc-val')?.value, overlayChildren: v013OverlayGroup.children.length }),
+  getMoveState: () => (moveState ? { partId: moveState.partId, basePt: [moveState.basePt.x, moveState.basePt.y, moveState.basePt.z] } : null),
+  getSelectedVertexPoint: () => (selectedVertex ? [selectedVertex.point.x, selectedVertex.point.y, selectedVertex.point.z] : null),
   apiCall: async (url, opts = {}) => {
     if (opts.skipState) {
       try {

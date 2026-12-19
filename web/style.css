@@ -1615,3 +1615,8 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .fc-use-max { color: #fe
   .cad-dd-list.cad-dd-list-cols { grid-template-columns: 1fr; }
 }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cad-flyout-section { color: var(--muted, #94a3b8); border-top-color: var(--th-border, #334155); }
+/* CC-66: Corner context bar badge + compact live preview HUD */
+.cc-ctx-corner { background: #fce7f3; color: #be185d; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-corner { background: #4a1d3a; color: #f9a8d4; }
+#cc66-live-hud { min-width: 230px; }
+#cc66-live-hud .hud-input { width: 84px; }
