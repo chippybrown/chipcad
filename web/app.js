@@ -8775,11 +8775,6 @@ function hierDecoratePartRow(row, part) {
       vis.title = shown ? 'Hide part and subparts' : 'Show part and subparts';
       vis.onclick = (e) => { e.stopPropagation(); hierToggleEye(key); };
     }
-    const del = row.querySelector('.part-icon-btn.del');
-    if (del) {
-      const prev = del.onclick;
-      del.onclick = (e) => { e.stopPropagation(); cc112RequestDelete(key); }; // CC-112: confirm, delete subtree
-    }
   }
   hierMakeDraggable(row, key);
   hierMakeDropTarget(row, key);
@@ -8810,15 +8805,12 @@ function hierAsmRow(key) {
   nm.ondblclick = (e) => { e.stopPropagation(); hierStartAsmRename(a, nm); };
   row.append(chev, icon, nm);
   if (kids.length) { const cnt = document.createElement('span'); cnt.className = 'hier-count'; cnt.textContent = String(hierDescendants(key).filter(k => !isAsmKey(k)).length); cnt.title = 'Subparts'; row.appendChild(cnt); }
-  const ren = document.createElement('button'); ren.className = 'part-icon-btn ren'; ren.title = depth ? 'Rename subpart' : 'Rename part'; ren.textContent = '✎';
-  ren.onclick = (e) => { e.stopPropagation(); hierStartAsmRename(a, row.querySelector('.part-name')); };
+  // CC-122: no inline rename/delete buttons in Parts tree rows; Rename + Delete live in the right-click menu (and double-click / Delete key)
   const vis = document.createElement('button'); vis.className = 'part-icon-btn';
   const shown = hierNodeShown(key);
   vis.title = (shown ? 'Hide ' : 'Show ') + (depth ? 'subpart' : 'part'); vis.textContent = shown ? '👁' : '🚫';
   vis.onclick = (e) => { e.stopPropagation(); hierToggleEye(key); };
-  const del = document.createElement('button'); del.className = 'part-icon-btn del'; del.title = 'Delete ' + (depth ? 'subpart' : 'part') + '…'; del.textContent = '×';
-  del.onclick = (e) => { e.stopPropagation(); cc112RequestDelete(key); };
-  row.append(ren, vis, del);
+  row.append(vis);
   row.onclick = () => hierSelectGroup(key);
   hierMakeDraggable(row, key);
   hierMakeDropTarget(row, key);
@@ -8962,14 +8954,7 @@ function renderPartsList() {
       startInlinePartRename(part, nameSpan);
     };
 
-    const renBtn = document.createElement('button');
-    renBtn.className = 'part-icon-btn ren';
-    renBtn.title = 'Rename part';
-    renBtn.textContent = '✎';
-    renBtn.onclick = (e) => {
-      e.stopPropagation();
-      startInlinePartRename(part, nameSpan);
-    };
+    // CC-122: inline rename pencil + delete × removed from Parts tree rows (Rename/Delete via right-click menu, double-click, Delete key)
 
     const visBtn = document.createElement('button');
     visBtn.className = 'part-icon-btn';
@@ -8978,15 +8963,6 @@ function renderPartsList() {
     visBtn.onclick = (e) => {
       e.stopPropagation();
       apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { visible: !part.visible } });
-    };
-
-    const delBtn = document.createElement('button');
-    delBtn.className = 'part-icon-btn del';
-    delBtn.title = 'Delete part';
-    delBtn.textContent = '×';
-    delBtn.onclick = (e) => {
-      e.stopPropagation();
-      cc112RequestDelete(pk(part.id)); // CC-112: confirm before deleting
     };
 
     row.onclick = () => {
@@ -9009,9 +8985,9 @@ function renderPartsList() {
       uq.title = 'Make Unique (unlink this replica)';
       uq.textContent = '◇';
       uq.onclick = (e) => { e.stopPropagation(); makePartUnique(part.id); };
-      row.append(swatch, nameSpan, lb, uq, renBtn, visBtn, delBtn);
+      row.append(swatch, nameSpan, lb, uq, visBtn);
     } else {
-      row.append(swatch, nameSpan, renBtn, visBtn, delBtn);
+      row.append(swatch, nameSpan, visBtn);
     }
     hierDecoratePartRow(row, part);
     partsListEl.appendChild(row);

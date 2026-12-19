@@ -2913,17 +2913,8 @@ body.cv-hide-measures .placed-dim-input { display: none !important; }
 
 /* ===== CC-102: Declutter Parts list + resizable left sidebar ===== */
 .sidebar { position: relative; }
-/* Rename + Delete stay hidden until the row is hovered (or holds keyboard focus); the eyeball is always visible */
-.parts-list .part-row > .part-icon-btn.ren,
-.parts-list .part-row > .part-icon-btn.del {
-  display: none;
-}
-.parts-list .part-row:hover > .part-icon-btn.ren,
-.parts-list .part-row:hover > .part-icon-btn.del,
-.parts-list .part-row:focus-within > .part-icon-btn.ren,
-.parts-list .part-row:focus-within > .part-icon-btn.del {
-  display: inline-block;
-}
+/* CC-122: inline Rename ✎ + Delete × buttons removed from Parts tree rows (right-click menu only),
+   so the eyeball stays fixed at the far right of every row with zero hover layout shift. */
 .parts-list .part-row { gap: 4px; }
 .parts-list .part-name { min-width: 0; }
 /* Compact motion icons (Drawer Slide / Door Hinge) replace the wide text pills */
