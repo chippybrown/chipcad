@@ -1,18 +1,27 @@
-// ChipCAD Part History rollback (mouse-wheel scrubbing through a part's construction steps).
-// Non-destructive: the 3D view shows a server-evaluated prefix of the part's steps via
-// GET /api/parts/:id/history_preview?upto=N; the project itself is never modified.
+// ChipCAD Part History: compact single-line Part Steps, Edit Step pop-up, and an explicit
+// Rollback mode with mouse-wheel history scrubbing.
+// Non-destructive rollback: the 3D view shows a server-evaluated prefix of the part's steps via
+// GET /api/parts/:id/history_preview?upto=N; the project itself is never modified by rollback.
 (function () {
   const C = () => window.ChipCAD;
   // rb = { partId, index, total, preview, stepsSig }
   // index = number of history rows shown (1 = base only ... total = base + all steps)
   let rb = null;
   let reqSeq = 0;
+  let rbMode = false;       // explicit Rollback toggle
+  let rbModePart = null;    // part id the rollback mode belongs to
   let wheelAccum = 0;
   let wheelLastT = 0;
+  let editor = null;        // { partId, stepId|null, n }
 
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (mm) => { try { return C().fmtLen(mm); } catch { return String(mm); } };
   const units = () => { try { return C().getUnits(); } catch { return 'mm'; } };
+  const unitLbl = () => (units() === 'in' ? 'in' : 'mm');
+  const toMm = (v) => (units() === 'in' ? v * 25.4 : v);
+  const state = () => C().getState();
+  const getPart = (id) => state()?.parts.find(p => p.id === id) || null;
+  const selPart = () => getPart(C().getSelectedPartId());
 
   function normalLabel(n) {
     if (!n) return '';
@@ -32,7 +41,6 @@
   }
 
   function stepLabel(st) {
-    const u = units();
     switch (st.kind) {
       case 'push_pull': return 'Push/Pull (' + normalLabel(st.normal) + ') ' + fmt(st.distance);
       case 'sketch_extrude': {
@@ -44,7 +52,7 @@
           ? 'Rotate ' + (st.rotate_angle_deg || 0).toFixed(1) + '°'
           : 'Move [' + fmt(st.dx) + ', ' + fmt(st.dy) + ', ' + fmt(st.dz) + ']';
       case 'cut_hole': return 'Round Hole ⌀' + fmt(st.diameter);
-      case 'cut_pocket': return 'Rect Pocket (' + normalLabel(st.normal) + ')';
+      case 'cut_pocket': case 'cut_rect': return 'Rect Pocket (' + normalLabel(st.normal) + ')';
       case 'fillet': return 'Fillet R' + fmt(st.radius);
       case 'chamfer': return 'Chamfer ' + fmt(st.distance);
       case 'shell': return 'Shell ' + fmt(st.thickness);
@@ -57,6 +65,12 @@
       case 'scale': return 'Scale';
       default: return String(st.kind || 'Step').replace(/_/g, ' ');
     }
+  }
+
+  function deleteBtnHtml(inner) {
+    if (!inner) return '';
+    const m = String(inner).match(/<button class="step-del"[\s\S]*?<\/button>/);
+    return m ? m[0].replace('class="step-del"', 'class="step-del hist-del"') : '';
   }
 
   function stepsSig(part) {
@@ -111,6 +125,34 @@
     }
   }
 
+  // ---------------- Rollback mode ----------------
+  function isRollbackMode(part) {
+    return rbMode && (!part || rbModePart === part.id);
+  }
+
+  function enterRollback(part) {
+    if (!part || !part.history_enabled) return;
+    closeEditor();
+    rbMode = true;
+    rbModePart = part.id;
+    C().renderInspector();
+    C().showToast('Rollback mode ON: roll the mouse wheel to scrub history · Esc or Done exits');
+  }
+
+  function exitRollback() {
+    if (!rbMode && !rb) return;
+    rbMode = false;
+    rbModePart = null;
+    if (rb) clearRollback(true);
+    else C().renderInspector();
+  }
+
+  function toggleRollback(part) {
+    if (isRollbackMode(part)) exitRollback();
+    else enterRollback(part);
+  }
+
+  // ---------------- Rendering ----------------
   function renderSteps(part, existingCards) {
     if (!part.history_enabled) {
       return '<div style="font-size:11.5px;color:#64748b">Direct solid mode (history off). Turn History ON to record new steps.</div>';
@@ -120,110 +162,309 @@
     if (rb && (rb.partId !== part.id || rb.stepsSig !== stepsSig(part) || rb.total !== total)) {
       rb = null; reqSeq++; setTimeout(() => C().rebuildScene(), 0);
     }
+    if (rbMode && rbModePart !== part.id) { rbMode = false; rbModePart = null; }
+    const mode = isRollbackMode(part);
     const active = isActiveFor(part);
     const cur = active ? rb.index : total;
 
     const rows = [];
     const rowHtml = (n, label, stepId, inner) => {
       const rolled = n > cur;
-      const isCur = n === cur;
-      return '<div class="hist-row' + (rolled ? ' hist-rolled' : '') + (isCur ? ' hist-current' : '') + '" data-hist-n="' + n + '" ' + (stepId ? 'data-step-id="' + esc(stepId) + '"' : '') + ' title="Click to show the part at step ' + n + '">'
-        + '<div class="hist-row-head"><span class="hist-num">' + n + '</span><span class="hist-label">' + esc(label) + '</span>' + (rolled ? '<span class="hist-rolled-tag">rolled back</span>' : '') + '</div>'
-        + (inner || '')
+      const isCur = mode && n === cur;
+      const tip = mode ? 'Rollback: click to show the part at step ' + n : 'Click to edit step ' + n;
+      return '<div class="hist-row' + (rolled ? ' hist-rolled' : '') + (isCur ? ' hist-current' : '') + '" data-hist-n="' + n + '" ' + (stepId ? 'data-step-id="' + esc(stepId) + '"' : '') + ' title="' + tip + '">'
+        + '<div class="hist-row-head"><span class="hist-num">' + n + '</span><span class="hist-label">' + esc(label) + '</span>'
+        + (rolled ? '<span class="hist-rolled-tag" title="Rolled back">&#8630;</span>' : '')
+        + deleteBtnHtml(inner)
+        + '</div>'
         + '</div>';
     };
-    const divider = () => '<div class="hist-divider' + (active ? ' active' : '') + '" title="Rollback bar"><span></span><em>' + (active ? '▲ later steps rolled back' : 'end of history') + '</em><span></span></div>';
+    const divider = () => '<div class="hist-divider' + (active ? ' active' : '') + '" title="Rollback bar"><span></span><em>' + (active ? '&#9650; later steps rolled back' : 'end of history') + '</em><span></span></div>';
 
     rows.push(rowHtml(1, baseLabel(part), null, ''));
-    if (cur === 1) rows.push(divider());
+    if (mode && cur === 1) rows.push(divider());
     const cards = existingCards || [];
     steps.forEach((st, i) => {
       const n = i + 2;
       rows.push(rowHtml(n, stepLabel(st), st.id, cards[i] || ''));
-      if (cur === n) rows.push(divider());
+      if (mode && cur === n && n !== total) rows.push(divider());
     });
     if (steps.length === 0) rows.push('<div style="font-size:11.5px;color:#64748b;margin-top:4px">No extra feature steps yet.</div>');
 
-    const badge = active
-      ? '<span class="hist-badge rolled" id="hist-badge">Showing Step ' + cur + ' of ' + total + ' — Rollback active</span>'
-      : '<span class="hist-badge" id="hist-badge">Step ' + total + ' / ' + total + '</span>';
+    const toggle = '<button type="button" id="hist-rb-toggle" class="hist-rb-toggle' + (mode ? ' on' : '') + '" aria-pressed="' + (mode ? 'true' : 'false') + '" title="'
+      + (mode ? 'Rollback mode is ON: the mouse wheel scrubs history. Click to exit and restore the full part.' : 'Turn on Rollback mode: roll the mouse wheel to step backward/forward through this part\'s history live in 3D.')
+      + '">&#9194; ' + (mode ? 'Rollback: ON' : 'Rollback') + '</button>';
+
+    let banner = '';
+    if (mode) {
+      const badge = active
+        ? '<span class="hist-badge rolled" id="hist-badge">Showing Step ' + cur + ' of ' + total + ' — Rollback active</span>'
+        : '<span class="hist-badge" id="hist-badge">Step ' + total + ' / ' + total + '</span>';
+      banner = '<div class="hist-rb-banner" id="hist-rb-banner">'
+        + '<div class="hist-rb-banner-top">' + badge
+        + '<span class="hist-nav">'
+        + '<button type="button" class="hist-nav-btn" id="hist-prev" title="Step back in history" ' + (cur <= 1 ? 'disabled' : '') + '>&#9664;</button>'
+        + '<button type="button" class="hist-nav-btn" id="hist-next" title="Step forward in history" ' + (cur >= total ? 'disabled' : '') + '>&#9654;</button>'
+        + '<button type="button" class="hist-latest hist-done" id="hist-done" title="Exit Rollback mode and restore the full part (all steps kept)">Done</button>'
+        + '</span></div>'
+        + '<div class="hist-rb-banner-sub">Wheel scrubs history · Esc or Done exits</div>'
+        + '</div>';
+    } else {
+      banner = '<div class="hist-toolbar"><span class="hist-badge" id="hist-badge">Step ' + total + ' / ' + total + '</span></div>';
+    }
+
     return ''
-      + '<div class="hist-toolbar">'
-      + badge
-      + '<span class="hist-nav">'
-      + '<button type="button" class="hist-nav-btn" id="hist-prev" title="Step back in history" ' + (cur <= 1 ? 'disabled' : '') + '>◀</button>'
-      + '<button type="button" class="hist-nav-btn" id="hist-next" title="Step forward in history" ' + (cur >= total ? 'disabled' : '') + '>▶</button>'
-      + '<button type="button" class="hist-latest" id="hist-latest" title="Return to the latest step (all steps kept)" ' + (active ? '' : 'disabled') + '>Latest</button>'
-      + '</span>'
-      + '</div>'
-      + '<div class="hist-list" id="hist-list" title="Hover here and roll the mouse wheel: up = earlier steps, down = later steps">'
+      + '<div class="hist-mode-row">' + toggle + '</div>'
+      + banner
+      + '<div class="hist-list' + (mode ? ' rb-mode' : '') + '" id="hist-list" title="' + (mode ? 'Rollback mode: roll the wheel to scrub history, click a step to jump there' : 'Click a step to edit it · turn on Rollback to scrub history with the wheel') + '">'
       + rows.join('')
       + '</div>'
-      + '<div class="hist-hint">Hover + roll wheel to scrub history · click a step to jump · Esc = Latest</div>';
+      + (mode ? '' : '<div class="hist-hint">Click a step to edit · Rollback: wheel scrubs history</div>');
+  }
+
+  function scrub(part, dir) {
+    const total = 1 + (part.steps?.length || 0);
+    if (total <= 1) return;
+    const cur = (rb && rb.partId === part.id) ? rb.index : total;
+    setIndex(part, cur + dir);
+  }
+
+  function wheelStep(e) {
+    const now = performance.now();
+    if (now - wheelLastT > 400) wheelAccum = 0;
+    wheelLastT = now;
+    if (wheelAccum !== 0 && Math.sign(wheelAccum) !== Math.sign(e.deltaY)) wheelAccum = 0;
+    wheelAccum += e.deltaY * (e.deltaMode === 1 ? 33 : 1);
+    if (Math.abs(wheelAccum) < 40) return 0;
+    const dir = wheelAccum < 0 ? -1 : 1; // wheel up (negative deltaY) = backward
+    wheelAccum = 0;
+    return dir;
   }
 
   function wire(part) {
     const sec = document.getElementById('hist-section');
     if (!sec || !part || !part.history_enabled) return;
-    const total = 1 + (part.steps?.length || 0);
-    const curIdx = () => (rb && rb.partId === part.id ? rb.index : total);
-    const live = () => C().getState()?.parts.find(x => x.id === part.id) || part;
+    const live = () => getPart(part.id) || part;
 
-    // Window-level capture listener registered at load (before app.js) so hovering Part Steps
-    // owns the wheel even when a dimension input is focused (site-wide input wheel scrubbing).
+    const tgl = document.getElementById('hist-rb-toggle');
+    if (tgl) tgl.onclick = (e) => { e.stopPropagation(); toggleRollback(live()); };
+
+    // Rollback OFF: no wheel handler here, so the sidebar scrolls normally.
+    // Rollback ON: the window-level capture handler below scrubs history anywhere.
     if (!window.__chipcadHistWheel) {
       window.__chipcadHistWheel = true;
       window.addEventListener('wheel', (e) => {
-        const secNow = document.getElementById('hist-section');
-        if (!secNow || !e.target || !secNow.contains(e.target) || !secNow.__histWheel) return;
-        secNow.__histWheel(e);
+        if (!rbMode) return;
+        const p = getPart(rbModePart);
+        if (!p) return;
+        // Let the Edit Step pop-up keep its own wheel scrubbing if it is open.
+        if (editor && e.target && e.target.closest && e.target.closest('#hist-edit-pop')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        const dir = wheelStep(e);
+        if (dir) scrub(p, dir);
       }, { passive: false, capture: true });
     }
-    sec.__histWheel = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      if (total <= 1) return;
-      const now = performance.now();
-      if (now - wheelLastT > 400) wheelAccum = 0;
-      wheelLastT = now;
-      if (wheelAccum !== 0 && Math.sign(wheelAccum) !== Math.sign(e.deltaY)) wheelAccum = 0;
-      wheelAccum += e.deltaY * (e.deltaMode === 1 ? 33 : 1);
-      const THRESH = 40;
-      if (Math.abs(wheelAccum) < THRESH) return;
-      const dir = wheelAccum < 0 ? -1 : 1; // wheel up (negative deltaY) = backward
-      wheelAccum = 0;
-      setIndex(live(), curIdx() + dir);
-    };
 
     sec.querySelectorAll('.hist-row').forEach(row => {
       row.addEventListener('click', (e) => {
-        if (e.target.closest('input, button, select, label')) return;
+        if (e.target.closest('button')) return;
         const n = parseInt(row.dataset.histN, 10);
-        setIndex(live(), n);
+        if (isRollbackMode(live())) {
+          setIndex(live(), n);
+        } else {
+          openEditor(live(), n, row);
+        }
       });
     });
     const prev = document.getElementById('hist-prev');
     const next = document.getElementById('hist-next');
-    const latest = document.getElementById('hist-latest');
+    const done = document.getElementById('hist-done');
+    const total = 1 + (part.steps?.length || 0);
+    const curIdx = () => (rb && rb.partId === part.id ? rb.index : total);
     if (prev) prev.onclick = () => setIndex(live(), curIdx() - 1);
     if (next) next.onclick = () => setIndex(live(), curIdx() + 1);
-    if (latest) latest.onclick = () => clearRollback(true);
+    if (done) done.onclick = () => exitRollback();
   }
 
+  // ---------------- Edit Step pop-up ----------------
+  // Field descriptors: { key, label, value (display units), kind: 'len'|'deg', patch: 'step'|'base'|'project' }
+  function fieldsFor(part, n) {
+    const u = unitLbl();
+    // Numeric (unit-less) display value; ChipCAD.fmtLen includes the unit suffix, which a number input rejects.
+    const num = (mm) => { const v = units() === 'in' ? mm / 25.4 : mm; return String(Number(v.toFixed(units() === 'in' ? 4 : 3))); };
+    if (n === 1) {
+      const b = part.base || {};
+      if (b.kind === 'box') return [
+        { key: 'width', label: 'Width (' + u + ')', value: num(b.width), kind: 'len', via: 'base' },
+        { key: 'depth', label: 'Depth (' + u + ')', value: num(b.depth), kind: 'len', via: 'base' },
+        { key: 'height', label: 'Height (' + u + ')', value: num(b.height), kind: 'len', via: 'base' },
+      ];
+      if (b.kind === 'cylinder') return [
+        { key: 'diameter', label: 'Diameter (' + u + ')', value: num(b.diameter), kind: 'len', via: 'base' },
+        { key: 'height', label: 'Height (' + u + ')', value: num(b.height), kind: 'len', via: 'base' },
+      ];
+      if (b.kind === 'sketch_extrude' && b.distance != null) return [
+        { key: 'distance', label: 'Extrude (' + u + ')', value: num(b.distance), kind: 'len', via: 'project_base' },
+      ];
+      return [];
+    }
+    const st = part.steps[n - 2];
+    if (!st) return [];
+    switch (st.kind) {
+      case 'push_pull': return [{ key: 'distance', label: 'Dist (' + u + ')', value: num(st.distance), kind: 'len', via: 'step' }];
+      case 'sketch_extrude': return st.through ? [] : [{ key: 'distance', label: 'Dist (' + u + ')', value: num(st.distance), kind: 'len', via: 'step' }];
+      case 'cut_hole': {
+        const f = [{ key: 'diameter', label: 'Dia (' + u + ')', value: num(st.diameter), kind: 'len', via: 'step' }];
+        if (!st.through) f.push({ key: 'depth', label: 'Depth (' + u + ')', value: num(st.depth), kind: 'len', via: 'step' });
+        return f;
+      }
+      case 'cut_pocket': case 'cut_rect': return [
+        { key: 'width', label: 'W (' + u + ')', value: num(st.width), kind: 'len', via: 'step' },
+        { key: 'height', label: 'H (' + u + ')', value: num(st.height), kind: 'len', via: 'step' },
+      ];
+      case 'fillet': return [{ key: 'radius', label: 'Radius (' + u + ')', value: num(st.radius), kind: 'len', via: 'step' }];
+      case 'chamfer': return [{ key: 'distance', label: 'Dist (' + u + ')', value: num(st.distance), kind: 'len', via: 'step' }];
+      // These step kinds are ignored by PATCH /steps; edit them through a project round-trip.
+      case 'shell': return [{ key: 'thickness', label: 'Wall Thick (' + u + ')', value: num(st.thickness), kind: 'len', via: 'project' }];
+      case 'hole_wizard': {
+        const f = [{ key: 'diameter', label: 'Dia (' + u + ')', value: num(st.diameter), kind: 'len', via: 'project' }];
+        if (!st.through && st.depth != null) f.push({ key: 'depth', label: 'Depth (' + u + ')', value: num(st.depth), kind: 'len', via: 'project' });
+        return f;
+      }
+      case 'draft': return [{ key: 'angle_deg', label: 'Angle (°)', value: String(+(st.angle_deg || 0).toFixed(2)), kind: 'deg', via: 'project' }];
+      default: return [];
+    }
+  }
+
+  function closeEditor() {
+    const el = document.getElementById('hist-edit-pop');
+    if (el) el.remove();
+    editor = null;
+  }
+
+  function openEditor(part, n, anchorEl) {
+    closeEditor();
+    const st = n > 1 ? part.steps[n - 2] : null;
+    const title = n === 1 ? baseLabel(part) : stepLabel(st);
+    const fields = fieldsFor(part, n);
+    editor = { partId: part.id, stepId: st ? st.id : null, n };
+    const pop = document.createElement('div');
+    pop.id = 'hist-edit-pop';
+    pop.className = 'float-hud hist-edit-pop';
+    pop.innerHTML = '<div class="hud-title"><span>Edit Step ' + n + ': ' + esc(title) + '</span><button type="button" class="hud-close" id="hist-edit-x" title="Cancel (Esc)">×</button></div>'
+      + (fields.length
+        ? fields.map(f => '<div class="hud-row"><label class="hud-label">' + esc(f.label) + '</label><input class="hud-input hist-edit-inp" type="number" step="any" data-key="' + f.key + '" data-kind="' + f.kind + '" value="' + esc(f.value) + '" /></div>').join('')
+          + '<div class="hist-edit-hint">Roll the wheel on a focused value to scrub it</div>'
+        : '<div class="hist-edit-hint">This step has no editable values.</div>')
+      + '<div class="hud-row hist-edit-actions"><button type="button" class="tb-btn chip-btn" id="hist-edit-cancel">Cancel</button>'
+      + (fields.length ? '<button type="button" class="btn-primary" id="hist-edit-apply">Apply</button>' : '') + '</div>';
+    document.body.appendChild(pop);
+    // Place to the right of the inspector row, clamped into the viewport.
+    const r = anchorEl ? anchorEl.getBoundingClientRect() : { right: 260, top: 120 };
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    let left = r.right + 10;
+    if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - pw - 8);
+    let top = Math.min(Math.max(8, r.top - 6), window.innerHeight - ph - 8);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+    pop.style.transform = 'none';
+
+    const first = pop.querySelector('.hist-edit-inp');
+    if (first) { first.focus(); first.select(); }
+    pop.querySelector('#hist-edit-x').onclick = closeEditor;
+    pop.querySelector('#hist-edit-cancel').onclick = closeEditor;
+    const ap = pop.querySelector('#hist-edit-apply');
+    if (ap) ap.onclick = () => applyEditor(fields);
+    pop.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (fields.length) applyEditor(fields); else closeEditor(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEditor(); }
+    });
+  }
+
+  async function applyEditor(fields) {
+    if (!editor) return;
+    const part = getPart(editor.partId);
+    if (!part) { closeEditor(); return; }
+    const pop = document.getElementById('hist-edit-pop');
+    const vals = {};
+    for (const f of fields) {
+      const inp = pop.querySelector('.hist-edit-inp[data-key="' + f.key + '"]');
+      const v = parseFloat(inp?.value);
+      if (!Number.isFinite(v)) { C().showToast('Enter a valid number for ' + f.label, true); return; }
+      vals[f.key] = f.kind === 'len' ? toMm(v) : v;
+    }
+    const via = fields[0].via;
+    const ed = editor;
+    closeEditor();
+    try {
+      if (via === 'base') {
+        const b = part.base;
+        let base;
+        if (b.kind === 'box') base = { kind: 'box', width: vals.width ?? b.width, depth: vals.depth ?? b.depth, height: vals.height ?? b.height, origin: [...b.origin] };
+        else if (b.kind === 'cylinder') base = { kind: 'cylinder', diameter: vals.diameter ?? b.diameter, height: vals.height ?? b.height, origin: [...b.origin] };
+        else base = { ...b, ...vals };
+        const res = await fetch('/api/parts/' + part.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ base }) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+        applyServerState(data);
+      } else if (via === 'step') {
+        const res = await fetch('/api/parts/' + part.id + '/steps/' + ed.stepId, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(vals) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+        applyServerState(data);
+      } else if (via === 'project' || via === 'project_base') {
+        const proj = await (await fetch('/api/project/save', { cache: 'no-store' })).json();
+        const pp = (proj.parts || []).find(p => p.id === part.id);
+        if (via === 'project_base') {
+          if (!pp || !pp.base) throw new Error('Part not found');
+          Object.assign(pp.base, vals);
+        } else {
+          const stp = pp && (pp.steps || []).find(s => s.id === ed.stepId);
+          if (!stp) throw new Error('Step not found');
+          Object.assign(stp, vals);
+        }
+        const res = await fetch('/api/project/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+        applyServerState(data);
+      }
+    } catch (err) {
+      C().showToast('Could not update step: ' + err.message, true);
+    }
+  }
+
+  function applyServerState(data) {
+    const st = data && data.state ? data.state : data;
+    if (st && st.parts && (window.ChipCADHistory._applyState || (window.ChipCAD && window.ChipCAD.applyState))) (window.ChipCADHistory._applyState || (window.ChipCAD && window.ChipCAD.applyState))(st);
+    else {
+      // Fall back to reloading state.
+      fetch('/api/state').then(r => r.json()).then(s => { if ((window.ChipCADHistory._applyState || (window.ChipCAD && window.ChipCAD.applyState))) (window.ChipCADHistory._applyState || (window.ChipCAD && window.ChipCAD.applyState))(s); });
+    }
+  }
+
+  // ---------------- Global keys ----------------
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && rb) clearRollback(true);
+    if (e.key !== 'Escape') return;
+    if (editor) { closeEditor(); e.stopPropagation(); return; }
+    if (rbMode || rb) { exitRollback(); }
   }, true);
 
   function onSelectionMaybeChanged() {
-    if (rb && C().getSelectedPartId() !== rb.partId) clearRollback(true);
+    const sel = C().getSelectedPartId();
+    if (rb && sel !== rb.partId) { rbMode = false; rbModePart = null; clearRollback(true); return; }
+    if (rbMode && sel !== rbModePart) { rbMode = false; rbModePart = null; setTimeout(() => C().renderInspector(), 0); }
+    if (editor && sel !== editor.partId) closeEditor();
   }
 
   window.ChipCADHistory = {
     renderSteps, wire, previewMeshFor, clearRollback, isActiveFor, onSelectionMaybeChanged,
+    isRollbackMode: () => rbMode,
+    exitRollback,
     getRollback: () => rb ? { partId: rb.partId, index: rb.index, total: rb.total, hasPreview: !!rb.preview } : null,
     setIndex: (idx) => {
-      const p = C().getState()?.parts.find(x => x.id === C().getSelectedPartId());
+      const p = selPart();
       return p ? setIndex(p, idx) : null;
     },
   };

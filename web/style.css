@@ -1734,3 +1734,48 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu .cc71-sep { b
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu .cc71-head { color: var(--muted); }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu button.cc71-danger { color: #f87171; }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc71-menu button.cc71-danger:hover { background: rgba(248,113,113,0.18); }
+/* ---- Compact single-line Part Steps ---- */
+.hist-row { padding: 4px 8px; margin-bottom: 3px; border-radius: 5px; min-height: 26px; box-sizing: border-box; }
+.hist-row-head { gap: 6px; font-size: 12px; line-height: 18px; min-height: 18px; flex-wrap: nowrap; }
+.hist-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+.hist-num { min-width: 17px; height: 17px; font-size: 10px; }
+.hist-row .step-card { display: none; }
+.hist-chev { flex: 0 0 auto; font-size: 10px; color: #94a3b8; width: 10px; text-align: center; line-height: 1; }
+.hist-row:hover .hist-chev { color: #3b82f6; }
+.hist-row.hist-open .hist-chev { color: #2563eb; }
+.hist-row .step-del.hist-del { flex: 0 0 auto; width: 18px; height: 18px; padding: 0; margin: 0; font-size: 13px; line-height: 16px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; opacity: 0.55; }
+.hist-row:hover .step-del.hist-del { opacity: 1; }
+.hist-rolled-tag { font-size: 11px; flex: 0 0 auto; }
+.hist-editor { margin: 4px 0 1px 23px; cursor: default; }
+.hist-editor .step-fields { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; }
+.hist-editor .dim-field { flex: 1 1 70px; min-width: 60px; }
+.hist-editor .dim-field label { font-size: 10.5px; }
+.hist-editor .dim-input { padding: 2px 6px; font-size: 12px; height: 24px; }
+.hist-divider { margin: 1px 0 4px; }
+
+/* ---- Part Steps: Rollback mode toggle, banner, Edit Step pop-up ---- */
+.hist-mode-row { display: flex; justify-content: flex-end; margin: -2px 0 5px; }
+.hist-rb-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; cursor: pointer; }
+.hist-rb-toggle:hover { border-color: #60a5fa; }
+.hist-rb-toggle.on { background: #f59e0b; border-color: #d97706; color: #fff; box-shadow: 0 0 0 2px rgba(245,158,11,0.25); }
+.hist-rb-banner { border: 1px solid #fcd34d; background: #fffbeb; border-radius: 6px; padding: 5px 7px; margin-bottom: 5px; }
+.hist-rb-banner-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.hist-rb-banner-sub { font-size: 10.5px; color: #92400e; margin-top: 3px; }
+.hist-done { font-weight: 700; }
+.hist-list.rb-mode { border-color: #fcd34d; background: rgba(251,191,36,0.05); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-rb-toggle { background: var(--th-surface-2, #1e293b); color: var(--text, #e2e8f0); border-color: var(--th-border, #334155); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-rb-toggle.on { background: #d97706; color: #fff; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-rb-banner { background: rgba(245,158,11,0.12); border-color: #b45309; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-rb-banner-sub { color: #fcd34d; }
+.hist-edit-pop { position: fixed; top: 80px; left: 260px; width: 250px; z-index: 60; }
+.hist-edit-pop .hud-title span { font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-edit-pop .hud-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.hist-edit-pop .hud-label { flex: 0 0 92px; }
+.hist-edit-pop .hud-input { flex: 1 1 auto; min-width: 0; width: 100%; }
+.hist-edit-hint { font-size: 10.5px; color: #94a3b8; margin: 2px 0 6px; }
+.hist-edit-actions { justify-content: flex-end; margin-bottom: 0; }
+.hist-row .hist-row-head button.step-del.hist-del { width: 18px !important; height: 18px !important; min-width: 0 !important; padding: 0 !important; border: none; background: transparent; color: #94a3b8; }
+.hist-row .hist-row-head button.step-del.hist-del:hover { background: #fee2e2; color: #dc2626; }
+.hist-row .hist-row-head button.step-del.hist-del { opacity: 0.8 !important; color: #64748b !important; font-size: 14px; }
+.hist-row:hover .hist-row-head button.step-del.hist-del { opacity: 1 !important; }
+.hist-hint { white-space: normal; }

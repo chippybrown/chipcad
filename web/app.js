@@ -10271,6 +10271,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 }
 
 window.ChipCAD = {
+  applyState: (st) => applyState(st),
   rebuildScene: () => rebuildScene(),
   renderInspector: () => renderInspector(),
   THREE,

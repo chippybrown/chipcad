@@ -3,11 +3,11 @@
 A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, and CNC — designed to pair with **ChipCAM**.
 
 <p align="center">
-  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.17/ChipCAD-v0.1.17-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.17 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.18/ChipCAD-v0.1.18-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.18 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.17/ChipCAD-v0.1.17-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.17-windows-x64.zip</a></b>
+  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.18/ChipCAD-v0.1.18-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.18-windows-x64.zip</a></b>
   &nbsp;·&nbsp;
   <a href="https://github.com/chippybrown/chipcad/releases/latest">Latest release page</a>
 </p>
@@ -31,7 +31,7 @@ A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, an
 
 ## How to Install (Windows)
 
-1. Download **[ChipCAD-v0.1.17-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.17/ChipCAD-v0.1.17-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
+1. Download **[ChipCAD-v0.1.18-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.18/ChipCAD-v0.1.18-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
 2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
 3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
 
@@ -52,7 +52,7 @@ Everything runs locally on your PC at `http://127.0.0.1:7843` — no internet co
 3. Download the newest zip from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and extract it over your existing `ChipCAD` folder (or into a new folder).
 4. Start ChipCAD again with `Start-ChipCAD.bat`. If you made a Desktop shortcut and moved to a new folder, run `Create-Desktop-Shortcut.bat` again.
 
-The version button in the top-right of ChipCAD (for example `v0.1.17`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
+The version button in the top-right of ChipCAD (for example `v0.1.18`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
 
 ## How to Uninstall / Remove
 
@@ -104,6 +104,7 @@ Feedback, bug reports, and feature ideas are very welcome — please [open an Is
 - **Mouse-wheel Part History rollback (new in v0.1.16):** The **Part Steps** list shows a part's full construction history from Step 1 (the base Box / Cylinder / Sketch) through every feature step, with a rollback bar and a `Step N / M` badge. Hover over **Part Steps** and roll the mouse wheel up to step back through history or down to step forward; the 3D view rewinds and rebuilds live. Click any step to jump there, and use **Latest**, roll to the bottom, switch parts, or press `Esc` to return to the full part. Rollback is non-destructive: no steps are ever deleted. The old `Freeze (No History)` button is now a clear **History: ON / OFF** toggle, and the Measurements rows (`Size`, `Volume`, `Faces`) now have proper spacing between label and value.
 - **Customizable hotkeys (new in v0.1.16):** Open the Settings gear (⚙) and choose the **Hotkeys** tab to see and change every keyboard shortcut. Pick a one-click keymap preset: **ChipCAD Default** (`P` Push/Pull, `E` Eraser), **Fusion 360 / Classic CAD** (`E` Extrude / Push/Pull, `X` or `Delete` Erase, `F` Fillet, `O` Offset, `H` Hole), or **SketchUp Style**. Click any key pill and press a new key (`Esc` cancels, `Backspace` clears), and add an optional alternate key. If the key is already used, the two tools swap keys and a note explains what changed. Your keymap is saved in the browser, **Reset to Defaults** restores ChipCAD Default, and toolbar tooltips, shortcut badges, and the `?` shortcuts help window always show your chosen keys.
 - **Compact right-click context menu (new in v0.1.17):** Right-click a face, edge, or corner to open a small menu right under the cursor with that item's actions (for example **Push / Pull**, **Shell**, **Fillet**, **Chamfer**) plus **Zoom to Selection**, Rename, Hide, Duplicate, and Delete. Right-clicking empty space gives **Zoom to Fit All**, **Reset View**, **Toggle Grid**, **Undo**, and **Redo**. The menu only opens on a clean right-click, never after a right-drag orbit. **Zoom to Selection** smoothly frames the selected face, edge, or corner so it fills about 60% of the view. Left-click still shows the action bar at the bottom.
+- **Compact Part Steps, Edit Step pop-up & Rollback mode (new in v0.1.18):** Every row in **Part Steps** is now a single compact line (about 28 px) with the step number, a short label and a small inline x delete button, with no inline value boxes. With Rollback off, clicking a step opens an **Edit Step** pop-up with that step's values (Push/Pull distance, Fillet radius, Chamfer distance, Shell wall thickness, Base Box width/depth/height, and more), mouse-wheel scrubbing on the focused value, **Apply** and **Cancel / Esc**. A new **Rollback** toggle in Part Steps turns on Rollback mode (**Rollback: ON** with a banner, back/forward buttons and **Done**): while it is on, the mouse wheel over Part Steps or the 3D view scrubs backward and forward through history live in 3D, and clicking a step jumps there. **Done**, the toggle, or `Esc` exits and restores the full part with every step kept. With Rollback off, the wheel over Part Steps scrolls the list normally.
 - **Maker-first I/O:** Import STEP, 3MF, STL, and OBJ files (Import button or drag & drop onto the 3D view; 3MF units are converted to mm) and export STEP, STL, or 3MF in one click. Projects save as `.chipcad.json`.
 
 ## Options
