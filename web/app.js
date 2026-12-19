@@ -1616,6 +1616,7 @@ camera.updateProjectionMatrix();
 controls.minDistance = 0.5;
 renderer.domElement.addEventListener('wheel', (e) => {
   if (dimEditRec && dimEditRec.editing) return; // dimension editor owns the wheel
+  if (typeof isPpWheelActive === 'function' && isPpWheelActive()) return; // Push/Pull owns the wheel
   e.preventDefault();
   let notches = e.deltaY;
   if (e.deltaMode === 1) notches *= 16;
@@ -4396,12 +4397,40 @@ window.addEventListener('pointerup', async (e) => {
   await ppCommitDrag(drag);
 });
 
+function isPpWheelActive() {
+  if (window.ChipCADHistory?.isRollbackMode?.()) return false;
+  if (dimEditRec && dimEditRec.editing) return false;
+  if (typeof circleSizingActive === 'function' && circleSizingActive()) return false;
+  if (typeof cc66Live !== 'undefined' && cc66Live) return false;
+  if (window.ChipCADShell?.isActive?.()) return false;
+  if (ppDrag) return true;
+  const tgt = getActivePpTarget();
+  if (!tgt) return false;
+  return !!(ppGizmoGroup.visible || !hudPushPull.classList.contains('hidden') || activeTool === 'push_pull');
+}
+
 window.addEventListener('wheel', (e) => {
-  if (!ppDrag) return;
-  if (typeof isWheelScrubbableInput === 'function' && isWheelScrubbableInput(document.activeElement)) return;
-  if (e.target && e.target.closest && e.target.closest('input, textarea, select, .hud, #hud-pushpull')) return;
+  if (!isPpWheelActive()) return;
+  const el = e.target;
+  if (el && el.closest) {
+    // Allow normal scrolling inside sidebars, inspector, modals, menus, and form inputs
+    if (el.closest('.sidebar, .inspector, #parts-list, .modal, .dialog, .cc-flyout, .ctx-menu, .cc-ctx-menu, .cc-ctx-popover, #part-ctx-menu, #hist-edit-pop, .mat-popover')) return;
+    if (el.closest('input, textarea, select')) return;
+  }
+  if (typeof isWheelScrubbableInput === 'function' && isWheelScrubbableInput(document.activeElement) && document.activeElement !== ppDistInput) {
+    if (el === document.activeElement || (el && el.closest && el.closest('.sidebar, .inspector, .float-hud, .hud'))) return;
+  }
   e.preventDefault();
   e.stopImmediatePropagation();
+  if (!ppDrag) {
+    const tgt = getActivePpTarget();
+    if (!tgt) return;
+    if (hudPushPull.classList.contains('hidden')) {
+      if (tgt.isSketch) openPushPullHudForSketch(tgt.sketch);
+      else if (selectedFace) openPushPullHud(selectedFace);
+    }
+    ppStartWheelMode(tgt, null);
+  }
   let dy = e.deltaY;
   if (e.deltaMode === 1) dy *= 16; else if (e.deltaMode === 2) dy *= 100;
   if (!dy) return;
@@ -4426,18 +4455,19 @@ window.addEventListener('keydown', (e) => {
     closePartContextMenu();
     return;
   }
-  if (!ppDrag) return;
+  const ppOpen = !!ppDrag || (ppGizmoGroup.visible && !!getActivePpTarget());
+  if (!ppOpen) return;
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
   if (e.key === 'Escape') {
     e.preventDefault(); e.stopImmediatePropagation();
-    if (ppDrag.pickMode) {
+    if (ppDrag && ppDrag.pickMode) {
       ppDrag.pickMode = null;
       ppStickyHint(ppDrag);
       return;
     }
     ppCancelDrag(true);
     statusHintEl.textContent = 'Push/Pull cancelled.';
-  } else if (e.key === 'Enter' && ppDrag.sticky && !vcbBuffer.length) {
+  } else if (e.key === 'Enter' && ppDrag && ppDrag.sticky && !vcbBuffer.length) {
     e.preventDefault(); e.stopImmediatePropagation();
     ppCommitDrag(ppDrag);
   }
@@ -7174,7 +7204,11 @@ ppDistInput.addEventListener('keydown', (e) => {
 });
 
 ppDistInput.addEventListener('input', () => {
-  if (!ppDrag) return;
+  if (!ppDrag) {
+    const tgt = getActivePpTarget();
+    if (!tgt) return;
+    ppStartWheelMode(tgt, null);
+  }
   const d = parseLenMm(ppDistInput.value);
   if (Number.isFinite(d)) {
     ppDrag.deltaMm = d;
@@ -7430,6 +7464,8 @@ function cc71StartPushPull() {
   selectedFaces = [sf];
   refreshHighlights();
   openPushPullHud(sf);
+  const tgt = getActivePpTarget();
+  if (tgt && !ppDrag) ppStartWheelMode(tgt, null);
 }
 
 function cc71SketchOnFace() {
@@ -9059,10 +9095,12 @@ function setTool(tool) {
   } else if (tool === 'circle') {
     statusHintEl.textContent = 'Circle (C): Click the center on ground or any face, roll the mouse wheel to size (Shift = ultra-fine, Alt = coarse) or type a radius, then click or Enter to confirm.';
   } else if (tool === 'push_pull') {
-    if (selectedFace && selectedFace.face && selectedFace.face.normal) {
-      openPushPullHud(selectedFace);
-      const tgt = getActivePpTarget();
-      if (tgt) ppStartWheelMode(tgt, null);
+    const tgt = getActivePpTarget();
+    if (tgt) {
+      if (tgt.isSketch) openPushPullHudForSketch(tgt.sketch);
+      else if (selectedFace) openPushPullHud(selectedFace);
+      refreshHighlights();
+      ppStartWheelMode(tgt, null);
     } else {
       statusHintEl.textContent = 'Push / Pull (P): Click any face, then roll mouse wheel to push/pull, hover another face to snap Up To, or drag an arrow.';
     }
