@@ -1707,6 +1707,34 @@ impl AppState {
         Ok(())
     }
 
+    /// CC-72: non-destructive Fillet/Chamfer preview. Applies the Fillet (mode
+    /// "fillet") or Chamfer on a private clone of the project and returns the
+    /// resulting state without touching the real project, cache, or undo stacks.
+    pub fn preview_fillet_chamfer(
+        &self,
+        part_id: &str,
+        mode: &str,
+        edge_points: Vec<[f64; 3]>,
+        all_edges: bool,
+        value: f64,
+    ) -> Result<StateDto, String> {
+        let mut tmp = AppState {
+            project: self.project.clone(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            cache: self.cache.clone(),
+        };
+        if !tmp.project.parts.iter().any(|p| p.id == part_id) {
+            return Err(format!("Part not found: {part_id}"));
+        }
+        if mode == "chamfer" {
+            tmp.chamfer_part(part_id, edge_points, all_edges, value)?;
+        } else {
+            tmp.fillet_part(part_id, edge_points, all_edges, value)?;
+        }
+        Ok(tmp.state_dto())
+    }
+
     /// Evaluate a part as it was after its first `upto` feature steps (0 = base only).
     /// Pure read: the project, evaluation cache, and undo stacks are not modified.
     pub fn history_preview(&self, part_id: &str, upto: Option<usize>) -> Result<serde_json::Value, String> {
