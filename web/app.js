@@ -1521,7 +1521,7 @@ const NAV_ALLOWED = {
   ctrlMiddle: ['pan', 'orbit', 'zoom', 'none'],
 };
 const NAV_PRESETS = {
-  fusion:     { left: 'select', middle: 'pan',   right: 'context', shiftMiddle: 'orbit', ctrlMiddle: 'zoom' },
+  fusion:     { left: 'select', middle: 'pan',   right: 'orbit',   shiftMiddle: 'orbit', ctrlMiddle: 'zoom' }, // CC-125: right-drag orbit, short right-click = menu
   sketchup:   { left: 'select', middle: 'orbit', right: 'context', shiftMiddle: 'pan',   ctrlMiddle: 'zoom' },
   onshape:    { left: 'select', middle: 'pan',   right: 'orbit',   shiftMiddle: 'orbit', ctrlMiddle: 'pan' },
   solidworks: { left: 'select', middle: 'orbit', right: 'context', shiftMiddle: 'zoom',  ctrlMiddle: 'pan' },
@@ -1556,22 +1556,38 @@ function sanitizeNavMap(m, fallback) {
   }
   return out;
 }
+// CC-125: ChipCAD default = CAD-standard 3-button mouse: Left-drag Box Select, Middle-drag Pan,
+// Right-drag Orbit (short right-click = context menu), Shift+Middle-drag Orbit, Scroll Zoom.
+const NAV_CC125_DEFAULT = { left: 'select', middle: 'pan', right: 'orbit', shiftMiddle: 'orbit', ctrlMiddle: 'zoom' };
+const NAV_OLD_FUSION_PRESET = { left: 'select', middle: 'pan', right: 'context', shiftMiddle: 'orbit', ctrlMiddle: 'zoom' };
+function navMapEquals(a, b) { return !!a && !!b && NAV_SLOTS.every(k => a[k] === b[k]); }
 function normalizeNavPrefs(p) {
+  const raw = p._savedRaw || null;
   if (p.navMap && typeof p.navMap === 'object') {
-    p.navMap = sanitizeNavMap(p.navMap, NAV_LEGACY_CLASSIC);
+    p.navMap = sanitizeNavMap(p.navMap, NAV_CC125_DEFAULT);
+    // CC-125: the untouched classic default (left-drag Pan) and the old forced-left-Pan upgrades
+    // move to Left-drag Box Select. Anyone who changed Left Drag by hand had the legacy flag cleared.
+    if (navMapEquals(p.navMap, NAV_LEGACY_CLASSIC) && p.navLegacyShiftLeftOrbit !== false) {
+      p.navMap = { ...NAV_CC125_DEFAULT };
+      p.navLegacyShiftLeftOrbit = false;
+    } else if (p.navLegacyShiftLeftOrbit === true && p.navMap.left === 'pan') {
+      p.navMap = { ...p.navMap, left: 'select' };
+      p.navLegacyShiftLeftOrbit = false;
+    }
+    // CC-125: saved Fusion 360 preset had right = Context Menu only; right-drag now orbits
+    if (p.navPreset === 'fusion' && navMapEquals(p.navMap, NAV_OLD_FUSION_PRESET)) p.navMap = { ...NAV_PRESETS.fusion };
     p.navPreset = (p.navPreset && (p.navPreset === 'custom' || NAV_PRESETS[p.navPreset]) && (p.navPreset === 'custom' || navMapMatchesPreset(p.navMap, p.navPreset)))
       ? p.navPreset : detectNavPreset(p.navMap);
-  } else if (p._savedRaw && (p._savedRaw.mouseMode === 'sketchup' || p._savedRaw.mouseMode === 'fusion')) {
-    // Upgrade of a saved SketchUp / Fusion mouse choice -> matching CAD preset (middle button identical)
-    // Keep ChipCAD's classic left-drag Pan / right-drag Orbit / Shift+Left orbit so nothing breaks;
-    // the middle-button behaviour is exactly the saved SketchUp / Fusion choice.
-    p.navMap = { ...migrateLegacyMouseMode(p._savedRaw.mouseMode), left: 'pan' };
-    p.navPreset = 'custom';
-    p.navLegacyShiftLeftOrbit = true; // keep the old Shift + Left-drag orbit for upgraded users
+  } else if (raw && (raw.mouseMode === 'sketchup' || raw.mouseMode === 'fusion')) {
+    // Upgrade of a saved SketchUp / Fusion mouse choice: keep its middle-button behaviour,
+    // Left-drag = Box Select, Right-drag = Orbit.
+    p.navMap = { ...migrateLegacyMouseMode(raw.mouseMode), left: 'select' };
+    p.navPreset = detectNavPreset(p.navMap);
+    p.navLegacyShiftLeftOrbit = false;
   } else {
-    p.navMap = { ...NAV_LEGACY_CLASSIC };
-    p.navPreset = 'custom';
-    p.navLegacyShiftLeftOrbit = true;
+    p.navMap = { ...NAV_CC125_DEFAULT };
+    p.navPreset = detectNavPreset(p.navMap);
+    p.navLegacyShiftLeftOrbit = false;
   }
   delete p._savedRaw;
   p.invertScroll = !!p.invertScroll;
@@ -6286,6 +6302,19 @@ function refreshHighlights() {
   clearHighlights();
 
   const selFaceList = selectedFaces.length ? selectedFaces : (selectedFace ? [selectedFace] : []);
+  // CC-125: multi-part selection (box select / group) - tint every face of each selected part
+  if (hierGroupSel && hierGroupSel.size > 1) {
+    for (const pid of hierGroupSel) {
+      const en = partMeshes.get(pid);
+      if (!en || !en.mesh || !en.mesh.visible) continue;
+      const part = appState?.parts.find(p => p.id === pid);
+      for (const f of (part?.faces || [])) {
+        if (selFaceList.some(sf => sf.partId === pid && sf.faceIndex === f.index)) continue;
+        const ov = buildFaceOverlay(pid, f.index, 0x2563eb, pid === selectedPartId ? 0.30 : 0.22);
+        if (ov) highlightGroup.add(ov);
+      }
+    }
+  }
   for (const sf of selFaceList) {
     let ov = null;
     if (sf.splitLoop && sf.splitRegion) {
@@ -6855,6 +6884,7 @@ function cc124TreeMultiClick(e, partId) {
 
 function selectSubEntityAtEvent(e) {
   const eng = ensureInferenceEngine();
+  if (!(typeof cc124IsMulti === "function" ? cc124IsMulti(e) : (e.shiftKey || e.ctrlKey || e.metaKey)) && hierGroupSel && hierGroupSel.size) hierGroupSel = new Set(); // CC-125
   const sub = eng ? eng.pickSubEntity(e) : null;
   if (!sub) {
     if (!cc124IsMulti(e)) {
@@ -8430,6 +8460,194 @@ function cc71SelectForRightClick(e) {
 })();
 
 
+
+// ===================== CC-125: Left-drag Box Select (Window / Crossing) =====================
+// Left-drag in Select mode draws a marquee instead of moving the camera.
+//   Left -> right : Window   (solid blue)   - parts whose 8 projected bbox corners are ALL inside
+//   Right -> left : Crossing (dashed green) - parts whose projected bbox touches the marquee
+// Shift / Ctrl / Cmd on release adds to the current selection. Esc cancels.
+let cc125Box = null;          // { x0, y0, x1, y1, pointerId, active, additiveAtDown }
+let cc125SuppressClick = false;
+const cc125MarqueeEl = (() => {
+  const el = document.createElement('div');
+  el.id = 'cc125-marquee';
+  el.className = 'cc125-marquee hidden';
+  (document.getElementById('viewport-wrap') || document.body).appendChild(el);
+  return el;
+})();
+
+function cc125LeftIsSelect() {
+  const m = prefs.navMap || NAV_CC125_DEFAULT;
+  return m.left === 'select';
+}
+function cc125BoxSelectAllowed() {
+  if (!cc125LeftIsSelect()) return false;
+  if (activeTool !== 'select') return false;
+  if (controls.enabled === false) return false;
+  if (activeSketch || drawState || moveState || rotState || dimState || ppDrag || lineState || arcState) return false;
+  if (typeof scaleState !== 'undefined' && scaleState && scaleState.dragging) return false;
+  if (window.ChipCADShell?.isActive?.()) return false;
+  if (window.ChipCADInteract?.isActive?.()) return false;
+  if (window.ChipCADSection?.isDragging?.()) return false;
+  const fcHud = document.getElementById('hud-fillet');
+  if (fcHud && !fcHud.classList.contains('hidden')) return false;
+  if (typeof cc66Live !== 'undefined' && cc66Live) return false;
+  return true;
+}
+function cc125HideMarquee() { cc125MarqueeEl.classList.add('hidden'); }
+function cc125DrawMarquee() {
+  const b = cc125Box;
+  const wrap = document.getElementById('viewport-wrap') || document.body;
+  const wr = wrap.getBoundingClientRect();
+  const x = Math.min(b.x0, b.x1), y = Math.min(b.y0, b.y1);
+  cc125MarqueeEl.style.left = (x - wr.left) + 'px';
+  cc125MarqueeEl.style.top = (y - wr.top) + 'px';
+  cc125MarqueeEl.style.width = Math.abs(b.x1 - b.x0) + 'px';
+  cc125MarqueeEl.style.height = Math.abs(b.y1 - b.y0) + 'px';
+  const crossing = b.x1 < b.x0;
+  cc125MarqueeEl.classList.toggle('crossing', crossing);
+  cc125MarqueeEl.classList.toggle('window', !crossing);
+  cc125MarqueeEl.classList.remove('hidden');
+}
+function cc125CancelBox() {
+  if (!cc125Box) return;
+  const wasActive = cc125Box.active;
+  try { renderer.domElement.releasePointerCapture?.(cc125Box.pointerId); } catch {}
+  cc125Box = null;
+  cc125HideMarquee();
+  if (wasActive) { cc125SuppressClick = true; pointerDownXY = null; }
+}
+
+// Project a part's world bounding box (mesh world matrix, so Exploded View offsets count) to screen.
+function cc125PartScreenBox(partId) {
+  const entry = partMeshes.get(partId);
+  if (!entry || !entry.mesh || !entry.mesh.visible) return null;
+  const mesh = entry.mesh;
+  mesh.updateWorldMatrix(true, false);
+  if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+  const bb = mesh.geometry.boundingBox;
+  if (!bb || bb.isEmpty()) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const pts = [];
+  const camPos = camera.position;
+  const fwd = camera.getWorldDirection(new THREE.Vector3());
+  for (const cx of [bb.min.x, bb.max.x]) for (const cy of [bb.min.y, bb.max.y]) for (const cz of [bb.min.z, bb.max.z]) {
+    const w = new THREE.Vector3(cx, cy, cz).applyMatrix4(mesh.matrixWorld);
+    // corner behind the camera: projection would mirror; treat as not fully projectable
+    const inFront = w.clone().sub(camPos).dot(fwd) > camera.near * 0.5;
+    const v = w.clone().project(camera);
+    const sx = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+    const sy = rect.top + (-v.y * 0.5 + 0.5) * rect.height;
+    pts.push({ x: sx, y: sy, inFront });
+    minX = Math.min(minX, sx); maxX = Math.max(maxX, sx);
+    minY = Math.min(minY, sy); maxY = Math.max(maxY, sy);
+  }
+  return { pts, minX, minY, maxX, maxY };
+}
+function cc125PartsInMarquee(b) {
+  const rx0 = Math.min(b.x0, b.x1), rx1 = Math.max(b.x0, b.x1);
+  const ry0 = Math.min(b.y0, b.y1), ry1 = Math.max(b.y0, b.y1);
+  const crossing = b.x1 < b.x0;
+  const out = [];
+  for (const part of (appState?.parts || [])) {
+    if (!partShown(part)) continue;
+    const sb = cc125PartScreenBox(part.id);
+    if (!sb) continue;
+    if (crossing) {
+      const hit = sb.maxX >= rx0 && sb.minX <= rx1 && sb.maxY >= ry0 && sb.minY <= ry1;
+      if (hit) out.push(part.id);
+    } else {
+      const allIn = sb.pts.every(p => p.inFront && p.x >= rx0 && p.x <= rx1 && p.y >= ry0 && p.y <= ry1);
+      if (allIn) out.push(part.id);
+    }
+  }
+  return out;
+}
+function cc125CurrentSelectedPartIds() {
+  const ids = new Set();
+  if (hierGroupSel) for (const id of hierGroupSel) ids.add(id);
+  if (selectedPartId) ids.add(selectedPartId);
+  for (const f of (selectedFaces || [])) if (f?.partId) ids.add(f.partId);
+  for (const e of (selectedEdges || [])) if (e?.partId) ids.add(e.partId);
+  if (selectedVertex?.partId) ids.add(selectedVertex.partId);
+  return ids;
+}
+function cc125ApplyPartSelection(ids) {
+  const list = [...ids].filter(id => appState?.parts?.some(p => p.id === id));
+  selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null;
+  smartFitState = null;
+  clearActiveSketch();
+  hideHuds();
+  if (!list.length) {
+    selectedPartId = null;
+    hierGroupSel = new Set();
+  } else if (list.length === 1) {
+    selectedPartId = list[0];
+    hierGroupSel = new Set();
+  } else {
+    hierGroupSel = new Set(list);
+    selectedPartId = (selectedPartId && hierGroupSel.has(selectedPartId)) ? selectedPartId : list[0];
+  }
+  hierSelectedAsmKey = null;
+  renderPartsList();
+  renderInspector();
+  rebuildScene();
+  refreshHighlights();
+  syncFitButtonTitle();
+  window.ChipCAD?.updateContextBar?.();
+  if (list.length > 1) showToast(`Selected ${list.length} parts`);
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !e.isPrimary) return;
+  cc125SuppressClick = false;
+  if (cc125Box) cc125CancelBox();
+  if (!cc125BoxSelectAllowed()) return;
+  cc125Box = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, pointerId: e.pointerId, active: false };
+});
+window.addEventListener('pointermove', (e) => {
+  const b = cc125Box;
+  if (!b || e.pointerId !== b.pointerId) return;
+  if (!(e.buttons & 1)) return;
+  b.x1 = e.clientX; b.y1 = e.clientY;
+  if (!b.active) {
+    if (Math.hypot(b.x1 - b.x0, b.y1 - b.y0) < 5) return;
+    if (!cc125BoxSelectAllowed()) { cc125Box = null; return; }
+    b.active = true;
+    try { renderer.domElement.setPointerCapture?.(b.pointerId); } catch {}
+  }
+  cc125DrawMarquee();
+}, true);
+window.addEventListener('pointerup', (e) => {
+  const b = cc125Box;
+  if (!b || e.button !== 0 || e.pointerId !== b.pointerId) return;
+  cc125Box = null;
+  if (!b.active) return;
+  b.x1 = e.clientX; b.y1 = e.clientY;
+  try { renderer.domElement.releasePointerCapture?.(b.pointerId); } catch {}
+  cc125HideMarquee();
+  cc125SuppressClick = true;
+  pointerDownXY = null;
+  const hits = cc125PartsInMarquee(b);
+  const additive = !!(e.shiftKey || e.ctrlKey || e.metaKey);
+  const ids = additive ? cc125CurrentSelectedPartIds() : new Set();
+  for (const id of hits) ids.add(id);
+  cc125ApplyPartSelection(ids);
+}, true);
+window.addEventListener('pointercancel', () => { if (cc125Box) cc125CancelBox(); }, true);
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && cc125Box) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    cc125CancelBox();
+  }
+}, true);
+// A finished marquee must never turn into a click selection.
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (cc125SuppressClick && e.button === 0) { cc125SuppressClick = false; e.stopImmediatePropagation(); }
+});
+
 // ===================== CC-73: Parts tree — nested assemblies & subparts =====================
 // Hierarchy lives in scene_meta.partHierarchy (saved inside the .chipcad project) with a
 // localStorage mirror as a fallback. Keys: "p:<partId>" for parts, "a:<assemblyId>" for assemblies.
@@ -9346,6 +9564,9 @@ function renderInspector() {
   }
   const part = appState?.parts.find(p => p.id === selectedPartId);
   if (window.ChipCADHistory) window.ChipCADHistory.onSelectionMaybeChanged();
+  // CC-125: multi-part selection summary (box select)
+  const cc125Multi = (hierGroupSel && hierGroupSel.size > 1)
+    ? [...hierGroupSel].map(id => appState?.parts.find(p => p.id === id)).filter(Boolean) : [];
   if (!part) {
     inspectorEl.innerHTML = '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div><div id="insp-motion-root"></div>';
     if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
@@ -9358,6 +9579,11 @@ function renderInspector() {
   const dz = part.bbox_max[2] - part.bbox_min[2];
 
   let baseHtml = '';
+  let cc125SummaryHtml = '';
+  if (cc125Multi.length > 1) {
+    const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    cc125SummaryHtml = `<div class="cc125-multi-summary"><b>${cc125Multi.length} parts selected</b>${cc125Multi.map(p => esc(p.name)).join(', ')}<br><span style="opacity:.75">Shown together in the viewport and Parts tree. Shift/Ctrl + box adds to the selection.</span></div>`;
+  }
   if (part.base.kind === 'box') {
     baseHtml = `
       <div class="insp-section">
@@ -9486,7 +9712,7 @@ function renderInspector() {
   }
 
 
-  inspectorEl.innerHTML = `
+  inspectorEl.innerHTML = cc125SummaryHtml + `
     <div class="insp-section">
       <div class="insp-title"><span>Selected Part</span></div>
       <input id="insp-name" class="insp-name-input" value="${escapeHtml(part.name)}" />
@@ -9789,7 +10015,7 @@ document.querySelectorAll('[data-unit]').forEach(btn => {
   btn.onclick = () => { prefs.units = btn.dataset.unit; savePrefs(); syncPrefsUi(); fcSyncUnits(); if (activeTool === 'fillet' || activeTool === 'chamfer') renderFilletChamferOverlay(); v014Ctrl?.onUnitsChanged?.(); };
 });
 // ---- CC-91: Navigation preset + per-button mapping wiring ----
-const NAV_ACTION_LABELS = { select: 'Select', orbit: 'Orbit', pan: 'Pan', zoom: 'Zoom', none: 'Disabled', context: 'Context Menu' };
+const NAV_ACTION_LABELS = { select: 'Box Select', orbit: 'Orbit', pan: 'Pan', zoom: 'Zoom', none: 'Disabled', context: 'Context Menu' };
 function navStatusText() {
   const m = prefs.navMap || NAV_LEGACY_CLASSIC;
   const L = (a) => NAV_ACTION_LABELS[a] || a;
@@ -9806,7 +10032,7 @@ function syncNavUi() {
   const inv = document.getElementById('nav-invert-scroll');
   if (inv) inv.checked = !!prefs.invertScroll;
   // live mouse diagram badges
-  const LBL = { select: 'Select', orbit: 'Orbit', pan: 'Pan', zoom: 'Zoom', none: 'Disabled', context: 'Context Menu' };
+  const LBL = { select: 'Box Select', orbit: 'Orbit', pan: 'Pan', zoom: 'Zoom', none: 'Disabled', context: 'Context Menu' };
   for (const slot of NAV_SLOTS) {
     const b = document.getElementById('mb-' + slot);
     if (b) b.textContent = LBL[m[slot]] || m[slot];

@@ -3235,3 +3235,30 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc112-tree-btn:hover { 
 .pp-btn { border: 1px solid var(--border); background: var(--panel-alt); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
 .pp-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .pp-primary:disabled { opacity: 0.6; cursor: default; }
+
+/* CC-125: Left-drag Box Select marquee */
+.cc125-marquee {
+  position: absolute;
+  pointer-events: none;
+  z-index: 40;
+  box-sizing: border-box;
+  border-radius: 1px;
+}
+.cc125-marquee.hidden { display: none; }
+.cc125-marquee.window {
+  border: 1.5px solid #3b82f6;
+  background: rgba(59, 130, 246, 0.14);
+}
+.cc125-marquee.crossing {
+  border: 1.5px dashed #10b981;
+  background: rgba(16, 185, 129, 0.14);
+}
+.cc125-multi-summary {
+  font-size: 12px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+.cc125-multi-summary b { display: block; margin-bottom: 2px; }
