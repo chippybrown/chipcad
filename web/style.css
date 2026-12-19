@@ -2522,3 +2522,11 @@ html[data-live-view="true"] .viewport-wrap { width: 100vw !important; height: 10
 .cc-live-swatch { width: 10px; height: 10px; border-radius: 3px; flex: 0 0 10px; }
 .cc-live-pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc-live-empty { font-size: 11.5px; color: #94a3b8; padding: 4px; }
+
+/* ===== CC-89: File & Catalog match the Select / Draw / Build group buttons ===== */
+.file-menu-btn.cad-group-btn { padding: 0 8px; gap: 5px; }
+.file-menu-btn.cad-group-btn[aria-expanded="true"] { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+.catalog-tb-btn.cad-group-btn { padding: 0 8px; gap: 5px; margin-left: 3px; }
+.file-menu .fm-item:disabled, .file-menu .fm-item.fm-disabled { opacity: 0.4; cursor: default; }
+.file-menu .fm-item:disabled:hover { background: transparent; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .file-menu-btn.cad-group-btn[aria-expanded="true"] { background: var(--th-active-bg); border-color: var(--th-active-border); color: var(--th-active-text); }

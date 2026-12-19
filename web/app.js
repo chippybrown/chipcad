@@ -7629,8 +7629,8 @@ function openContextMenu(clientX, clientY, kind, partId) {
     addItem('Reset View', () => snapView('home'), { id: 'reset_view' });
     addItem('Toggle Grid', () => document.getElementById('toggle-grid')?.click(), { id: 'toggle_grid' });
     divider();
-    addItem('Undo', () => document.getElementById('btn-undo')?.click(), { id: 'undo', disabled: !appState?.can_undo });
-    addItem('Redo', () => document.getElementById('btn-redo')?.click(), { id: 'redo', disabled: !appState?.can_redo });
+    addItem('Undo', () => doUndo(), { id: 'undo', disabled: !appState?.can_undo });
+    addItem('Redo', () => doRedo(), { id: 'redo', disabled: !appState?.can_redo });
   }
 
   document.body.appendChild(menu);
@@ -9033,8 +9033,11 @@ function applyState(state, focusPartId = null) {
   } else if (!selectedPartId || !appState.parts.some(p => p.id === selectedPartId)) {
     selectedPartId = appState.parts[0]?.id || null;
   }
-  document.getElementById('btn-undo').disabled = !appState.can_undo;
-  document.getElementById('btn-redo').disabled = !appState.can_redo;
+  // CC-89: Undo/Redo moved from the top toolbar into the File menu
+  const fmUndo = document.getElementById('fm-undo');
+  const fmRedo = document.getElementById('fm-redo');
+  if (fmUndo) { fmUndo.disabled = !appState.can_undo; fmUndo.classList.toggle('fm-disabled', !appState.can_undo); }
+  if (fmRedo) { fmRedo.disabled = !appState.can_redo; fmRedo.classList.toggle('fm-disabled', !appState.can_redo); }
   renderPartsList();
   renderInspector();
   rebuildScene();
@@ -9148,8 +9151,9 @@ document.getElementById('btn-add-cyl') && (document.getElementById('btn-add-cyl'
   apiCall('/api/parts/cylinder', { method: 'POST', body: { diameter: 50, height: 40, origin: [offset + 25, 30, 0] } });
 });
 
-document.getElementById('btn-undo').onclick = () => apiCall('/api/undo', { method: 'POST' });
-document.getElementById('btn-redo').onclick = () => apiCall('/api/redo', { method: 'POST' });
+// CC-89: Undo/Redo live in the File menu (toolbar buttons removed); Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z unchanged
+function doUndo() { return apiCall('/api/undo', { method: 'POST' }); }
+function doRedo() { return apiCall('/api/redo', { method: 'POST' }); }
 
 document.querySelectorAll('[data-dmode]').forEach(btn => {
   btn.onclick = () => { prefs.displayMode = btn.dataset.dmode; savePrefs(); syncPrefsUi(); };
@@ -13066,6 +13070,8 @@ const ChipCADFiles = (() => {
         else if (a === 'sheet') window.ChipCADSheets?.openDrawingSheet?.();
         else if (a === 'sharelan') window.ChipCADSheets?.openShareLan?.();
         else if (a === 'settings') openSettings();
+        else if (a === 'undo') { if (!item.disabled) doUndo(); }
+        else if (a === 'redo') { if (!item.disabled) doRedo(); }
         return;
       }
       if (e.target.closest('#export-dropdown .dd-item')) closeFileMenu();
