@@ -1815,21 +1815,16 @@ renderer.domElement.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 
-// ---- Chamfered 3D Three.js ViewCube (6 faces + 8 flattened corners) + XYZ Triad Sync ----
-const axisXLine = document.getElementById('axis-x');
-const axisYLine = document.getElementById('axis-y');
-const axisZLine = document.getElementById('axis-z');
-const labelX = document.getElementById('label-x');
-const labelY = document.getElementById('label-y');
-const labelZ = document.getElementById('label-z');
-
+// ---- Chamfered 3D Three.js ViewCube (6 faces + 8 flattened corners) with integrated X/Y/Z axes ----
 const vcCanvas = document.getElementById('viewcube-canvas');
 const vcRenderer = new THREE.WebGLRenderer({ canvas: vcCanvas, antialias: true, alpha: true });
 vcRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-vcRenderer.setSize(58, 58, false);
+const VC_SIZE = 110; // CC-100: larger canvas leaves room for the X/Y/Z axes attached to the cube
+vcRenderer.setSize(VC_SIZE, VC_SIZE, false);
 
 const vcScene = new THREE.Scene();
 const vcCamera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
+const VC_CAM_DIST = 9.6; // keeps the cube ~the same on-screen size as before while leaving margin for the axes
 vcCamera.up.set(0, 0, 1);
 vcScene.add(new THREE.AmbientLight(0xffffff, 0.85));
 const vcDir = new THREE.DirectionalLight(0xffffff, 0.45);
@@ -1946,6 +1941,96 @@ function makeFaceTex(label, bg = '#f8fafc', fg = '#1e293b') {
   }
 })();
 
+
+// CC-100: X (red) / Y (green) / Z (blue) axes integrated onto the ViewCube, Fusion/Inventor style.
+// They start at the cube's lower-left-front corner (-X, -Y, -Z) and run outward along the three edges,
+// so they rotate live in 3D with the cube. Drawn on top (depthTest off) with a contrast halo so they stay
+// legible from every angle and in light and dark themes.
+const vcAxesGroup = new THREE.Group();
+const vcAxisLabels = [];
+(function buildViewCubeAxes() {
+  const O = new THREE.Vector3(-1.1, -1.1, -1.1);
+  const LEN = 1.75;       // shaft end
+  const HEAD = 0.34;      // arrow head length
+  const LBL = 2.42;       // label centre distance from origin
+  const specs = [
+    { name: 'X', dir: new THREE.Vector3(1, 0, 0), color: '#ef4444', dark: '#f87171' },
+    { name: 'Y', dir: new THREE.Vector3(0, 1, 0), color: '#22a34a', dark: '#4ade80' },
+    { name: 'Z', dir: new THREE.Vector3(0, 0, 1), color: '#2563eb', dark: '#60a5fa' },
+  ];
+  const up = new THREE.Vector3(0, 1, 0);
+  // small origin ball where the three axes meet
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x64748b, depthTest: false, transparent: true }));
+  ball.position.copy(O);
+  ball.renderOrder = 20;
+  vcAxesGroup.add(ball);
+  for (const sp of specs) {
+    const q = new THREE.Quaternion().setFromUnitVectors(up, sp.dir);
+    const isY = sp.name === 'Y';
+    const len = isY ? 0.5 : LEN;
+    const lbl = isY ? 0.95 : LBL;
+    const mat = new THREE.MeshBasicMaterial({ color: sp.color, depthTest: false, transparent: true });
+    const haloMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.9 });
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, LEN, 12), mat);
+    shaft.quaternion.copy(q);
+    shaft.scale.y = len / LEN;
+    shaft.position.copy(O).addScaledVector(sp.dir, len / 2);
+    const halo = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, LEN + 0.04, 12), haloMat);
+    halo.quaternion.copy(q);
+    halo.scale.y = (len + 0.04) / (LEN + 0.04);
+    halo.position.copy(shaft.position);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.15, HEAD, 16), mat);
+    cone.quaternion.copy(q);
+    cone.position.copy(O).addScaledVector(sp.dir, len + HEAD / 2);
+    const coneHalo = new THREE.Mesh(new THREE.ConeGeometry(0.2, HEAD + 0.1, 16), haloMat);
+    coneHalo.quaternion.copy(q);
+    coneHalo.position.copy(O).addScaledVector(sp.dir, len + HEAD / 2 + 0.01);
+    halo.renderOrder = 21; coneHalo.renderOrder = 21;
+    shaft.renderOrder = 22; cone.renderOrder = 22;
+    vcAxesGroup.add(halo, coneHalo, shaft, cone);
+
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, transparent: true }));
+    // Y runs along the hidden left-bottom edge, so from the home view its tip projects onto the FRONT face:
+    // stop the Y arrow + label sooner so the Y label sits just past the arrow on the left side of FRONT.
+    label.position.copy(O).addScaledVector(sp.dir, lbl);
+    if (isY) label.position.z -= 0.42; // drop the Y label below the FRONT lettering
+    label.scale.set(0.56, 0.56, 1);
+    label.renderOrder = 23;
+    label.userData = { spec: sp };
+    vcAxisLabels.push(label);
+    vcAxesGroup.add(label);
+  }
+  vcScene.add(vcAxesGroup);
+  paintViewCubeAxisLabels();
+})();
+
+function paintViewCubeAxisLabels() {
+  const th = document.documentElement.getAttribute('data-theme') || 'light';
+  const dark = th === 'dark' || th === 'slate-blue';
+  for (const label of vcAxisLabels) {
+    const sp = label.userData.spec;
+    const c = document.createElement('canvas');
+    c.width = 96; c.height = 96;
+    const ctx = c.getContext('2d');
+    ctx.font = '900 74px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = dark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+    ctx.strokeText(sp.name, 48, 52);
+    ctx.fillStyle = dark ? sp.dark : sp.color;
+    ctx.fillText(sp.name, 48, 52);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    if (label.material.map) label.material.map.dispose();
+    label.material.map = tex;
+    label.material.needsUpdate = true;
+  }
+}
+window.addEventListener('chipcad-theme', () => { paintViewCubeAxisLabels(); updateNavWidget(); });
+
 function snapToDirection(dirArr) {
   const { center, radius } = sceneBounds();
   const dist = radius * 2.8;
@@ -1993,35 +2078,17 @@ vcCanvas.addEventListener('click', (e) => {
   }
 });
 
-const _invQuat = new THREE.Quaternion();
-const _vX = new THREE.Vector3();
-const _vY = new THREE.Vector3();
-const _vZ = new THREE.Vector3();
 
 function updateNavWidget() {
   // Sync chamfered ViewCube camera to main camera direction
   const viewDir = camera.position.clone().sub(controls.target);
   if (viewDir.lengthSq() < 1e-6) viewDir.set(1, -1, 1);
   viewDir.normalize();
-  vcCamera.position.copy(viewDir).multiplyScalar(5.0);
+  vcCamera.position.copy(viewDir).multiplyScalar(VC_CAM_DIST);
   vcCamera.up.copy(camera.up);
   vcCamera.lookAt(0, 0, 0);
   vcRenderer.render(vcScene, vcCamera);
 
-  // Sync XYZ triad
-  _invQuat.copy(camera.quaternion).invert();
-  _vX.set(1, 0, 0).applyQuaternion(_invQuat);
-  _vY.set(0, 1, 0).applyQuaternion(_invQuat);
-  _vZ.set(0, 0, 1).applyQuaternion(_invQuat);
-  const setAxis = (line, lbl, v) => {
-    line.setAttribute('x2', (v.x * 23).toFixed(2));
-    line.setAttribute('y2', (-v.y * 23).toFixed(2));
-    lbl.setAttribute('x', (v.x * 30).toFixed(2));
-    lbl.setAttribute('y', (-v.y * 30 + 3.5).toFixed(2));
-  };
-  setAxis(axisXLine, labelX, _vX);
-  setAxis(axisYLine, labelY, _vY);
-  setAxis(axisZLine, labelZ, _vZ);
 }
 
 // Smooth camera snap

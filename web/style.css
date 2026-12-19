@@ -222,7 +222,7 @@ body { display: flex; flex-direction: column; }
 .viewport { width: 100%; height: 100%; display: block; }
 .viewport canvas { width: 100% !important; height: 100% !important; display: block; }
 
-/* Top-right ViewCube + Home + XYZ Triad */
+/* Top-right ViewCube (with integrated X/Y/Z axes) + Home */
 .nav-widget {
   position: absolute; top: 12px; right: 12px;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
@@ -244,8 +244,8 @@ body { display: flex; flex-direction: column; }
 
 .viewcube-ring {
   display: grid;
-  grid-template-columns: 18px 58px 18px;
-  grid-template-rows: 18px 58px 18px;
+  grid-template-columns: 18px 110px 18px;
+  grid-template-rows: 18px 110px 18px;
   align-items: center;
   justify-items: center;
   gap: 2px;
@@ -267,7 +267,7 @@ body { display: flex; flex-direction: column; }
 .vc-arrow-right { grid-column: 3; grid-row: 2; }
 
 .viewcube-scene {
-  width: 58px; height: 58px;
+  width: 110px; height: 110px;
   display: flex; align-items: center; justify-content: center;
 }
 .viewcube {
@@ -291,13 +291,6 @@ body { display: flex; flex-direction: column; }
 .vc-left   { transform: rotateY(-90deg) translateZ(27px); }
 .vc-top    { transform: rotateX(90deg) translateZ(27px); }
 .vc-bottom { transform: rotateX(-90deg) translateZ(27px); }
-
-.xyz-triad {
-  width: 68px; height: 68px;
-  background: rgba(255, 255, 255, 0.72); backdrop-filter: blur(4px);
-  border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 50%;
-  pointer-events: none;
-}
 
 /* Floating Tool HUDs */
 .float-hud {
@@ -355,7 +348,7 @@ body { display: flex; flex-direction: column; }
 .status-sep { opacity: 0.4; }
 .hidden { display: none !important; }
 
-#viewcube-canvas { width: 58px; height: 58px; display: block; cursor: pointer; }
+#viewcube-canvas { width: 110px; height: 110px; display: block; cursor: pointer; }
 
 .ver-btn {
   display: inline-flex;
@@ -1496,7 +1489,7 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-face { backgroun
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-edge { background: #4a3a12; color: #fcd34d; }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc-ctx-part { background: #33265a; color: #ddd6fe; }
 
-/* Navigation widget (ViewCube, Home, orbit arrows, XYZ triad) and HUD */
+/* Navigation widget (ViewCube with integrated XYZ axes, Home, orbit arrows) and HUD */
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .nav-icon-btn,
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-arrow,
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-face {
@@ -1505,7 +1498,6 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-face {
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .nav-icon-btn:hover { background: var(--th-hover); border-color: var(--th-active-border); }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-arrow:hover,
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .vc-face:hover { background: var(--th-active-bg); color: var(--th-active-text); }
-html:is([data-theme="dark"], [data-theme="slate-blue"]) .xyz-triad { background: var(--th-glass); border-color: var(--th-border); }
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .float-hud { background: var(--th-glass); border-color: var(--th-active-border); color: var(--text); }
 
 /* Measure / dimension pills & placed dimension badges / callouts */

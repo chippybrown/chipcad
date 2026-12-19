@@ -380,7 +380,7 @@
       <div id="snap-badge" class="snap-badge hidden"></div>
       <div id="drag-readout" class="drag-readout hidden"></div>
 
-      <!-- Top-right ViewCube + Home + Zoom + 4-way Orbit Arrows + XYZ Triad -->
+      <!-- Top-right ViewCube (with integrated X/Y/Z axes) + Home + Zoom + 4-way Orbit Arrows -->
       <div class="nav-widget" aria-label="View orientation">
         <div class="nav-top-row">
           <div class="home-menu-wrap">
@@ -407,21 +407,12 @@
           <button id="vc-up" class="vc-arrow vc-arrow-up" title="Orbit Up 90°">&#9650;</button>
           <button id="vc-left" class="vc-arrow vc-arrow-left" title="Orbit Left 90°">&#9664;</button>
           <div class="viewcube-scene" title="Click any face or chamfered corner to snap view">
-            <canvas id="viewcube-canvas" width="58" height="58"></canvas>
+            <canvas id="viewcube-canvas" width="110" height="110"></canvas>
           </div>
           <button id="vc-right" class="vc-arrow vc-arrow-right" title="Orbit Right 90°">&#9654;</button>
           <button id="vc-down" class="vc-arrow vc-arrow-down" title="Orbit Down 90°">&#9660;</button>
         </div>
 
-        <svg id="xyz-triad" class="xyz-triad" viewBox="-36 -36 72 72" aria-label="XYZ axes">
-          <line id="axis-x" x1="0" y1="0" x2="24" y2="0" stroke="#e05252" stroke-width="2.2" stroke-linecap="round"/>
-          <line id="axis-y" x1="0" y1="0" x2="0" y2="-24" stroke="#42a85f" stroke-width="2.2" stroke-linecap="round"/>
-          <line id="axis-z" x1="0" y1="0" x2="0" y2="24" stroke="#3b82f6" stroke-width="2.2" stroke-linecap="round"/>
-          <text id="label-x" x="28" y="4" fill="#e05252" font-size="10" font-weight="700" text-anchor="middle">X</text>
-          <text id="label-y" x="0" y="-26" fill="#42a85f" font-size="10" font-weight="700" text-anchor="middle">Y</text>
-          <text id="label-z" x="0" y="30" fill="#3b82f6" font-size="10" font-weight="700" text-anchor="middle">Z</text>
-          <circle cx="0" cy="0" r="2.5" fill="#64748b"/>
-        </svg>
       </div>
 
       <!-- Compact Floating Push/Pull HUD -->
