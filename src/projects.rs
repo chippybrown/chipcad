@@ -22,7 +22,7 @@ struct Settings {
 static CURRENT_FILE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Build a Command that never flashes a console window on Windows.
-fn quiet_command(prog: &str) -> Command {
+pub(crate) fn quiet_command(prog: &str) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(prog);
     #[cfg(windows)]

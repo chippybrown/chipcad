@@ -1,7 +1,7 @@
 import * as THREE from '/vendor/three.module.min.js';
 import { initToolbar, syncActiveToolInToolbar } from '/toolbar.js';
 import { initV014, evalParamExpressionSync } from '/v014.js';
-import { parse3mf, soupToBinaryStl, bytesToBase64 } from '/threemf.js';
+import { parse3mf, soupToBinaryStl, bytesToBase64, readZip } from '/threemf.js';
 let v014Ctrl = null;
 let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
@@ -9336,6 +9336,12 @@ async function importCadFile(file) {
       }
       return;
     }
+    if (lower.endsWith('.skp') || lower.endsWith('.dae')) {
+      if (typeof window.__chipcadImportSkpFile === 'function') {
+        await window.__chipcadImportSkpFile(file);
+        return;
+      }
+    }
     if (lower.endsWith('.stl') || lower.endsWith('.obj')) {
       const res = await importMeshBytes(file.name, new Uint8Array(await file.arrayBuffer()));
       if (res) {
@@ -9345,7 +9351,7 @@ async function importCadFile(file) {
       return;
     }
     if (!(lower.endsWith('.step') || lower.endsWith('.stp'))) {
-      showToast(`Unsupported file type: ${file.name}. Use .step, .stp, .3mf, .stl, or .obj.`, true);
+      showToast(`Unsupported file type: ${file.name}. Use .step, .stp, .3mf, .stl, .obj, .skp, or .dae.`, true);
       return;
     }
   } catch (err) {
@@ -9363,6 +9369,8 @@ async function importCadFile(file) {
     fitView();
   }
 }
+
+window.__chipcadCatalogBridge = { applyState, fitView, showToast, importCadFile, readZip };
 
 // Drag & drop CAD files onto the 3D viewport
 (() => {
@@ -13060,6 +13068,7 @@ const ChipCADFiles = (() => {
       }
       if (e.target.closest('#export-dropdown .dd-item')) closeFileMenu();
       if (e.target.closest('#btn-import-step')) closeFileMenu();
+      if (e.target.closest('#btn-catalog-hub')) closeFileMenu();
     });
     const subWrap = fileMenu.querySelector('.fm-sub-wrap');
     if (subWrap) {

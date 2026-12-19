@@ -4,7 +4,9 @@ mod mesh_io;
 mod model;
 mod ops_v014;
 mod params;
+mod catalog;
 mod projects;
+mod skp;
 
 use std::env;
 use std::fs;
@@ -25,6 +27,7 @@ const EMBED_TOOLBAR: &str = include_str!("../web/toolbar.js");
 const EMBED_V014: &str = include_str!("../web/v014.js");
 const EMBED_INFERENCE: &str = include_str!("../web/inference.js");
 const EMBED_THREEMF: &str = include_str!("../web/threemf.js");
+const EMBED_CATALOG: &str = include_str!("../web/catalog.js");
 const EMBED_THREE: &str = include_str!("../web/vendor/three.module.min.js");
 const EMBED_ORBIT: &str = include_str!("../web/vendor/OrbitControls.js");
 
@@ -174,6 +177,7 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         "/v014.js" => Some(("v014.js", "application/javascript; charset=utf-8", EMBED_V014)),
         "/inference.js" => Some(("inference.js", "application/javascript; charset=utf-8", EMBED_INFERENCE)),
         "/threemf.js" => Some(("threemf.js", "application/javascript; charset=utf-8", EMBED_THREEMF)),
+        "/catalog.js" => Some(("catalog.js", "application/javascript; charset=utf-8", EMBED_CATALOG)),
         "/vendor/three.module.min.js" => Some((
             "vendor/three.module.min.js",
             "application/javascript; charset=utf-8",
@@ -702,6 +706,9 @@ fn handle_request(
     }
 
     if let Some(resp) = projects::handle(req, &method, path, state) {
+        return resp;
+    }
+    if let Some(resp) = catalog::handle(req, &method, path, state) {
         return resp;
     }
 
