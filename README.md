@@ -2,24 +2,100 @@
 
 A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, and CNC — designed to pair with **ChipCAM**.
 
-- **Direct modeling feel:** Click any planar face to Push / Pull or Cut a round hole or rectangular pocket — no forced multi-step sketch ceremony.
-- **Self-contained parts:** Each part owns its own dimensions and optional step list (or freezes down to a plain solid with no history), avoiding fragile global timelines.
-- **Maker-first I/O:** Import STEP files and export STEP, STL, or 3MF in one click.
-- **Runs locally in your browser:** Serves a zero-CDN, offline-ready web UI at `http://127.0.0.1:7843`.
+<p align="center">
+  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.5/ChipCAD-v0.1.5-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.5 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.5_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+</p>
 
-## Quick Start
+<p align="center">
+  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.5/ChipCAD-v0.1.5-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.5-windows-x64.zip</a></b>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/chippybrown/chipcad/releases/latest">Latest release page</a>
+</p>
+
+## Screenshots
+
+![28-part CNC shop cabinet with dogboned joinery, built in ChipCAD](docs/screenshots/chipcad-cabinet-iso.png)
+*A 28-part CNC shop cabinet (900 × 600 × 900 mm) with two upper drawers, two lower swing doors, and dogboned joinery — modeled in ChipCAD.*
+
+![Dogbone relief detail on a CNC mortise slot](docs/screenshots/chipcad-cabinet-joinery.png)
+*Close-up of a middle divider's CNC dogboned mortise slots (Ø6.35 mm / 1/4" bit reliefs).*
+
+![ChipCAD SketchUp-style workspace with icon docks and context action bar](docs/screenshots/chipcad-workspace-ui.png)
+*The SketchUp-style workspace: grouped top ribbon, colorized left icon dock, Parts panel, and the context-sensitive Face action bar.*
+
+## How to Install (Windows)
+
+1. Download **[ChipCAD-v0.1.5-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.5/ChipCAD-v0.1.5-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
+2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
+3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
+
+> **Windows SmartScreen:** because `chipcad.exe` is not code-signed yet, Windows may show *"Windows protected your PC"*. Click **More info → Run anyway**. If the zip itself was blocked, right-click the zip → **Properties** → tick **Unblock** → **OK** before extracting.
+
+## How to Launch & Add a Desktop Icon
+
+- **Launch:** Double-click **`Start-ChipCAD.bat`** in the `ChipCAD` folder. It starts `chipcad.exe` in a minimized window (or reuses it if it is already running) and opens ChipCAD at `http://127.0.0.1:7843`. It prefers **Chrome**, then **Brave**, then **Edge** if installed, and otherwise uses your default browser.
+- **Desktop icon:** Double-click **`Create-Desktop-Shortcut.bat`** once. It puts a **ChipCAD** shortcut with the ChipCAD icon on your Desktop; from then on, double-click that icon to start ChipCAD.
+- **Stop:** Close the minimized `chipcad.exe` console window (or end `chipcad.exe` in Task Manager).
+
+Everything runs locally on your PC at `http://127.0.0.1:7843` — no internet connection or account is required.
+
+## Updating to a New Version
+
+1. Save your work (projects are `.chipcad.json` files in your Downloads folder).
+2. Close ChipCAD (close the minimized `chipcad.exe` window).
+3. Download the newest zip from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and extract it over your existing `ChipCAD` folder (or into a new folder).
+4. Start ChipCAD again with `Start-ChipCAD.bat`. If you made a Desktop shortcut and moved to a new folder, run `Create-Desktop-Shortcut.bat` again.
+
+The version button in the top-right of ChipCAD (for example `v0.1.5`) shows the running version. It lights up and reloads the interface when the files on your PC change while ChipCAD is open; it does not check GitHub for new releases.
+
+## How to Uninstall / Remove
+
+ChipCAD is portable and writes nothing to the Windows registry.
+
+1. Stop ChipCAD: close the minimized `chipcad.exe` console window, or end **chipcad.exe** in Task Manager.
+2. Delete the **ChipCAD** shortcut from your Desktop (if you created one).
+3. Delete the extracted `ChipCAD` folder (for example `C:\ChipCAD`).
+
+**Keep your work:** projects are saved by your browser as `.chipcad.json` files, normally in your **Downloads** folder (`%USERPROFILE%\Downloads`). Copy any you want to keep before deleting things. ChipCAD also remembers a few display preferences inside your browser's local storage for `127.0.0.1:7843`.
+
+## Platform Support
+
+| Platform | Status |
+| --- | --- |
+| **Windows (x64)** | ✅ Ready now — download the prebuilt zip above and run `Start-ChipCAD.bat`. |
+| **Linux** | 🚧 Prebuilt Linux packages are still being worked on. Build from source (below). |
+| **macOS (Apple Silicon & Intel)** | 🚧 Prebuilt macOS builds are still being worked on. Build from source (below). |
+
+### Build from source (Linux, macOS, or Windows)
+
+Requires [Rust](https://rustup.rs/) (stable; the pinned toolchain is in `rust-toolchain.toml`) and Git.
 
 ```bash
-cargo run
+git clone https://github.com/chippybrown/chipcad.git
+cd chipcad
+cargo build --release
+./target/release/chipcad --web-dir web
 ```
 
-Your default browser opens automatically to `http://127.0.0.1:7843`.
+Then open `http://127.0.0.1:7843` in **Chrome, Brave, or Edge**. (`cargo run --release` also works and opens your browser automatically.)
 
-### Options
+Feedback, bug reports, and feature ideas are very welcome — please [open an Issue](https://github.com/chippybrown/chipcad/issues)!
+
+## Features
+
+- **Direct modeling feel:** Click any planar face to Push / Pull or Cut a round hole or rectangular pocket — no forced multi-step sketch ceremony.
+- **SketchUp-style inference:** Origin, Endpoint, Midpoint, Center, Intersection, On Edge/Face, RGB axis locks, From Point, Parallel/Perpendicular, and Arrow-key / Shift locks.
+- **Sketching:** Line, Arc, Circle, Spline, Rectangle, Rotated Rectangle, Polygon, Slot, Offset, and true smooth B-Rep curves.
+- **3D tools:** Push/Pull (including through-cuts), Move with copies, Rotate, Scale, Mirror, Follow Me, Fillet/Chamfer, Shell, holes, and woodworking joints with dogbone reliefs.
+- **Dimensions & annotations:** Persistent 3D dimensions and 2D callout labels saved with the project, plus 2D shop drawings and cut lists.
+- **Self-contained parts:** Each part owns its own dimensions and optional step list (or freezes down to a plain solid with no history), avoiding fragile global timelines.
+- **Maker-first I/O:** Import STEP files and export STEP, STL, or 3MF in one click. Projects save as `.chipcad.json`.
+
+## Options
 
 - `--port <PORT>` (or `CHIPCAD_PORT` env var): Listen on a custom port (default `7843`).
 - `--no-open`: Do not auto-open the browser on startup.
-- `--web-dir <DIR>`: Serve frontend files from disk instead of the embedded bundle (for live UI development).
+- `--web-dir <DIR>`: Serve frontend files from disk instead of the embedded bundle (the Windows launcher uses `--web-dir web`).
 
 ## Controls
 
