@@ -303,7 +303,165 @@ function init(C) {
     const border = new THREE.Line(new THREE.BufferGeometry().setFromPoints(corners), new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.9, depthTest: false }));
     border.renderOrder = 951; border.raycast = () => {};
     helper.add(border);
+    buildGizmo(pc, diag);
   }
+
+  // ---------------- 3D Push/Pull drag arrow gizmo (Fusion-style) ----------------
+  const gizmo = new THREE.Group();
+  gizmo.name = 'ccSectionGizmo';
+  const gizmoMats = [];
+  let gizmoHover = false, gizmoLen = 100, gizmoCenter = new THREE.Vector3();
+  let gizmoDrag = null;
+  const GIZMO_COLOR = 0xf59e0b, GIZMO_HOVER = 0xfde047;
+  function gizmoWorldLen(center, diag) {
+    const h = Math.max(canvas.clientHeight || 800, 200);
+    const dist = Math.max(camera.position.distanceTo(center), 1);
+    const worldPerPx = 2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov || 38) / 2) / h;
+    return Math.max(diag * 0.06, Math.min(diag * 0.35, worldPerPx * 110));
+  }
+  function gizmoMat() {
+    const m = new THREE.MeshBasicMaterial({ color: gizmoHover || gizmoDrag ? GIZMO_HOVER : GIZMO_COLOR, depthTest: false, depthWrite: false, transparent: true, opacity: 0.98 });
+    gizmoMats.push(m);
+    return m;
+  }
+  function buildGizmo(pc, diag) {
+    while (gizmo.children.length) { const c = gizmo.children.pop(); c.geometry && c.geometry.dispose(); }
+    for (const m of gizmoMats) m.dispose();
+    gizmoMats.length = 0;
+    gizmoCenter.copy(pc);
+    const L = gizmoWorldLen(pc, diag);
+    gizmoLen = L;
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), cutNormal.clone().normalize());
+    const shaftR = L * 0.045, headR = L * 0.14, headL = L * 0.30, shaftHalf = L * 0.5 - headL;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(shaftR, shaftR, shaftHalf * 2, 16), gizmoMat());
+    shaft.renderOrder = 980;
+    gizmo.add(shaft);
+    for (const sgn of [1, -1]) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(headR, headL, 20), gizmoMat());
+      cone.position.y = sgn * (shaftHalf + headL / 2);
+      if (sgn < 0) cone.rotation.z = Math.PI;
+      cone.renderOrder = 981;
+      gizmo.add(cone);
+    }
+    const hub = new THREE.Mesh(new THREE.SphereGeometry(L * 0.075, 16, 12), gizmoMat());
+    hub.renderOrder = 982;
+    gizmo.add(hub);
+    const hit = new THREE.Mesh(new THREE.CylinderGeometry(L * 0.24, L * 0.24, L * 1.25, 10),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, depthTest: false }));
+    hit.userData.ccSectionGizmoHit = true;
+    gizmo.add(hit);
+    gizmo.quaternion.copy(q);
+    gizmo.position.copy(pc);
+    helper.add(gizmo);
+  }
+  function setGizmoHighlight() {
+    const c = gizmoHover || gizmoDrag ? GIZMO_HOVER : GIZMO_COLOR;
+    for (const m of gizmoMats) m.color.setHex(c);
+    gizmo.scale.setScalar(gizmoHover || gizmoDrag ? 1.12 : 1);
+  }
+  const gizmoRay = new THREE.Raycaster();
+  const gizmoNdc = new THREE.Vector2();
+  function gizmoHitAt(e) {
+    if (!(S.enabled && S.showPlane) || !helper.visible || S.picking) return false;
+    const rect = canvas.getBoundingClientRect();
+    gizmoNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    gizmoNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    gizmoRay.setFromCamera(gizmoNdc, camera);
+    gizmo.updateMatrixWorld(true);
+    return gizmoRay.intersectObject(gizmo, true).length > 0;
+  }
+  function axisScreen() {
+    const rect = canvas.getBoundingClientRect();
+    const a = gizmoCenter.clone().project(camera);
+    const b = gizmoCenter.clone().add(cutNormal).project(camera);
+    const ax = (a.x * 0.5 + 0.5) * rect.width, ay = (-a.y * 0.5 + 0.5) * rect.height;
+    const bx = (b.x * 0.5 + 0.5) * rect.width, by = (-b.y * 0.5 + 0.5) * rect.height;
+    return { dx: bx - ax, dy: by - ay };
+  }
+  const pill = document.createElement('div');
+  pill.id = 'ccs-drag-pill';
+  pill.style.cssText = 'position:fixed;z-index:60;pointer-events:none;display:none;background:rgba(15,23,42,0.9);color:#fde68a;border:1px solid rgba(245,158,11,0.8);border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700;box-shadow:0 3px 10px rgba(15,23,42,0.3);white-space:nowrap;';
+  document.body.appendChild(pill);
+  function pillText(deltaMm) {
+    const tilted = !!(S.tiltA || S.tiltB) || S.axis === 'face';
+    const n = computeCutNormal();
+    const r = rangeAlong(n, modelBox());
+    const pos = S.anchor.dot(n) - r.rawMin;
+    const name = tilted ? 'Depth' : S.axis.toUpperCase();
+    const d = Math.abs(deltaMm) < 1e-6 ? 0 : deltaMm;
+    return name + ': ' + fmtPos(Math.abs(pos) < 1e-6 ? 0 : pos) + '  (' + (d >= 0 ? '+' : '−') + fmtPos(Math.abs(d)) + ')';
+  }
+  function showPill(e, deltaMm) {
+    pill.textContent = pillText(deltaMm);
+    pill.style.display = 'block';
+    pill.style.left = (e.clientX + 18) + 'px';
+    pill.style.top = (e.clientY - 34) + 'px';
+  }
+  function hidePill() { pill.style.display = 'none'; }
+
+  function moveAnchorAlongNormal(delta) {
+    const n = computeCutNormal();
+    const r = rangeAlong(n, modelBox());
+    let sv = S.anchor.dot(n) + delta;
+    sv = Math.max(r.mn, Math.min(r.mx, sv));
+    S.anchor.addScaledVector(n, sv - S.anchor.dot(n));
+    S.hasAnchor = true;
+    tFromAnchor();
+    refresh(false);
+  }
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (gizmoDrag) return;
+    const hit = e.buttons === 0 && gizmoHitAt(e);
+    if (hit !== gizmoHover) {
+      gizmoHover = hit;
+      setGizmoHighlight();
+      canvas.style.cursor = hit ? 'grab' : '';
+    }
+  }, true);
+  canvas.addEventListener('pointerleave', () => { if (gizmoHover && !gizmoDrag) { gizmoHover = false; setGizmoHighlight(); canvas.style.cursor = ''; } });
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !gizmoHitAt(e)) return;
+    e.stopPropagation(); e.preventDefault();
+    const ax = axisScreen();
+    const len = Math.hypot(ax.dx, ax.dy);
+    gizmoDrag = {
+      id: e.pointerId,
+      x: e.clientX, y: e.clientY,
+      ux: len > 1e-3 ? ax.dx / len : 0, uy: len > 1e-3 ? ax.dy / len : -1,
+      pxPerUnit: len > 1e-3 ? len : 1,
+      degenerate: len <= 1e-3,
+      startS: S.anchor.dot(computeCutNormal()),
+      prevControls: C.controls ? C.controls.enabled : true,
+    };
+    if (C.controls) C.controls.enabled = false;
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    canvas.style.cursor = 'grabbing';
+    setGizmoHighlight();
+    showPill(e, 0);
+  }, true);
+  window.addEventListener('pointermove', (e) => {
+    if (!gizmoDrag || e.pointerId !== gizmoDrag.id) return;
+    e.stopPropagation(); e.preventDefault();
+    const mx = e.clientX - gizmoDrag.x, my = e.clientY - gizmoDrag.y;
+    const px = gizmoDrag.degenerate ? -my : (mx * gizmoDrag.ux + my * gizmoDrag.uy);
+    const target = gizmoDrag.startS + px / gizmoDrag.pxPerUnit;
+    moveAnchorAlongNormal(target - S.anchor.dot(computeCutNormal()));
+    showPill(e, S.anchor.dot(computeCutNormal()) - gizmoDrag.startS);
+  }, true);
+  function endGizmoDrag(e) {
+    if (!gizmoDrag || (e && e.pointerId !== undefined && e.pointerId !== gizmoDrag.id)) return;
+    if (C.controls) C.controls.enabled = gizmoDrag.prevControls;
+    try { canvas.releasePointerCapture(gizmoDrag.id); } catch (_) {}
+    gizmoDrag = null;
+    hidePill();
+    gizmoHover = !!(e && e.clientX !== undefined && gizmoHitAt(e));
+    canvas.style.cursor = gizmoHover ? 'grab' : '';
+    setGizmoHighlight();
+    syncUi();
+  }
+  window.addEventListener('pointerup', endGizmoDrag, true);
+  window.addEventListener('pointercancel', endGizmoDrag, true);
 
   // ---------------- Labels & measurements on the clipped side ----------------
   const _p = new THREE.Vector3();
@@ -561,6 +719,10 @@ function init(C) {
         const b = modelBox();
         const sig = b.min.toArray().concat(b.max.toArray()).map(v => v.toFixed(2)).join(',');
         if (sig !== lastBoxSig) { lastBoxSig = sig; renderHelper(); syncUi(); }
+        if (helper.visible && gizmo.parent) {
+          const want = gizmoWorldLen(gizmoCenter, Math.max(modelBox().getSize(new THREE.Vector3()).length(), 10));
+          if (Math.abs(want - gizmoLen) / Math.max(gizmoLen, 1e-6) > 0.04) renderHelper();
+        }
       }
     }
     return origRender.call(this, sc, cam);
@@ -617,6 +779,14 @@ function init(C) {
     capture,
     restore,
     getPlane: () => ({ normal: plane.normal.toArray(), constant: plane.constant, cutNormal: cutNormal.toArray(), anchor: S.anchor.toArray() }),
+    gizmoInfo: () => {
+      const rect = canvas.getBoundingClientRect();
+      gizmo.updateMatrixWorld(true);
+      const c = gizmoCenter.clone().project(camera);
+      const tip = gizmoCenter.clone().addScaledVector(cutNormal, gizmoLen * 0.5).project(camera);
+      const toScr = (q) => [rect.left + (q.x * 0.5 + 0.5) * rect.width, rect.top + (-q.y * 0.5 + 0.5) * rect.height];
+      return { visible: helper.visible && gizmo.parent === helper && S.enabled && S.showPlane, center: toScr(c), tip: toScr(tip), len: gizmoLen, dragging: !!gizmoDrag, hover: gizmoHover, controlsEnabled: C.controls ? C.controls.enabled : null, pill: pill.style.display !== 'none' ? pill.textContent : null };
+    },
     debugInfo: () => {
       let clipped = 0, total = 0, tinted = 0;
       eachMaterial((m) => { total++; if (Array.isArray(m.clippingPlanes) && m.clippingPlanes.includes(plane)) clipped++; if (m.userData.ccSecTint) tinted++; });
