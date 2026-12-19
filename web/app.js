@@ -6816,11 +6816,48 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   }
 });
 
+// CC-124: Shift / Ctrl / Cmd(Meta) + click all act as multi-select modifiers
+function cc124IsMulti(e) {
+  return !!(e && (e.shiftKey || e.ctrlKey || e.metaKey));
+}
+let cc124LeftCtrlDown = false; // a Ctrl/Cmd + LEFT press is in progress (macOS turns Ctrl+left into a contextmenu)
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.button === 0) cc124LeftCtrlDown = !!(e.ctrlKey || e.metaKey);
+  else if (e.button === 2) cc124LeftCtrlDown = false;
+}, true);
+let cc124TreeAnchor = null; // last plain-clicked Parts tree row (anchor for Shift+click range)
+// CC-124: Parts tree multi-select. Ctrl/Cmd+click toggles one part; Shift+click selects the range from the anchor.
+// Returns true when the click was handled as a multi-select.
+function cc124TreeMultiClick(e, partId) {
+  if (!cc124IsMulti(e)) return false;
+  const cur = new Set(hierGroupSel);
+  if (!cur.size && selectedPartId) cur.add(selectedPartId);
+  if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
+    const order = hierVisibleOrder().map(p => p.id);
+    const anchor = cc124TreeAnchor && order.includes(cc124TreeAnchor) ? cc124TreeAnchor : (selectedPartId && order.includes(selectedPartId) ? selectedPartId : partId);
+    const ia = order.indexOf(anchor), ib = order.indexOf(partId);
+    if (ia >= 0 && ib >= 0) for (let i = Math.min(ia, ib); i <= Math.max(ia, ib); i++) cur.add(order[i]);
+    else cur.add(partId);
+  } else {
+    if (cur.has(partId)) cur.delete(partId); else cur.add(partId);
+    cc124TreeAnchor = partId;
+  }
+  hierGroupSel = cur.size > 1 ? cur : new Set();
+  if (cur.has(partId)) selectedPartId = partId;
+  else if (!cur.has(selectedPartId)) selectedPartId = [...cur][0] || null;
+  if (cur.size === 1) selectedPartId = [...cur][0];
+  selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null;
+  renderPartsList();
+  renderInspector();
+  rebuildScene();
+  return true;
+}
+
 function selectSubEntityAtEvent(e) {
   const eng = ensureInferenceEngine();
   const sub = eng ? eng.pickSubEntity(e) : null;
   if (!sub) {
-    if (!e.shiftKey) {
+    if (!cc124IsMulti(e)) {
       selectedPartId = null;
       hierGroupSel = new Set();
       selectedFace = null;
@@ -6897,7 +6934,8 @@ function selectSubEntityAtEvent(e) {
       const fEdges = eng ? eng.getFaceEdges(sub.partId, sub.faceIndex) : [];
       selectedEdges = fEdges.map(s => ({ partId: s.partId, edgeKey: s.edgeKey, a: s.a.clone(), b: s.b.clone() }));
       showToast(`Selected face + ${selectedEdges.length} bounding edges`);
-    } else if (e.shiftKey) {
+    } else if (cc124IsMulti(e)) {
+      // CC-124: Shift+click, Ctrl+click or Cmd/Meta+click toggles faces in/out of a multi-face selection
       const idx = selectedFaces.findIndex(x => x.partId === faceRec.partId && x.faceIndex === faceRec.faceIndex && x.splitRegion === faceRec.splitRegion);
       if (idx >= 0) selectedFaces.splice(idx, 1);
       else selectedFaces.push(faceRec);
@@ -8373,6 +8411,8 @@ function cc71SelectForRightClick(e) {
   };
   canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    // CC-124: Ctrl/Cmd + left-click is a multi-select click, never a right-click menu (macOS fires contextmenu for it)
+    if (e.button === 0 || (cc124LeftCtrlDown && !(e.buttons & 2) && !down)) { cc124LeftCtrlDown = false; return; }
     if ((e.buttons & 2) && down) { pendingCtx = { x: e.clientX, y: e.clientY }; return; } // fired on press
     finishRightClick(e);
   });
@@ -8785,7 +8825,8 @@ function hierDecoratePartRow(row, part) {
   hierMakeDraggable(row, key);
   hierMakeDropTarget(row, key);
   row.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openTreeContextMenu(e.clientX, e.clientY, key); });
-  row.addEventListener('click', () => { if (hierGroupSel.size) { hierGroupSel = new Set(); } });
+  // CC-124: plain click clears a multi-part selection; Shift/Ctrl/Cmd+click multi-select is handled in row.onclick
+  row.addEventListener('click', (e) => { if (!cc124IsMulti(e) && hierGroupSel.size) { hierGroupSel = new Set(); renderPartsList(); } });
 }
 function hierReparentChildrenUp(key) {
   const up = hier.parents[key] || null;
@@ -8971,8 +9012,11 @@ function renderPartsList() {
       apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { visible: !part.visible } });
     };
 
-    row.onclick = () => {
+    row.onclick = (e) => {
       hierSelectedAsmKey = null;
+      if (cc124TreeMultiClick(e, part.id)) return; // CC-124: Shift/Ctrl/Cmd+click adds/toggles parts
+      cc124TreeAnchor = part.id;
+      hierGroupSel = new Set();
       selectedPartId = part.id;
       renderPartsList();
       renderInspector();
