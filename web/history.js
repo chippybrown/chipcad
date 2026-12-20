@@ -78,6 +78,7 @@
       case 'thread': return 'Thread';
       case 'rib_emboss': return 'Rib / Emboss';
       case 'joinery': return (st.label || 'Joinery') + (st.role ? ' (' + (st.role === 'host' ? 'Host' : 'Mating') + ')' : '') + (st.dogbones ? ' + dogbones' : '');
+      case 'artwork': return 'Artwork' + (st.label ? ': ' + st.label : ' (V-Carve ' + (st.v_angle_deg || 90) + '°)');
       case 'scale': return 'Scale';
       default: return String(st.kind || 'Step').replace(/_/g, ' ');
     }

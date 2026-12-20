@@ -2611,6 +2611,36 @@ function buildProceduralTexture(def) {
 
 MATERIAL_DEFS.forEach(buildProceduralTexture);
 
+function makePartMeshWithGroups(wgGeom, part, m) {
+  const baseMat = makePartMaterial(part);
+  if (m && Array.isArray(m.groups) && m.groups.length > 0) {
+    wgGeom.clearGroups();
+    const mats = [baseMat];
+    for (const g of m.groups) {
+      if (!g || !g.count) continue;
+      if (!g.color) {
+        wgGeom.addGroup(g.start, g.count, 0);
+      } else {
+        const inlayMat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(g.color),
+          roughness: 0.55,
+          metalness: 0.05,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+          clippingPlanes: activeClippingPlanes,
+          side: THREE.DoubleSide,
+        });
+        const mi = mats.length;
+        mats.push(inlayMat);
+        wgGeom.addGroup(g.start, g.count, mi);
+      }
+    }
+    return new THREE.Mesh(wgGeom, mats);
+  }
+  return new THREE.Mesh(wgGeom, baseMat);
+}
+
 function makePartMaterial(part) {
   // CC-141: wood grain finishes (explicit wood material, or auto grain on cabinet wood-tone colours)
   const wgFinish = WoodGrain.resolveWoodFinish(part, prefs.displayMode);
@@ -8257,7 +8287,7 @@ function cc153CreatePartMesh(part) {
   geom.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
   geom.setIndex(m.indices);
   const wgGeom = cc141ApplyWoodUVs(geom, part, m.tri_faces);
-  const mesh = new THREE.Mesh(wgGeom, makePartMaterial(part));
+  const mesh = makePartMeshWithGroups(wgGeom, part, m);
   mesh.userData.partId = part.id;
   partsGroup.add(mesh);
   let edgesObj = null;
@@ -8442,8 +8472,7 @@ function rebuildScene() {
     geom.setIndex(m.indices);
     const wgGeom = cc141ApplyWoodUVs(geom, part, m.tri_faces);
 
-    const mat = makePartMaterial(part);
-    const mesh = new THREE.Mesh(wgGeom, mat);
+    const mesh = makePartMeshWithGroups(wgGeom, part, m);
     mesh.userData.partId = part.id;
     partsGroup.add(mesh);
 
@@ -12490,7 +12519,7 @@ function fcBrepBuildGroup(part) {
   geom.setAttribute('uv', new THREE.BufferAttribute(computeBoxProjectUVs(posArr, geom.getAttribute('normal').array), 2));
   geom.setIndex(m.indices);
   const wgGeom = cc141ApplyWoodUVs(geom, part, m.tri_faces);
-  const mesh = new THREE.Mesh(wgGeom, makePartMaterial(part));
+  const mesh = makePartMeshWithGroups(wgGeom, part, m);
   mesh.userData.fcBrepPreview = true;
   group.add(mesh);
   if (m.edges && m.edges.length >= 6 && prefs.showEdges) {
@@ -12731,8 +12760,10 @@ function applySectionPlane() {
   }
   for (const [, entry] of partMeshes.entries()) {
     if (entry.mesh?.material) {
-      entry.mesh.material.clippingPlanes = activeClippingPlanes;
-      entry.mesh.material.needsUpdate = true;
+      const mats = Array.isArray(entry.mesh.material) ? entry.mesh.material : [entry.mesh.material];
+      for (const mt of mats) {
+        if (mt) { mt.clippingPlanes = activeClippingPlanes; mt.needsUpdate = true; }
+      }
     }
     if (entry.edges?.material) {
       entry.edges.material.clippingPlanes = activeClippingPlanes;

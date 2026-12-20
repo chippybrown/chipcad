@@ -494,6 +494,7 @@ pub fn evaluate_mesh_part(
             indices: im.indices,
             tri_faces: vec![0; tri_count],
             edges: im.edges,
+            groups: Vec::new(),
         },
     })
 }

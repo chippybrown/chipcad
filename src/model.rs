@@ -394,6 +394,25 @@ pub enum PartOp {
         #[serde(default)]
         tools: Vec<crate::joinery::JoineryTool>,
     },
+    Artwork {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        #[serde(default = "crate::artwork::default_v_angle")]
+        v_angle_deg: f64,
+        #[serde(default = "crate::artwork::default_v_max_depth")]
+        max_depth_mm: f64,
+        #[serde(default = "crate::artwork::default_v_line_depth")]
+        line_depth_mm: f64,
+        #[serde(default = "crate::artwork::default_inlay_color")]
+        inlay_color: String,
+        #[serde(default)]
+        items: Vec<crate::artwork::ArtworkItem>,
+    },
 }
 
 impl PartOp {
@@ -415,6 +434,7 @@ impl PartOp {
             PartOp::Thread { id, .. } => id,
             PartOp::RibEmboss { id, .. } => id,
             PartOp::Joinery { id, .. } => id,
+            PartOp::Artwork { id, .. } => id,
         }
     }
 }
@@ -630,6 +650,14 @@ pub struct FaceDto {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct MeshGroupDto {
+    pub start: u32,
+    pub count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct MeshDto {
     pub positions: Vec<f32>,
     pub normals: Vec<f32>,
@@ -637,6 +665,8 @@ pub struct MeshDto {
     pub tri_faces: Vec<u32>,
     /// Flat line segment pairs [x0,y0,z0, x1,y1,z1, ...] for crisp B-rep edge rendering.
     pub edges: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<MeshGroupDto>,
 }
 
 #[derive(Clone, Debug)]
@@ -2054,6 +2084,54 @@ pub struct DeleteStepPreview {
     pub failing_downstream: Vec<DroppedStepInfo>,
 }
 
+
+impl AppState {
+    pub fn add_artwork(
+        &mut self,
+        part_id: &str,
+        label: Option<String>,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        v_angle_deg: f64,
+        max_depth_mm: f64,
+        line_depth_mm: f64,
+        inlay_color: String,
+        items: Vec<crate::artwork::ArtworkItem>,
+    ) -> Result<String, String> {
+        if items.is_empty() {
+            return Err("Artwork must include at least one text or vector item".into());
+        }
+        let Some(idx) = self.project.parts.iter().position(|p| p.id == part_id) else {
+            return Err("Part not found".into());
+        };
+        let op_id = self.project.alloc_id("art");
+        let op = PartOp::Artwork {
+            id: op_id.clone(),
+            label,
+            plane_origin,
+            u_axis,
+            v_axis,
+            normal,
+            v_angle_deg: v_angle_deg.clamp(15.0, 150.0),
+            max_depth_mm: max_depth_mm.clamp(0.2, 50.0),
+            line_depth_mm: line_depth_mm.clamp(0.2, 50.0),
+            inlay_color: if inlay_color.trim().is_empty() {
+                crate::artwork::default_inlay_color()
+            } else {
+                inlay_color
+            },
+            items,
+        };
+        self.push_undo();
+        self.project.parts[idx].steps.push(op);
+        let pid = self.project.parts[idx].id.clone();
+        self.rebuild_part(&pid);
+        Ok(op_id)
+    }
+}
+
 pub fn evaluate_part(part: &Part) -> Result<EvaluatedPart, String> {
     if let PartBase::Mesh { positions, normals, indices, .. } = &part.base {
         return ops_v014::evaluate_mesh_part(positions, normals, indices, &part.steps);
@@ -2062,7 +2140,9 @@ pub fn evaluate_part(part: &Part) -> Result<EvaluatedPart, String> {
     for step in &part.steps {
         body = apply_single_op(&body, step)?;
     }
-    tessellate_body(body)
+    let mut ev = tessellate_body(body)?;
+    crate::artwork::apply_artwork_ops(&mut ev, &part.steps);
+    Ok(ev)
 }
 
 /// Evaluate `part` with step `sidx` omitted. Upstream steps (< sidx) must succeed;
@@ -2131,7 +2211,9 @@ fn evaluate_without_step(
             }
         }
     }
-    let ev = tessellate_body(body)?;
+    let mut ev = tessellate_body(body)?;
+    let kept_ops: Vec<PartOp> = kept.iter().map(|&idx| part.steps[idx].clone()).collect();
+    crate::artwork::apply_artwork_ops(&mut ev, &kept_ops);
     Ok((ev, kept, failing))
 }
 
@@ -3031,6 +3113,7 @@ fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
             ops_v014::apply_rib_emboss_op(body, mode, shape, *plane_origin, *u_axis, *v_axis, *normal, *depth)
         }
         PartOp::Joinery { tools, .. } => crate::joinery::apply_joinery_tools(body, tools),
+        PartOp::Artwork { .. } => Ok(body.clone()),
     }
 }
 
@@ -3150,6 +3233,7 @@ pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
             indices,
             tri_faces: mesh.tri_face,
             edges,
+            groups: Vec::new(),
         },
     })
 }

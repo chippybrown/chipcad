@@ -1,3 +1,4 @@
+mod artwork;
 mod dxf_svg;
 mod io;
 mod mesh_io;
@@ -668,6 +669,25 @@ fn default_depth() -> f64 { 19.05 }
 fn default_x_str() -> String { "x".into() }
 
 #[derive(Deserialize)]
+struct ArtworkReq {
+    #[serde(default)]
+    label: Option<String>,
+    plane_origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+    normal: [f64; 3],
+    #[serde(default = "crate::artwork::default_v_angle")]
+    v_angle_deg: f64,
+    #[serde(default = "crate::artwork::default_v_max_depth")]
+    max_depth_mm: f64,
+    #[serde(default = "crate::artwork::default_v_line_depth")]
+    line_depth_mm: f64,
+    #[serde(default = "crate::artwork::default_inlay_color")]
+    inlay_color: String,
+    items: Vec<crate::artwork::ArtworkItem>,
+}
+
+#[derive(Deserialize)]
 struct Text3DReq {
     text: String,
     #[serde(default = "default_text_h")]
@@ -1216,6 +1236,10 @@ fn handle_request(
             }
         }
 
+        (Method::Get, "/api/artwork/fonts") => {
+            json_ok(&serde_json::json!({ "fonts": crate::artwork::available_fonts() }))
+        }
+
         (Method::Post, "/api/parts/text3d") => {
             let body: Text3DReq = match read_json(req) {
                 Ok(v) => v,
@@ -1332,6 +1356,29 @@ fn handle_request(
             let rest = &p["/api/parts/".len()..];
             let segs: Vec<&str> = rest.split('/').collect();
             match (m, segs.as_slice()) {
+                (Method::Post, [part_id, "artwork"]) => {
+                    let body: ArtworkReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.add_artwork(
+                        part_id,
+                        body.label,
+                        body.plane_origin,
+                        body.u_axis,
+                        body.v_axis,
+                        body.normal,
+                        body.v_angle_deg,
+                        body.max_depth_mm,
+                        body.line_depth_mm,
+                        body.inlay_color,
+                        body.items,
+                    ) {
+                        Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                        Err(e) => json_err(400, e),
+                    }
+                }
                 (Method::Patch, [part_id]) | (Method::Post, [part_id, "meta"]) => {
                     let body: PatchPartReq = match read_json(req) {
                         Ok(v) => v,
@@ -1784,7 +1831,7 @@ fn handle_request(
                                 *through = v;
                             }
                         }
-                        PartOp::Transform { .. } | PartOp::Scale { .. } | PartOp::Shell { .. } | PartOp::HoleWizard { .. } | PartOp::Draft { .. } | PartOp::DirectFaceEdit { .. } | PartOp::Mirror { .. } | PartOp::Thread { .. } | PartOp::RibEmboss { .. } | PartOp::Joinery { .. } => {}
+                        PartOp::Transform { .. } | PartOp::Scale { .. } | PartOp::Shell { .. } | PartOp::HoleWizard { .. } | PartOp::Draft { .. } | PartOp::DirectFaceEdit { .. } | PartOp::Mirror { .. } | PartOp::Thread { .. } | PartOp::RibEmboss { .. } | PartOp::Joinery { .. } | PartOp::Artwork { .. } => {}
                         PartOp::Fillet { radius, .. } => {
                             if let Some(v) = body.radius {
                                 *radius = v;

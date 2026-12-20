@@ -55,6 +55,7 @@ export const TOOL_GROUPS = [
       { id: 'revolve', name: 'Revolve', key: '', desc: 'Revolve a closed profile around an axis (up to 360°)' },
       { id: 'loft', name: 'Loft', key: '', desc: 'Blend smoothly between 2 or more sketch profiles' },
       { id: 'text_tool', name: 'Text', key: '', desc: 'Place callout labels or extruded solid text' },
+      { id: 'artwork_vcarve', name: 'Artwork & V-Carve', key: '', desc: 'Add TTF Text & Vector linework with 3D V-Carve simulation on a face' },
     ],
   },
   {

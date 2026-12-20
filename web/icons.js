@@ -33,6 +33,7 @@ export const ICONS = {
   follow_me: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18V9a5 5 0 0 1 5-5h10"/><rect x="16" y="2" width="5" height="5" rx="1" fill="currentColor" fill-opacity="0.18"/><path d="M9 18v-5a4 4 0 0 1 4-4h3" stroke-dasharray="2 2"/></svg>',
   revolve: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="3" x2="12" y2="21" stroke-dasharray="2.5 2"/><path d="M12 6c5 0 8 2.7 8 6s-3 6-8 6" fill="currentColor" fill-opacity="0.14"/><path d="M5 9.5A8 4 0 1 0 19 9.5"/></svg>',
   loft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="5" ry="2.5" fill="currentColor" fill-opacity="0.14"/><rect x="4" y="15" width="16" height="5" rx="1.5" fill="currentColor" fill-opacity="0.14"/><line x1="7" y1="6.5" x2="4.5" y2="16"/><line x1="17" y1="6.5" x2="19.5" y2="16"/></svg>',
+  artwork_vcarve: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M12 6v12M8 18h8"/><path d="M5 14l7 5 7-5" stroke-dasharray="2 2"/></svg>',
   text_tool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M12 6v13"/><path d="M8 19h8"/></svg>',
 
   // Solid Modify

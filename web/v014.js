@@ -258,7 +258,7 @@ function handleSetTool(tool) {
     'revolve', 'loft', 'shell', 'hole_wizard', 'woodwork_joints',
     'boolean_combine', 'split_body', 'rib_emboss', 'draft', 'thread',
     'mirror_3d', 'pattern_3d', 'direct_face', 'align', 'assemblies',
-    'protractor', 'text_tool', 'construction_geom', 'mass_props',
+    'protractor', 'text_tool', 'artwork_vcarve', 'construction_geom', 'mass_props',
     'dxf_svg', 'mesh_slicer', 'parameters', 'drawings',
   ]);
   if (!V014_TOOLS.has(tool)) return false;
@@ -290,6 +290,7 @@ function handleSetTool(tool) {
     case 'assemblies': openAssembliesHud(); break;
     case 'protractor': openProtractorHud(); break;
     case 'text_tool': openTextHud(); break;
+    case 'artwork_vcarve': openArtworkHud(); break;
     case 'construction_geom': openConstructionGeomHud(); break;
     case 'mass_props': openMassPropsHud(); break;
     case 'dxf_svg': openDxfSvgHud(); break;
@@ -2618,4 +2619,112 @@ function sync2DLabels() {
     if (Array.isArray(l.normal)) { el.dataset.nx = l.normal[0]; el.dataset.ny = l.normal[1]; el.dataset.nz = l.normal[2]; }
     labelGroup.appendChild(el);
   }
+}
+
+
+// ---- Artwork & 3D V-Carve HUD (TTF Text + Single-Line Vectors) ----
+function openArtworkHud() {
+  const st = bridge.getState();
+  const parts = (st && st.parts) || [];
+  const selId = bridge.getSelectedPartId ? bridge.getSelectedPartId() : (parts[0]?.id || '');
+  const partOpts = parts.map(p =>
+    '<option value="' + p.id + '"' + (p.id === selId ? ' selected' : '') + '>' + (p.name || p.id) + '</option>'
+  ).join('');
+
+  showHud('Artwork & 3D V-Carve', `
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">Non-structural surface text & vector linework with 3D V-groove simulation (exports cleanly to ChipCAM Artwork CAM).</div>
+    <div class="v14-row"><label>Part</label><select id="art-part">${partOpts}</select></div>
+    <div class="v14-row"><label>Type</label>
+      <select id="art-kind">
+        <option value="text">Text (TrueType Font)</option>
+        <option value="vector">Vector Line / Path</option>
+      </select>
+    </div>
+    <div id="art-text-fields">
+      <div class="v14-row"><label>Text</label><input id="art-text" type="text" value="Hello" /></div>
+      <div class="v14-row"><label>Font</label>
+        <select id="art-font">
+          <option value="Crimson Text SemiBold">Crimson Text SemiBold</option>
+          <option value="Crimson Text">Crimson Text Regular</option>
+          <option value="Liberation Serif">Liberation Serif</option>
+          <option value="Liberation Sans">Liberation Sans</option>
+        </select>
+      </div>
+      <div class="v14-row"><label>Height (mm)</label><input id="art-h" type="number" step="1" value="30" /></div>
+      <div class="v14-row"><label>Pos X / Y</label><input id="art-x" type="number" step="1" value="76" style="width:62px" /><input id="art-y" type="number" step="1" value="100" style="width:62px" /></div>
+      <div class="v14-row"><label>Rotate (°)</label><input id="art-rot" type="number" step="15" value="0" /></div>
+    </div>
+    <div id="art-vec-fields" style="display:none">
+      <div class="v14-row"><label>Start X / Y</label><input id="art-x0" type="number" step="1" value="20" style="width:62px" /><input id="art-y0" type="number" step="1" value="50" style="width:62px" /></div>
+      <div class="v14-row"><label>End X / Y</label><input id="art-x1" type="number" step="1" value="130" style="width:62px" /><input id="art-y1" type="number" step="1" value="50" style="width:62px" /></div>
+      <div class="v14-row"><label>Line Depth</label><input id="art-ldepth" type="number" step="0.25" value="2.5" /></div>
+    </div>
+    <div class="v14-row"><label>V-Bit (°)</label>
+      <select id="art-vang"><option value="90">90° V-Bit</option><option value="60">60° V-Bit</option></select>
+    </div>
+    <div class="v14-row"><label>Max Depth</label><input id="art-maxd" type="number" step="0.5" value="8.0" /></div>
+    <div class="v14-row"><label>Inlay Color</label><input id="art-col" type="color" value="#14100c" /></div>
+    <div class="v14-actions">
+      <button id="art-apply" class="primary">Add Artwork</button>
+      <button id="art-close">Close</button>
+    </div>
+  `);
+
+  const kindSel = document.getElementById('art-kind');
+  kindSel?.addEventListener('change', () => {
+    const isTxt = kindSel.value === 'text';
+    document.getElementById('art-text-fields').style.display = isTxt ? '' : 'none';
+    document.getElementById('art-vec-fields').style.display = isTxt ? 'none' : '';
+  });
+  document.getElementById('art-close')?.addEventListener('click', () => hideHud());
+  document.getElementById('art-apply')?.addEventListener('click', async () => {
+    const partId = document.getElementById('art-part')?.value;
+    const part = parts.find(p => p.id === partId);
+    if (!part) return;
+    const zTop = (part.bbox_max && part.bbox_max[2] != null) ? part.bbox_max[2] : 12.0;
+    const vAng = parseFloat(document.getElementById('art-vang')?.value || '90');
+    const maxD = parseFloat(document.getElementById('art-maxd')?.value || '8');
+    const col = document.getElementById('art-col')?.value || '#14100c';
+    const isTxt = kindSel?.value === 'text';
+    let items = [];
+    let label = 'Artwork';
+    if (isTxt) {
+      const txt = document.getElementById('art-text')?.value || 'Hello';
+      label = 'Text: ' + txt;
+      items.push({
+        kind: 'text',
+        text: txt,
+        font: document.getElementById('art-font')?.value || 'Crimson Text SemiBold',
+        height_mm: parseFloat(document.getElementById('art-h')?.value || '30'),
+        x: parseFloat(document.getElementById('art-x')?.value || '76'),
+        y: parseFloat(document.getElementById('art-y')?.value || '100'),
+        rotation_deg: parseFloat(document.getElementById('art-rot')?.value || '0'),
+        align: 'center',
+      });
+    } else {
+      const x0 = parseFloat(document.getElementById('art-x0')?.value || '20');
+      const y0 = parseFloat(document.getElementById('art-y0')?.value || '50');
+      const x1 = parseFloat(document.getElementById('art-x1')?.value || '130');
+      const y1 = parseFloat(document.getElementById('art-y1')?.value || '50');
+      const ld = parseFloat(document.getElementById('art-ldepth')?.value || '2.5');
+      label = 'Vector Line';
+      items.push({ kind: 'vector', points: [[x0, y0], [x1, y1]], closed: false, depth_mm: ld });
+    }
+    const res = await bridge.apiCall('/api/parts/' + partId + '/artwork', {
+      method: 'POST',
+      body: {
+        label,
+        plane_origin: [0, 0, zTop],
+        u_axis: [1, 0, 0],
+        v_axis: [0, 1, 0],
+        normal: [0, 0, 1],
+        v_angle_deg: vAng,
+        max_depth_mm: maxD,
+        line_depth_mm: 2.5,
+        inlay_color: col,
+        items,
+      },
+    });
+    if (res && res.state && bridge.applyState) bridge.applyState(res.state);
+  });
 }
