@@ -190,7 +190,7 @@
     const rowHtml = (n, label, stepId, inner) => {
       const rolled = n > cur;
       const isCur = mode && n === cur;
-      const tip = mode ? 'Rollback: click to show the part at step ' + n : 'Click to edit step ' + n;
+      const tip = mode ? 'Rollback: click to show the part at step ' + n + ' · Right-click for options' : 'Click to edit step ' + n + ' · Right-click for options';
       return '<div class="hist-row' + (rolled ? ' hist-rolled' : '') + (isCur ? ' hist-current' : '') + '" data-hist-n="' + n + '" ' + (stepId ? 'data-step-id="' + esc(stepId) + '"' : '') + ' title="' + tip + '">'
         + '<div class="hist-row-head"><span class="hist-num">' + n + '</span><span class="hist-label">' + esc(label) + '</span>'
         + (rolled ? '<span class="hist-rolled-tag" title="Rolled back">&#8630;</span>' : '')
@@ -332,6 +332,21 @@
           openEditor(live(), n, row);
         }
       });
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const n = parseInt(row.dataset.histN, 10);
+        if (Number.isFinite(n)) openHistContextMenu(e.clientX, e.clientY, live(), n, row);
+      });
+      const delBtn = row.querySelector('.hist-del, [data-del-step]');
+      if (delBtn) {
+        delBtn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const n = parseInt(row.dataset.histN, 10);
+          if (Number.isFinite(n)) openDeleteConfirm(live(), n);
+        };
+      }
     });
     const prev = document.getElementById('hist-prev');
     const next = document.getElementById('hist-next');
@@ -549,15 +564,315 @@
     }
   }
 
+  // ---------------- CC-134: History right-click context menu & delete confirmation ----------------
+  let histCtxEl = null;
+  let histCtxRow = null;
+  let delModalEl = null;
+  let delModalBusy = false;
+
+  const EDITABLE_STEP_KINDS = new Set([
+    'push_pull', 'sketch_extrude', 'cut_hole', 'cut_pocket', 'cut_rect',
+    'fillet', 'chamfer', 'shell', 'hole_wizard', 'draft',
+    'transform', 'scale', 'mirror', 'thread', 'rib_emboss', 'direct_face_edit', 'polypipe',
+  ]);
+
+  function isPolyPipePart(part) {
+    if (!part) return false;
+    if (window.ChipCADPolyPipe?.isPolyPipePart?.(part)) return true;
+    if (window.ChipCADPolyPipe?.canEditPart?.(part)) return true;
+    const meta = state()?.scene_meta;
+    if (meta && ((meta.polypipe && meta.polypipe[part.id]) || (meta.polypipes && meta.polypipes[part.id]))) return true;
+    const src = String(part.base?.source_name || part.name || '');
+    return /^polypipe/i.test(src);
+  }
+
+  function editabilityFor(part, n) {
+    if (!part) return { editable: false, reason: 'Part not found' };
+    if (n === 1) {
+      const k = part.base?.kind;
+      if (k === 'box' || k === 'cylinder' || k === 'sketch_extrude') return { editable: true, reason: '' };
+      if (isPolyPipePart(part)) return { editable: true, reason: '' };
+      if (fieldsFor(part, 1).length > 0) return { editable: true, reason: '' };
+      return { editable: false, reason: 'This imported solid has no editable parameters' };
+    }
+    const st = (part.steps || [])[n - 2];
+    if (!st) return { editable: false, reason: 'Step not found' };
+    if (EDITABLE_STEP_KINDS.has(st.kind) || fieldsFor(part, n).length > 0) return { editable: true, reason: '' };
+    return { editable: false, reason: 'This step has no editable parameters' };
+  }
+
+  function closeHistContextMenu() {
+    if (histCtxEl) { histCtxEl.remove(); histCtxEl = null; }
+    if (histCtxRow) { histCtxRow.classList.remove('hist-ctx-active'); histCtxRow = null; }
+  }
+
+  function triggerEditForRow(part, n) {
+    if (!part) return;
+    if (isRollbackMode(part)) exitRollback();
+    const row = document.querySelector('#hist-section .hist-row[data-hist-n="' + n + '"]');
+    if (row) {
+      // Dispatch a real bubbling click so both history.js/history-params.js AND any
+      // feature-specific click hooks (e.g. PolyPipe history-click edit mode) fire cleanly.
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+    } else {
+      openEditor(part, n);
+    }
+  }
+
+  function openHistContextMenu(x, y, part, n, rowEl) {
+    closeHistContextMenu();
+    // Dismiss any other open context menu in the app.
+    document.querySelectorAll('.ctx-menu').forEach(el => el.remove());
+    if (!part) return;
+
+    const st = n > 1 ? (part.steps || [])[n - 2] : null;
+    if (n > 1 && !st) return;
+
+    if (rowEl) {
+      rowEl.classList.add('hist-ctx-active');
+      histCtxRow = rowEl;
+    }
+
+    const menu = document.createElement('div');
+    menu.id = 'hist-ctx-menu';
+    menu.className = 'ctx-menu hist-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    menu.dataset.partId = part.id;
+    menu.dataset.histN = String(n);
+
+    const ed = editabilityFor(part, n);
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'hist-ctx-edit';
+    editBtn.setAttribute('role', 'menuitem');
+    editBtn.innerHTML = '<span class="hist-ctx-ico" aria-hidden="true">&#9998;</span><span>Edit</span>';
+    if (!ed.editable) {
+      editBtn.disabled = true;
+      editBtn.title = ed.reason;
+    } else {
+      editBtn.title = 'Edit step ' + n;
+      editBtn.onclick = (e) => {
+        e.stopPropagation();
+        closeHistContextMenu();
+        triggerEditForRow(getPart(part.id) || part, n);
+      };
+    }
+    menu.appendChild(editBtn);
+
+    const sep = document.createElement('div');
+    sep.className = 'hist-ctx-sep';
+    sep.setAttribute('role', 'separator');
+    menu.appendChild(sep);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'hist-ctx-delete danger';
+    delBtn.setAttribute('role', 'menuitem');
+    delBtn.innerHTML = '<span class="hist-ctx-ico" aria-hidden="true">&#128465;</span><span>Delete…</span>';
+    delBtn.title = n === 1 ? 'Delete base step and part' : 'Delete step ' + n;
+    delBtn.onclick = (e) => {
+      e.stopPropagation();
+      closeHistContextMenu();
+      openDeleteConfirm(getPart(part.id) || part, n);
+    };
+    menu.appendChild(delBtn);
+
+    document.body.appendChild(menu);
+    const w = menu.offsetWidth || 156;
+    const h = menu.offsetHeight || 76;
+    menu.style.left = Math.max(6, Math.min(x, window.innerWidth - w - 6)) + 'px';
+    menu.style.top = Math.max(6, Math.min(y, window.innerHeight - h - 6)) + 'px';
+    histCtxEl = menu;
+  }
+
+  // Close History context menu on outside click, scroll, or resize.
+  window.addEventListener('pointerdown', (e) => {
+    if (histCtxEl && !(e.target && e.target.closest && e.target.closest('#hist-ctx-menu'))) {
+      closeHistContextMenu();
+    }
+  }, true);
+  window.addEventListener('scroll', closeHistContextMenu, true);
+  window.addEventListener('resize', closeHistContextMenu);
+
+  function closeDeleteConfirm() {
+    if (delModalEl) { delModalEl.remove(); delModalEl = null; }
+    delModalBusy = false;
+  }
+
+  function openDeleteConfirm(part, n) {
+    closeHistContextMenu();
+    closeDeleteConfirm();
+    if (!part) return;
+    const steps = part.steps || [];
+    const isBase = n === 1;
+    const st = isBase ? null : steps[n - 2];
+    if (!isBase && !st) return;
+
+    const label = isBase ? baseLabel(part) : stepLabel(st);
+    const downstream = isBase
+      ? steps.map((s, i) => ({ n: i + 2, id: s.id, label: stepLabel(s) }))
+      : steps.slice(n - 1).map((s, i) => ({ n: n + 1 + i, id: s.id, label: stepLabel(s) }));
+
+    const back = document.createElement('div');
+    back.id = 'hist-del-backdrop';
+    back.className = 'cc112-del-backdrop hist-del-backdrop';
+    back.setAttribute('role', 'presentation');
+
+    const titleText = isBase
+      ? 'Delete Step 1 (Base): ' + label + '?'
+      : 'Delete Step ' + n + ': ' + label + '?';
+
+    let initMsg = '';
+    if (isBase) {
+      initMsg = 'Deleting the base step removes the entire part "' + part.name + '"'
+        + (downstream.length ? ' and its ' + downstream.length + ' downstream ' + (downstream.length === 1 ? 'step' : 'steps') : '')
+        + '. You can undo with Ctrl+Z.';
+    } else if (downstream.length === 0) {
+      initMsg = 'This is the last step in "' + part.name + '" and has no downstream steps. You can undo with Ctrl+Z.';
+    } else {
+      initMsg = 'Deleting this step will replay the ' + downstream.length + ' downstream ' + (downstream.length === 1 ? 'step' : 'steps') + ' below it. Checking downstream impact…';
+    }
+
+    const listHtml = downstream.length
+      ? '<ul id="hist-del-list" class="cc112-del-list hist-del-list">'
+        + downstream.map(d =>
+            '<li data-ds-id="' + esc(d.id) + '">'
+            + '<span class="hist-del-item-label">Step ' + d.n + ': ' + esc(d.label) + '</span>'
+            + '<span class="hist-del-badge ' + (isBase ? 'drop' : 'checking') + '">' + (isBase ? 'Will be removed' : 'Checking…') + '</span>'
+            + '</li>'
+          ).join('')
+        + '</ul>'
+      : '';
+
+    back.innerHTML =
+      '<div class="cc112-del-card hist-del-card" role="alertdialog" aria-modal="true" aria-labelledby="hist-del-title" aria-describedby="hist-del-msg">'
+      + '<div class="cc112-del-head">'
+      + '<span class="cc112-del-icon" aria-hidden="true">&#9888;</span>'
+      + '<div id="hist-del-title" class="cc112-del-title">' + esc(titleText) + '</div>'
+      + '<button type="button" id="hist-del-x" class="cc112-del-x" title="Cancel (Esc)" aria-label="Cancel">&times;</button>'
+      + '</div>'
+      + '<div id="hist-del-msg" class="cc112-del-msg">' + esc(initMsg) + '</div>'
+      + listHtml
+      + '<div class="cc112-del-foot">'
+      + '<span class="cc112-del-hint"><kbd>Enter</kbd> delete &middot; <kbd>Esc</kbd> cancel &middot; <kbd>Ctrl+Z</kbd> undo</span>'
+      + '<button type="button" id="hist-del-cancel" class="cc112-del-btn">Cancel</button>'
+      + '<button type="button" id="hist-del-confirm" class="cc112-del-btn cc112-del-danger">Delete</button>'
+      + '</div>'
+      + '</div>';
+
+    document.body.appendChild(back);
+    delModalEl = back;
+    delModalBusy = false;
+
+    const confirmBtn = back.querySelector('#hist-del-confirm');
+    const cancelBtn = back.querySelector('#hist-del-cancel');
+    const xBtn = back.querySelector('#hist-del-x');
+
+    cancelBtn.onclick = closeDeleteConfirm;
+    xBtn.onclick = closeDeleteConfirm;
+    back.addEventListener('pointerdown', (e) => { if (e.target === back && !delModalBusy) closeDeleteConfirm(); });
+
+    const doDelete = async () => {
+      if (delModalBusy) return;
+      delModalBusy = true;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Deleting…';
+      try {
+        closeEditor();
+        if (rbMode || rb) exitRollback();
+        if (isBase) {
+          const res = await fetch('/api/parts/' + encodeURIComponent(part.id), { method: 'DELETE' });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+          closeDeleteConfirm();
+          applyServerState(data);
+          C().showToast('Deleted "' + part.name + '" — Ctrl+Z to undo');
+        } else {
+          const res = await fetch('/api/parts/' + encodeURIComponent(part.id) + '/steps/' + encodeURIComponent(st.id) + '?drop_failing=1', { method: 'DELETE' });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+          closeDeleteConfirm();
+          applyServerState(data);
+          const dropped = Array.isArray(data.dropped_steps) ? data.dropped_steps : [];
+          if (dropped.length > 0) {
+            const names = dropped.map(d => {
+              const found = downstream.find(x => x.id === d.id);
+              return found ? ('Step ' + found.n + ' (' + found.label + ')') : ('Step ' + d.index);
+            }).join(', ');
+            C().showToast('Deleted Step ' + n + ' · ' + dropped.length + ' dependent ' + (dropped.length === 1 ? 'step' : 'steps') + ' removed: ' + names + ' — Ctrl+Z to undo', true);
+          } else {
+            C().showToast('Deleted Step ' + n + ': ' + label + ' — Ctrl+Z to undo');
+          }
+        }
+      } catch (err) {
+        delModalBusy = false;
+        if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = 'Delete'; }
+        C().showToast('Could not delete step: ' + err.message, true);
+      }
+    };
+
+    confirmBtn.onclick = doDelete;
+    back.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); doDelete(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!delModalBusy) closeDeleteConfirm(); }
+    });
+    try { confirmBtn.focus({ preventScroll: true }); } catch { confirmBtn.focus(); }
+
+    // Non-destructive live preview of downstream replay for feature steps with downstream items.
+    if (!isBase && downstream.length > 0) {
+      fetch('/api/parts/' + encodeURIComponent(part.id) + '/steps/' + encodeURIComponent(st.id) + '/delete_preview', { cache: 'no-store' })
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+          if (delModalEl !== back) return;
+          const msgEl = back.querySelector('#hist-del-msg');
+          if (!ok) {
+            if (msgEl) msgEl.textContent = 'Deleting this step will replay the ' + downstream.length + ' downstream ' + (downstream.length === 1 ? 'step' : 'steps') + ' below it. Any step that cannot replay will be removed cleanly (Ctrl+Z to undo).';
+            back.querySelectorAll('.hist-del-badge').forEach(b => { b.className = 'hist-del-badge'; b.textContent = 'Downstream'; });
+            return;
+          }
+          const failMap = new Map((d.failing_downstream || []).map(f => [f.id, f.error]));
+          back.querySelectorAll('#hist-del-list li').forEach(li => {
+            const id = li.dataset.dsId;
+            const badge = li.querySelector('.hist-del-badge');
+            if (!badge) return;
+            if (failMap.has(id)) {
+              badge.className = 'hist-del-badge drop';
+              badge.textContent = 'Will be removed';
+              badge.title = failMap.get(id) || 'Cannot replay without this step';
+            } else {
+              badge.className = 'hist-del-badge ok';
+              badge.textContent = 'Will replay';
+              badge.title = 'Replays cleanly after deletion';
+            }
+          });
+          if (msgEl) {
+            const fc = failMap.size;
+            if (fc > 0) {
+              msgEl.textContent = 'Warning: ' + fc + ' downstream ' + (fc === 1 ? 'step depends' : 'steps depend') + ' on this feature and will also be removed in the same undoable action. You can restore everything with Ctrl+Z.';
+            } else {
+              msgEl.textContent = 'All ' + downstream.length + ' downstream ' + (downstream.length === 1 ? 'step' : 'steps') + ' will replay cleanly after deletion. You can undo with Ctrl+Z.';
+            }
+          }
+        })
+        .catch(() => {
+          if (delModalEl !== back) return;
+          back.querySelectorAll('.hist-del-badge').forEach(b => { b.className = 'hist-del-badge'; b.textContent = 'Downstream'; });
+        });
+    }
+  }
+
   // ---------------- Global keys ----------------
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (delModalEl) { if (!delModalBusy) closeDeleteConfirm(); e.stopPropagation(); return; }
+    if (histCtxEl) { closeHistContextMenu(); e.stopPropagation(); return; }
     if (editor) { closeEditor(); e.stopPropagation(); return; }
     if (rbMode || rb) { exitRollback(); }
   }, true);
 
   function onSelectionMaybeChanged() {
     const sel = C().getSelectedPartId();
+    closeHistContextMenu();
     if (rb && sel !== rb.partId) { rbMode = false; rbModePart = null; clearRollback(true); return; }
     if (rbMode && sel !== rbModePart) { rbMode = false; rbModePart = null; setTimeout(() => C().renderInspector(), 0); }
     if (editor && sel !== editor.partId) closeEditor();
@@ -574,6 +889,11 @@
     getEditor: () => editor ? { partId: editor.partId, n: editor.n, stepId: editor.stepId } : null,
     _cc109: true,
     closeEditor: () => closeEditor(),
+    // CC-134: right-click context menu & delete confirmation
+    openContextMenu: (x, y, n) => { const p = selPart(); const r = document.querySelector('#hist-section .hist-row[data-hist-n="' + n + '"]'); if (p) openHistContextMenu(x, y, p, n, r); return !!p; },
+    closeContextMenu: () => closeHistContextMenu(),
+    openDeleteConfirm: (n) => { const p = selPart(); if (p) openDeleteConfirm(p, n); return !!p; },
+    closeDeleteConfirm: () => closeDeleteConfirm(),
     stepLabel: (st) => stepLabel(st),
     baseLabel: (part) => baseLabel(part),
     getRollback: () => rb ? { partId: rb.partId, index: rb.index, total: rb.total, hasPreview: !!rb.preview } : null,

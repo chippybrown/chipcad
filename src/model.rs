@@ -1615,6 +1615,49 @@ impl AppState {
     }
 
     pub fn delete_step(&mut self, part_id: &str, step_id: &str) -> Result<(), String> {
+        self.delete_step_smart(part_id, step_id, false).map(|_| ())
+    }
+
+    /// CC-134: non-destructive preview of deleting a feature step. Evaluates the part
+    /// without `step_id` and reports which downstream steps replay cleanly vs. fail.
+    pub fn preview_delete_step(
+        &self,
+        part_id: &str,
+        step_id: &str,
+    ) -> Result<DeleteStepPreview, String> {
+        let part = self
+            .project
+            .parts
+            .iter()
+            .find(|x| x.id == part_id)
+            .ok_or_else(|| format!("Part not found: {part_id}"))?;
+        let sidx = part
+            .steps
+            .iter()
+            .position(|s| s.id() == step_id)
+            .ok_or_else(|| format!("Step not found: {step_id}"))?;
+        let (_ev, kept_indices, failing_downstream) = evaluate_without_step(part, sidx)?;
+        let replayed_ids = kept_indices
+            .into_iter()
+            .filter(|&i| i > sidx)
+            .map(|i| part.steps[i].id().to_string())
+            .collect();
+        Ok(DeleteStepPreview {
+            replayed_ids,
+            failing_downstream,
+        })
+    }
+
+    /// CC-134: delete a feature step and replay remaining downstream steps in one undoable
+    /// transaction. When `drop_failing_downstream` is true, any downstream step that can no
+    /// longer replay cleanly is removed and reported in the returned list (all restored by
+    /// a single `undo()`).
+    pub fn delete_step_smart(
+        &mut self,
+        part_id: &str,
+        step_id: &str,
+        drop_failing_downstream: bool,
+    ) -> Result<Vec<DroppedStepInfo>, String> {
         let pidx = self
             .project
             .parts
@@ -1627,13 +1670,26 @@ impl AppState {
             .position(|s| s.id() == step_id)
             .ok_or_else(|| format!("Step not found: {step_id}"))?;
         self.push_undo();
-        self.project.parts[pidx].steps.remove(sidx);
-        if let Err(e) = self.rebuild_part(part_id) {
+        let part_clone = self.project.parts[pidx].clone();
+        let (ev, kept_indices, failing) = match evaluate_without_step(&part_clone, sidx) {
+            Ok(v) => v,
+            Err(e) => {
+                self.undo().ok();
+                return Err(e);
+            }
+        };
+        if !drop_failing_downstream && !failing.is_empty() {
             self.undo().ok();
-            return Err(e);
+            return Err(failing[0].error.clone());
         }
+        let new_steps: Vec<PartOp> = kept_indices
+            .into_iter()
+            .map(|i| part_clone.steps[i].clone())
+            .collect();
+        self.project.parts[pidx].steps = new_steps;
+        self.cache.insert(part_id.to_string(), Ok(ev));
         self.sync_replicas_or_undo(part_id)?;
-        Ok(())
+        Ok(failing)
     }
 
     /// CC-72: non-destructive Fillet/Chamfer preview. Applies the Fillet (mode
@@ -1985,6 +2041,19 @@ fn try_native_base_from_sketch(
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct DroppedStepInfo {
+    pub id: String,
+    pub index: usize,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DeleteStepPreview {
+    pub replayed_ids: Vec<String>,
+    pub failing_downstream: Vec<DroppedStepInfo>,
+}
+
 pub fn evaluate_part(part: &Part) -> Result<EvaluatedPart, String> {
     if let PartBase::Mesh { positions, normals, indices, .. } = &part.base {
         return ops_v014::evaluate_mesh_part(positions, normals, indices, &part.steps);
@@ -1994,6 +2063,76 @@ pub fn evaluate_part(part: &Part) -> Result<EvaluatedPart, String> {
         body = apply_single_op(&body, step)?;
     }
     tessellate_body(body)
+}
+
+/// Evaluate `part` with step `sidx` omitted. Upstream steps (< sidx) must succeed;
+/// downstream steps (> sidx) that fail to replay are collected in `failing` instead
+/// of aborting so callers can preview or drop broken downstream features cleanly.
+fn evaluate_without_step(
+    part: &Part,
+    sidx: usize,
+) -> Result<(EvaluatedPart, Vec<usize>, Vec<DroppedStepInfo>), String> {
+    if let PartBase::Mesh { positions, normals, indices, .. } = &part.base {
+        let mut kept: Vec<usize> = Vec::with_capacity(part.steps.len().saturating_sub(1));
+        let mut failing: Vec<DroppedStepInfo> = Vec::new();
+        let mut running: Vec<PartOp> = Vec::new();
+        for (i, step) in part.steps.iter().enumerate() {
+            if i == sidx {
+                continue;
+            }
+            if i < sidx {
+                running.push(step.clone());
+                kept.push(i);
+            } else {
+                let mut trial = running.clone();
+                trial.push(step.clone());
+                match ops_v014::evaluate_mesh_part(positions, normals, indices, &trial) {
+                    Ok(_) => {
+                        running.push(step.clone());
+                        kept.push(i);
+                    }
+                    Err(e) => {
+                        failing.push(DroppedStepInfo {
+                            id: step.id().to_string(),
+                            index: i + 2,
+                            error: e,
+                        });
+                    }
+                }
+            }
+        }
+        let ev = ops_v014::evaluate_mesh_part(positions, normals, indices, &running)?;
+        return Ok((ev, kept, failing));
+    }
+
+    let mut body = build_base(&part.base)?;
+    let mut kept: Vec<usize> = Vec::with_capacity(part.steps.len().saturating_sub(1));
+    let mut failing: Vec<DroppedStepInfo> = Vec::new();
+    for (i, step) in part.steps.iter().enumerate() {
+        if i == sidx {
+            continue;
+        }
+        if i < sidx {
+            body = apply_single_op(&body, step)?;
+            kept.push(i);
+        } else {
+            match apply_single_op(&body, step) {
+                Ok(next) => {
+                    body = next;
+                    kept.push(i);
+                }
+                Err(e) => {
+                    failing.push(DroppedStepInfo {
+                        id: step.id().to_string(),
+                        index: i + 2,
+                        error: e,
+                    });
+                }
+            }
+        }
+    }
+    let ev = tessellate_body(body)?;
+    Ok((ev, kept, failing))
 }
 
 fn polygon_signed_area(pts: &[[f64; 2]]) -> f64 {
@@ -3714,5 +3853,81 @@ mod tests {
         }).unwrap();
         let d = dto_of(&app, &cid);
         assert!((d.bbox_max[2] - 95.0).abs() < 0.2, "expected top at z=95, got {}", d.bbox_max[2]);
+    }
+
+    #[test]
+    fn cc134_delete_step_replays_downstream_and_undoes() {
+        let mut app = AppState::new_with_starter_box();
+        let box_id = app.project.parts[0].id.clone(); // 100 x 60 x 20
+        let pp_id = app.project.alloc_id("op");
+        app.apply_op(&box_id, PartOp::PushPull {
+            id: pp_id.clone(),
+            face_point: [50.0, 30.0, 20.0],
+            normal: [0.0, 0.0, 1.0],
+            distance: 10.0,
+        }).unwrap();
+        app.fillet_part(&box_id, vec![], true, 2.0).unwrap();
+        assert_eq!(app.project.parts[0].steps.len(), 2);
+        let fillet_id = app.project.parts[0].steps[1].id().to_string();
+
+        // Preview deleting PushPull: Fillet R2 replays cleanly on 100x60x20.
+        let prev = app.preview_delete_step(&box_id, &pp_id).unwrap();
+        assert_eq!(prev.replayed_ids, vec![fillet_id.clone()]);
+        assert!(prev.failing_downstream.is_empty());
+        assert_eq!(app.project.parts[0].steps.len(), 2); // non-destructive
+
+        // Delete PushPull with smart replay.
+        let dropped = app.delete_step_smart(&box_id, &pp_id, true).unwrap();
+        assert!(dropped.is_empty());
+        assert_eq!(app.project.parts[0].steps.len(), 1);
+        assert_eq!(app.project.parts[0].steps[0].id(), fillet_id);
+        let d_after = dto_of(&app, &box_id);
+        assert!((d_after.bbox_max[2] - 20.0).abs() < 0.2);
+
+        // Single undo restores PushPull + height 30 + Fillet.
+        app.undo().unwrap();
+        assert_eq!(app.project.parts[0].steps.len(), 2);
+        let d_undo = dto_of(&app, &box_id);
+        assert!((d_undo.bbox_max[2] - 30.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn cc134_delete_step_drops_failing_downstream_in_one_undo() {
+        let mut app = AppState::new_with_starter_box();
+        let box_id = app.project.parts[0].id.clone(); // 100 x 60 x 20
+        let pp_id = app.project.alloc_id("op");
+        app.apply_op(&box_id, PartOp::PushPull {
+            id: pp_id.clone(),
+            face_point: [50.0, 30.0, 20.0],
+            normal: [0.0, 0.0, 1.0],
+            distance: 40.0,
+        }).unwrap(); // now 100 x 60 x 60
+        app.fillet_part(&box_id, vec![], true, 15.0).unwrap(); // R15 works on 60mm height, fails on 20mm height
+        assert_eq!(app.project.parts[0].steps.len(), 2);
+        let fillet_id = app.project.parts[0].steps[1].id().to_string();
+
+        // Preview reports the downstream Fillet as failing.
+        let prev = app.preview_delete_step(&box_id, &pp_id).unwrap();
+        assert!(prev.replayed_ids.is_empty());
+        assert_eq!(prev.failing_downstream.len(), 1);
+        assert_eq!(prev.failing_downstream[0].id, fillet_id);
+
+        // Strict delete_step still rejects without mutating.
+        assert!(app.delete_step(&box_id, &pp_id).is_err());
+        assert_eq!(app.project.parts[0].steps.len(), 2);
+
+        // Smart delete removes PushPull + broken downstream Fillet in one undo step.
+        let dropped = app.delete_step_smart(&box_id, &pp_id, true).unwrap();
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].id, fillet_id);
+        assert!(app.project.parts[0].steps.is_empty());
+        let d_after = dto_of(&app, &box_id);
+        assert!((d_after.bbox_max[2] - 20.0).abs() < 0.2);
+
+        // One undo restores BOTH PushPull and Fillet.
+        app.undo().unwrap();
+        assert_eq!(app.project.parts[0].steps.len(), 2);
+        let d_undo = dto_of(&app, &box_id);
+        assert!((d_undo.bbox_max[2] - 60.0).abs() < 0.2);
     }
 }

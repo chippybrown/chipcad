@@ -1807,11 +1807,30 @@ fn handle_request(
                     json_ok(&st.state_dto())
                 }
 
-                (Method::Delete, [part_id, "steps", step_id]) => {
-                    let mut st = state.lock().unwrap();
-                    match st.delete_step(part_id, step_id) {
-                        Ok(()) => json_ok(&st.state_dto()),
+                (Method::Get, [part_id, "steps", step_id, "delete_preview"]) => {
+                    let st = state.lock().unwrap();
+                    match st.preview_delete_step(part_id, step_id) {
+                        Ok(v) => json_ok(&v),
                         Err(e) => json_err(400, e),
+                    }
+                }
+
+                (Method::Delete, [part_id, "steps", step_id]) => {
+                    let drop_failing = query_param(query, "drop_failing").as_deref() == Some("1");
+                    let mut st = state.lock().unwrap();
+                    if drop_failing {
+                        match st.delete_step_smart(part_id, step_id, true) {
+                            Ok(dropped) => json_ok(&serde_json::json!({
+                                "state": st.state_dto(),
+                                "dropped_steps": dropped,
+                            })),
+                            Err(e) => json_err(400, e),
+                        }
+                    } else {
+                        match st.delete_step(part_id, step_id) {
+                            Ok(()) => json_ok(&st.state_dto()),
+                            Err(e) => json_err(400, e),
+                        }
                     }
                 }
 

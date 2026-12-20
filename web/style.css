@@ -3613,3 +3613,110 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc129-swap { color: var
 .pp-panel .pp-head.hud-title { cursor: grab; user-select: none; }
 
 .pp-edit-note { font-size: 11px; color: var(--muted); background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; padding: 5px 7px; margin: 2px 0 6px; }
+
+
+/* CC-134: History right-click context menu & delete confirmation modal */
+.hist-row.hist-ctx-active {
+  border-color: var(--accent, #2563eb);
+  background: var(--accent-soft, rgba(37, 99, 235, 0.1));
+}
+.ctx-menu.hist-ctx-menu {
+  min-width: 156px;
+  padding: 4px;
+  z-index: 1100;
+}
+.ctx-menu.hist-ctx-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.ctx-menu.hist-ctx-menu .hist-ctx-ico {
+  width: 15px;
+  text-align: center;
+  opacity: 0.8;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+.ctx-menu.hist-ctx-menu .hist-ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border, #e2e8f0);
+}
+.ctx-menu.hist-ctx-menu button.danger {
+  color: #dc2626;
+}
+.ctx-menu.hist-ctx-menu button.danger:hover {
+  background: rgba(220, 38, 38, 0.1);
+  color: #b91c1c;
+}
+.ctx-menu.hist-ctx-menu button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ctx-menu.hist-ctx-menu button:disabled:hover {
+  background: transparent;
+  color: inherit;
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ctx-menu.hist-ctx-menu .hist-ctx-sep {
+  background: var(--th-border, rgba(148, 163, 184, 0.2));
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ctx-menu.hist-ctx-menu button.danger {
+  color: #f87171;
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .ctx-menu.hist-ctx-menu button.danger:hover {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+.hist-del-card {
+  width: 450px;
+}
+.hist-del-list {
+  list-style: none;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.hist-del-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: normal;
+}
+.hist-del-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hist-del-badge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+}
+.hist-del-badge.ok {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+.hist-del-badge.drop {
+  border-color: rgba(220, 38, 38, 0.45);
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-del-badge.ok {
+  color: #34d399;
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-del-badge.drop {
+  color: #f87171;
+}
