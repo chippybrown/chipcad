@@ -2291,6 +2291,26 @@ function resetCustomHome() {
   showToast('Home view reset to default');
 }
 
+// CC-139: Home frames the full visible model from a front-right-above isometric (+X, -Y, +Z, Z up),
+// centred on the model bounding box. A saved custom Home keeps its viewing direction, but is
+// re-centred and re-fitted to the current model so it never lands in a corner or underneath.
+function goHomeView() {
+  const { box, center, radius } = sceneBounds();
+  const upZ = new THREE.Vector3(0, 0, 1);
+  let dir = new THREE.Vector3(0.72, -0.78, 0.62);
+  if (customHome && customHome.pos && customHome.target) {
+    const d = new THREE.Vector3(...customHome.pos).sub(new THREE.Vector3(...customHome.target));
+    if (d.lengthSq() > 1e-6 && d.z > 0.05 * d.length() && d.y < 0 && d.x > 0) dir = d;
+  }
+  dir.normalize();
+  let dist = radius * 2.8;
+  try {
+    const fd = fitDistanceForDirection(box, center, dir);
+    if (Number.isFinite(fd) && fd > 0) dist = fd;
+  } catch (_) {}
+  animateCameraTo(center.clone().addScaledVector(dir, dist), center, upZ);
+}
+
 function snapView(kind) {
   const { center, radius } = sceneBounds();
   const dist = radius * 2.8;
@@ -2299,14 +2319,8 @@ function snapView(kind) {
     case 'home':
       if (isoState.active && isoBounds([...isoState.keep])) {
         isoZoomExtents(true); // Home while isolated: isometric Zoom Extents of the isolated part
-      } else if (customHome && customHome.pos && customHome.target) {
-        animateCameraTo(
-          new THREE.Vector3(...customHome.pos),
-          new THREE.Vector3(...customHome.target),
-          new THREE.Vector3(...(customHome.up || [0, 0, 1]))
-        );
       } else {
-        animateCameraTo(center.clone().add(new THREE.Vector3(dist * 0.72, -dist * 0.78, dist * 0.62)), center, upZ);
+        goHomeView();
       }
       break;
     case 'front':
@@ -14487,6 +14501,7 @@ window.ChipCAD = {
   getActiveTool: () => activeTool,
   getSelectedPartId: () => selectedPartId,
   smartFitView,
+  homeView: () => { try { snapView('home'); } catch (_) {} },
   syncFitButtonTitle,
   getSelectedFace: () => selectedFace,
   getPartMeshEntry: (id) => partMeshes.get(id) || null,

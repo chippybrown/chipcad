@@ -232,6 +232,7 @@
           side: ['left', 'right', 'top', 'bottom'].includes(cfg.side) ? cfg.side : 'left',
           angleDeg: Number.isFinite(Number(cfg.angleDeg)) ? Math.max(5, Math.min(180, Number(cfg.angleDeg))) : 95,
           flip: !!cfg.flip,
+          ...(cfg.pivot === 'front' ? { pivot: 'front' } : {}),
         }
       : {
           type: 'slide',
@@ -281,7 +282,12 @@
     if (!bbox) return null;
     const sceneBox = computeSceneBBox();
     const facesBack = sceneBox && (bbox.cy > sceneBox.cy + sceneBox.dy * 0.25);
-    const hingeY = facesBack ? bbox.minY : bbox.maxY;
+    let hingeY = facesBack ? bbox.minY : bbox.maxY;
+    // CC-139: inset doors sit inside a face frame in the same Y slab; pivot on the front
+    // outer corner (joint.pivot === 'front') so the door swings out clear of the frame.
+    if (cfg.pivot === 'front' && (side0 => side0 === 'left' || side0 === 'right')(cfg.side || 'left')) {
+      hingeY = facesBack ? bbox.maxY : bbox.minY;
+    }
 
     let pivot, axis, sign;
     const side = cfg.side || 'left';

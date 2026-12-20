@@ -11,7 +11,7 @@
       id: 'base-cabinet',
       title: '2-Drawer, 2-Door Base Cabinet',
       badge: 'Woodworking & CNC Joinery',
-      summary: 'Click-a-Seam dadoes, rabbets & tab-and-slot with CNC dogbones, McMaster-Carr hinges, pulls & slides, Interact door swing and drawer pull-out.',
+      summary: 'Inset face-frame base cabinet: 1x2 red-cherry face frame 1/4 in proud of a birch plywood carcass, recessed toe kick, flush inset 5-piece raised-panel doors & drawer fronts (3/32 in reveal), adjustable shelf with cherry edge banding & shelf pins, 90° inset Euro cup hinges, parametric resizing, Interact door swing and drawer pull-out.',
       file: 'samples/base-cabinet-2drawer-2door.chipcad.json.gz',
       thumb: 'samples/base-cabinet-2drawer-2door.png',
     },
@@ -150,7 +150,7 @@
       close(true);
       if (!window.ChipCADTabs && window.ChipCAD?.applyState) window.ChipCAD.applyState(st);
       setTimeout(() => {
-        try { window.ChipCAD?.smartFitView?.(); } catch (_) {}
+        try { if (window.ChipCAD?.homeView) window.ChipCAD.homeView(); else window.ChipCAD?.smartFitView?.(); } catch (_) {}
         const n = (window.ChipCAD?.getState?.()?.parts || []).length;
         toast('Opened sample: ' + s.title + ' (' + n + ' parts)');
       }, 150);
