@@ -5,6 +5,7 @@ import { parse3mf, soupToBinaryStl, bytesToBase64, readZip } from '/threemf.js';
 let v014Ctrl = null;
 let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
+import * as WoodGrain from './wood-grain.js'; // CC-141: procedural wood grain + auto-length grain orientation
 // [v0.1.5a inline fallback for pre-v0.1.5 chipcad.exe]
 if (!window.SketchUpInference) {
 // ChipCAD v0.1.5a — Unified SketchUp Inference Engine
@@ -2536,7 +2537,9 @@ const ppGizmoHandles = [];
 
 // ---- Procedural Material Library (Canvas Three.js Textures) ----
 const MATERIAL_DEFS = [
+  { id: 'cherry',        name: 'Red Cherry', kind: 'wood', base: '#9B4435', grain: '#5E2018', rough: 0.46, metal: 0.02 },
   { id: 'maple',         name: 'Maple',       kind: 'wood',    base: '#e5c69b', grain: '#c79d68', rough: 0.52, metal: 0.02 },
+  { id: 'pine',          name: 'Pine',       kind: 'wood', base: '#E8C98E', grain: '#B07E3C', rough: 0.60, metal: 0.02 },
   { id: 'walnut',        name: 'Walnut',      kind: 'wood',    base: '#5c3c28', grain: '#3a2214', rough: 0.50, metal: 0.03 },
   { id: 'oak',           name: 'Oak',         kind: 'wood',    base: '#c5985b', grain: '#9b6e35', rough: 0.56, metal: 0.02 },
   { id: 'plywood',       name: 'Birch Ply',   kind: 'wood',    base: '#ebd8b7', grain: '#d3b88c', rough: 0.58, metal: 0.02 },
@@ -2609,6 +2612,17 @@ function buildProceduralTexture(def) {
 MATERIAL_DEFS.forEach(buildProceduralTexture);
 
 function makePartMaterial(part) {
+  // CC-141: wood grain finishes (explicit wood material, or auto grain on cabinet wood-tone colours)
+  const wgFinish = WoodGrain.resolveWoodFinish(part, prefs.displayMode);
+  if (wgFinish) {
+    return WoodGrain.makeWoodMaterial(part, wgFinish, {
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+      clippingPlanes: activeClippingPlanes,
+      side: THREE.DoubleSide,
+    });
+  }
   const matDef = prefs.displayMode === 'materials' && part.material
     ? MATERIAL_DEFS.find(m => m.id === part.material)
     : null;
@@ -2641,6 +2655,145 @@ function makePartMaterial(part) {
     clippingPlanes: activeClippingPlanes,
     side: THREE.DoubleSide,
   });
+}
+
+// ---- CC-141: per-part grain direction ----
+// The server's Part model has no grain field, so grain_direction is kept on the client part
+// object AND mirrored into scene_meta.grainDirections ({partId: mode}) which is saved inside
+// the .chipcad project. Missing / 'auto' = Auto (Length).
+function cc141GrainStore() {
+  const m = appState && appState.scene_meta && appState.scene_meta.grainDirections;
+  return (m && typeof m === 'object') ? m : {};
+}
+function cc141GrainMode(part) {
+  if (!part) return 'auto';
+  const v = part.grain_direction || cc141GrainStore()[part.id] || 'auto';
+  return WoodGrain.normalizeMode(v);
+}
+function cc141HydrateGrain() {
+  if (!appState || !Array.isArray(appState.parts)) return;
+  const store = cc141GrainStore();
+  for (const p of appState.parts) p.grain_direction = WoodGrain.normalizeMode(p.grain_direction || store[p.id] || 'auto');
+}
+function cc141SaveGrainMeta() {
+  if (!appState) return;
+  const cur = (appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
+  const out = {};
+  for (const p of appState.parts) {
+    const m = WoodGrain.normalizeMode(p.grain_direction);
+    if (m !== 'auto') out[p.id] = m;
+  }
+  if (Object.keys(out).length) cur.grainDirections = out; else delete cur.grainDirections;
+  appState.scene_meta = cur;
+  fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) }).catch(() => {});
+}
+
+// Re-map grain UVs in place on a part's current mesh (and live previews of it).
+function cc141RemapPartGrain(partId) {
+  const part = appState?.parts.find(p => p.id === partId);
+  if (!part) return;
+  const mode = cc141GrainMode(part);
+  const entry = partMeshes.get(partId);
+  const meshes = [];
+  if (entry && entry.mesh) meshes.push(entry.mesh);
+  scene.traverse(o => { if (o.isMesh && o.geometry && o.geometry.userData && o.geometry.userData.grain && o.geometry.userData.grain.partId === partId && !meshes.includes(o)) meshes.push(o); });
+  for (const mesh of meshes) {
+    const g = mesh.geometry;
+    if (g.userData.grain) { WoodGrain.mapGrainUVs(g, mode); continue; }
+    if (!WoodGrain.resolveWoodFinish(part, prefs.displayMode)) continue;
+    g.userData.triFaces = (entry && entry.triFaces) || null;
+    const ng = WoodGrain.applyGrainUVs(g, part, mode);
+    if (ng !== g) { mesh.geometry = ng; g.dispose(); }
+  }
+}
+
+function cc141SetGrain(partId, mode) {
+  const part = appState?.parts.find(p => p.id === partId);
+  if (!part) return;
+  part.grain_direction = WoodGrain.normalizeMode(mode);
+  cc141SaveGrainMeta();
+  const entry = partMeshes.get(partId);
+  if (entry && entry.mesh && !WoodGrain.isWoodMaterialInstance(entry.mesh.material)) {
+    // part had no wood look yet (e.g. preview) -> rebuild fully
+    rebuildScene();
+  } else {
+    cc141RemapPartGrain(partId);
+  }
+  cc141SyncGrainUi();
+}
+
+function cc141GrainLabel(part) {
+  const mode = cc141GrainMode(part);
+  const entry = partMeshes.get(part.id);
+  const ext = entry && entry.mesh && entry.mesh.geometry.userData.grain ? entry.mesh.geometry.userData.grain.extents.size : null;
+  if (mode === 'auto' && ext) return 'Auto → Along ' + WoodGrain.autoAxisName(ext);
+  const md = WoodGrain.GRAIN_MODES.find(m => m.id === mode);
+  return md ? md.name : 'Auto (Length)';
+}
+
+function cc141SyncGrainUi() {
+  const sel = document.getElementById('insp-grain');
+  if (!sel) return;
+  const part = appState?.parts.find(p => p.id === selectedPartId);
+  if (!part) return;
+  sel.value = cc141GrainMode(part);
+  const hint = document.getElementById('insp-grain-hint');
+  if (hint) hint.textContent = cc141GrainLabel(part);
+}
+
+function cc141InjectGrainControl() {
+  const row = inspectorEl && inspectorEl.querySelector('.insp-mat-row');
+  if (!row) return;
+  const part = appState?.parts.find(p => p.id === selectedPartId);
+  if (!part) return;
+  const old = document.getElementById('insp-grain-row');
+  if (old) old.remove();
+  const finish = WoodGrain.resolveWoodFinish(part, prefs.displayMode);
+  const wrap = document.createElement('div');
+  wrap.id = 'insp-grain-row';
+  wrap.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;';
+  const lab = document.createElement('label');
+  lab.htmlFor = 'insp-grain';
+  lab.textContent = 'Grain';
+  lab.style.cssText = 'font-size:12px;font-weight:600;min-width:44px;';
+  const sel = document.createElement('select');
+  sel.id = 'insp-grain';
+  sel.title = 'Wood grain direction for this part';
+  sel.style.cssText = 'flex:1 1 120px;min-width:0;max-width:100%;font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid #cbd5e1;background:var(--panel-bg, #fff);color:inherit;';
+  for (const m of WoodGrain.GRAIN_MODES) {
+    const o = document.createElement('option');
+    o.value = m.id; o.textContent = m.name; o.title = m.title;
+    sel.appendChild(o);
+  }
+  sel.value = cc141GrainMode(part);
+  sel.disabled = !finish;
+  sel.onchange = () => cc141SetGrain(part.id, sel.value);
+  const hint = document.createElement('span');
+  hint.id = 'insp-grain-hint';
+  hint.style.cssText = 'font-size:11px;color:#64748b;flex-basis:100%;padding-left:52px;';
+  if (finish) {
+    const sp = WoodGrain.WOOD_SPECIES[finish.species];
+    hint.textContent = cc141GrainLabel(part) + (sp ? ' · ' + sp.name : '');
+  } else {
+    hint.textContent = 'No wood finish on this part';
+    sel.title = 'Grain applies to wood finishes (assign a wood material or a wood-tone colour)';
+  }
+  wrap.append(lab, sel, hint);
+  row.insertAdjacentElement('afterend', wrap);
+}
+
+// CC-141: for wood parts, convert to a triangle soup with grain-oriented UVs (+ end-grain attribute).
+function cc141ApplyWoodUVs(geom, part, triFaces) {
+  if (!part || !WoodGrain.resolveWoodFinish(part, prefs.displayMode)) return geom;
+  try {
+    geom.userData.triFaces = triFaces || null;
+    const g = WoodGrain.applyGrainUVs(geom, part, cc141GrainMode(part));
+    if (g !== geom) geom.dispose();
+    return g;
+  } catch (err) {
+    console.warn('wood grain UV mapping failed', err);
+    return geom;
+  }
 }
 
 function computeBoxProjectUVs(posArr, normArr) {
@@ -3805,8 +3958,9 @@ function ppBrepBuildGroup(part, deltaMm) {
   else geom.computeVertexNormals();
   geom.setAttribute('uv', new THREE.BufferAttribute(computeBoxProjectUVs(posArr, geom.getAttribute('normal').array), 2));
   geom.setIndex(m.indices);
+  const wgGeom = cc141ApplyWoodUVs(geom, part, m.tri_faces);
   const mat = makePartMaterial(part);
-  const mesh = new THREE.Mesh(geom, mat);
+  const mesh = new THREE.Mesh(wgGeom, mat);
   mesh.userData.ppPreviewPart = 'solid';
   mesh.userData.ppBrepPreview = true;
   group.add(mesh);
@@ -8137,9 +8291,10 @@ function rebuildScene() {
     const uvArr = computeBoxProjectUVs(posArr, geom.getAttribute('normal').array);
     geom.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
     geom.setIndex(m.indices);
+    const wgGeom = cc141ApplyWoodUVs(geom, part, m.tri_faces);
 
     const mat = makePartMaterial(part);
-    const mesh = new THREE.Mesh(geom, mat);
+    const mesh = new THREE.Mesh(wgGeom, mat);
     mesh.userData.partId = part.id;
     partsGroup.add(mesh);
 
@@ -10024,6 +10179,7 @@ function renderInspector() {
     apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { color: e.target.value } });
   });
   wireMaterialPicker(part);
+  cc141InjectGrainControl(); // CC-141
 
   wireDimsSummary(part);
 
@@ -10290,6 +10446,7 @@ function applyState(state, focusPartId = null) {
   if (window.ChipCADHistory) window.ChipCADHistory.clearRollback(false);
   const prevDimParts = snapshotPartsForDims();
   appState = state;
+  cc141HydrateGrain(); // CC-141
   const parametricDims = !!appState?.scene_meta?.v014?.parametricBindings;
   if (Array.isArray(appState?.scene_meta?.placedDims) && !(dimEditRec && dimEditRec.editing) && (placedDims.length === 0 || prevDimParts.size === 0 || parametricDims)) {
     hydratePlacedDims(appState.scene_meta.placedDims);
@@ -12121,7 +12278,8 @@ function fcBrepBuildGroup(part) {
   else geom.computeVertexNormals();
   geom.setAttribute('uv', new THREE.BufferAttribute(computeBoxProjectUVs(posArr, geom.getAttribute('normal').array), 2));
   geom.setIndex(m.indices);
-  const mesh = new THREE.Mesh(geom, makePartMaterial(part));
+  const wgGeom = cc141ApplyWoodUVs(geom, part, m.tri_faces);
+  const mesh = new THREE.Mesh(wgGeom, makePartMaterial(part));
   mesh.userData.fcBrepPreview = true;
   group.add(mesh);
   if (m.edges && m.edges.length >= 6 && prefs.showEdges) {
