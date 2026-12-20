@@ -332,7 +332,7 @@
     focusMode = (opts && opts.focusMode) || 'ghost';
     ensureBar();
     bar.classList.remove('hidden');
-    if (btn) btn.classList.add('on');
+    if (btn) btn.classList.add('on'); syncBW();
     document.body.classList.add('cc143-walkthrough-on');
     if (!rafOn) { rafOn = true; requestAnimationFrame(tick); }
     renderBar();
@@ -350,7 +350,7 @@
     try { HL()?.clear?.(); } catch (_) {}
     restoreAll();
     if (bar) bar.classList.add('hidden');
-    if (btn) btn.classList.remove('on');
+    if (btn) btn.classList.remove('on'); syncBW();
     document.body.classList.remove('cc143-walkthrough-on');
     // Restore selection
     try {
@@ -413,6 +413,7 @@
       '.cc143-hint{font-size:10.5px;color:#94a3b8;text-align:center;white-space:nowrap;}',
       '.cc143-exit{background:rgba(239,68,68,.25) !important;border-color:rgba(248,113,113,.6) !important;}',
       '.cc143-on{background:#0e7490 !important;border-color:#22d3ee !important;}',
+      '.cc143-on{background:#0e7490 !important;border-color:#22d3ee !important;}', '.cc143-bar{display:none !important;}'
     ].join('');
     document.head.appendChild(css);
   }
@@ -421,13 +422,13 @@
     if (btn && btn.isConnected) return;
     const header = document.querySelector('.sidebar .panel-header');
     if (!header) return;
-    btn = document.createElement('button');
-    btn.type = 'button';
+    // CC-170: compact persistent "Build Wheel" checkbox replaces the wide Watch It Build pill.
+    btn = document.createElement('label');
     btn.id = 'cc143-watch-build';
-    btn.className = 'cc143-wib-btn';
-    btn.title = 'Watch It Build: step through every Part and History step in build order (Space / Arrow keys to step)';
-    btn.innerHTML = '<span class="cc143-play">&#9654;</span><span>Watch It Build</span>';
-    btn.addEventListener('click', (e) => { e.stopPropagation(); active ? exit() : start(); });
+    btn.className = 'cc170-check cc170-bw';
+    btn.title = 'Build Wheel: dock a slim jog wheel beside the Parts tree and roll down through every part and its history (Watch It Build)';
+    btn.innerHTML = '<input type="checkbox" id="cc170-bw-check"><span>Build Wheel</span>';
+    btn.querySelector('input').addEventListener('change', (e) => { e.stopPropagation(); e.target.checked ? start() : exit(); syncBW(); });
     const badge = header.querySelector('#part-count');
     if (badge) header.insertBefore(btn, badge); else header.appendChild(btn);
   }
@@ -524,6 +525,94 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
+
+
+  // ---------------- CC-170: docked Build Wheel ----------------
+  let bw = null, bwDir = 0, bwSpeed = 0, bwTimer = null, bwQueued = false;
+  const BW_SPEEDS = [1, 2, 4];
+  function bwStop() { bwDir = 0; bwSpeed = 0; clearTimeout(bwTimer); bwTimer = null; bwPaint(); }
+  function bwStep(dir) {
+    if (!active) return false;
+    if (dir > 0) { if (idx >= seq.length - 1) return false; goTo(idx + 1); }
+    else { if (idx <= 0) return false; goTo(idx - 1); }
+    if (bw && bw.__spin) bw.__spin(dir);
+    return true;
+  }
+  function bwAuto(dir) {
+    if (!active) return;
+    pause();
+    if (bwDir === dir) bwSpeed = Math.min(bwSpeed + 1, BW_SPEEDS.length - 1); else { bwDir = dir; bwSpeed = 0; }
+    clearTimeout(bwTimer);
+    const tick = () => {
+      if (!active || !bwDir) return;
+      if (!bwStep(bwDir)) { bwStop(); return; }
+      bwTimer = setTimeout(tick, 1800 / BW_SPEEDS[bwSpeed]);
+    };
+    bwTimer = setTimeout(tick, 400);
+    bwPaint();
+  }
+  function bwPaint() {
+    if (!bw) return;
+    const u = bw.querySelector('[data-a="up"]'), d = bw.querySelector('[data-a="down"]');
+    u.classList.toggle('playing', bwDir === -1); d.classList.toggle('playing', bwDir === 1);
+    u.textContent = bwDir === -1 && bwSpeed ? '\u25b2' + BW_SPEEDS[bwSpeed] + '\u00d7' : '\u25b2';
+    d.textContent = bwDir === 1 && bwSpeed ? '\u25bc' + BW_SPEEDS[bwSpeed] + '\u00d7' : '\u25bc';
+  }
+  function bwEnsure() {
+    if (bw) return bw;
+    const J = window.ChipCADJogWheel;
+    bw = document.createElement('div');
+    bw.id = 'cc170-build-wheel'; bw.className = 'cc170-wheel'; bw.hidden = true;
+    bw.setAttribute('aria-label', 'Build Wheel');
+    bw.innerHTML = J ? J.stripHtml('build') : '';
+    document.body.appendChild(bw);
+    if (J) J.wireJog(bw, (dir) => { bwStop(); pause(); bwStep(dir); });
+    bw.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const a = b.dataset.a;
+      if (a === 'pause') { bwStop(); pause(); }
+      else if (a === 'up') bwAuto(-1);
+      else if (a === 'down') bwAuto(1);
+    });
+    return bw;
+  }
+  function syncBW() {
+    const w = bwEnsure();
+    const cb = btn && btn.querySelector('input');
+    if (cb && cb.checked !== active) cb.checked = active;
+    if (btn) btn.classList.toggle('on', active);
+    document.body.classList.toggle('cc170-bw-on', !!active);
+    if (w.hidden === !!active) w.hidden = !active;
+    if (active) {
+      const sb = document.querySelector('.sidebar');
+      const pl = document.getElementById('parts-list');
+      if (sb) {
+        const sr = sb.getBoundingClientRect();
+        w.style.left = Math.round(sr.right) + 'px';
+        const pr = pl ? pl.getBoundingClientRect() : sr;
+        const h = w.offsetHeight || 230;
+        let top = Math.max(sr.top + 4, pr.top + 6);
+        top = Math.min(top, window.innerHeight - h - 4);
+        w.style.top = Math.round(top) + 'px';
+      }
+      const s = seq[idx];
+      const rd = w.querySelector('[data-r]');
+      if (rd && s) {
+        rd.textContent = (idx + 1) + '/' + seq.length;
+        w.title = 'Build Step ' + (idx + 1) + ' / ' + seq.length + ' · ' + s.partName + ' — ' + s.label + ' (Step ' + s.n + '/' + s.total + ')';
+      }
+    }
+    const hwOn = !!(window.ChipCADHistoryWheel && window.ChipCADHistoryWheel.isOn());
+    const v = (active || hwOn) ? '56px' : '0px';
+    if (document.documentElement.style.getPropertyValue('--cc-wheel-offset') !== v) {
+      document.documentElement.style.setProperty('--cc-wheel-offset', v);
+      try { window.ChipCADUpperLeftHud?.layout?.(); } catch (_) {}
+    }
+  }
+  function bwSchedule() { if (bwQueued) return; bwQueued = true; requestAnimationFrame(() => { bwQueued = false; syncBW(); }); }
+  window.addEventListener('resize', bwSchedule);
+  setInterval(() => { if (active) syncBW(); }, 400);
+
 
   window.ChipCADWalkthrough = {
     start, exit,

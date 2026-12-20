@@ -16687,7 +16687,8 @@ Object.assign(window.ChipCAD, {
       if (shown(sb)) items.push(sb);
       document.querySelectorAll('.toast').forEach((t) => { if (shown(t) && vp.contains(t)) items.push(t); });
       for (const el of items) {
-        setPos(el, EDGE, y, vr);
+        const woff = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--cc-wheel-offset')) || 0; // CC-170
+        setPos(el, EDGE + woff, y, vr);
         y += el.getBoundingClientRect().height + GAP;
       }
     } finally {
@@ -16713,3 +16714,214 @@ Object.assign(window.ChipCAD, {
   else boot();
   window.ChipCADUpperLeftHud = { layout };
 })();
+
+// CC-170: docked History Wheel. Persistent "History Wheel" checkbox in the PART STEPS header pops out a slim
+// jog-wheel strip docked on the right edge of the sidebar; the PART STEPS list becomes a ~5-step window with a
+// stationary orange rollback bar at its vertical center. Drives history.js through its existing controls/API.
+(function cc170HistoryWheel() {
+  'use strict';
+  const H = () => window.ChipCADHistory;
+  const C = () => window.ChipCAD;
+  let on = false, wheel = null, jogPos = 0, queued = false;
+  let autoDir = 0, autoSpeed = 0, autoTimer = null;
+  const SPEEDS = [1, 2, 4];
+  const selPart = () => { try { const st = C().getState(); return st.parts.find(p => p.id === C().getSelectedPartId()) || null; } catch (_) { return null; } };
+
+  function stripHtml(kind) {
+    return (kind === 'hist' ? '<button type="button" class="cc170-final" data-a="final" title="Show Final: keep showing the finished part in 3D while rolled back">Final</button>'
+                            : '<div class="cc170-read" data-r></div>')
+      + '<div class="cc170-jog" title="Roll the mouse wheel or drag up/down to scrub"><div class="cc170-ticks"></div></div>'
+      + '<button type="button" data-a="up" title="Auto-roll backward (click again = faster: 1x, 2x, 4x)">&#9650;</button>'
+      + '<button type="button" data-a="pause" title="Pause auto-roll">&#9208;</button>'
+      + '<button type="button" data-a="down" title="Auto-roll forward (click again = faster: 1x, 2x, 4x)">&#9660;</button>'
+      + (kind === 'hist' ? '<div class="cc170-read" data-r></div>' : '');
+  }
+  // Shared jog-wheel input: mouse wheel + vertical drag. cb(dir): +1 forward (wheel down), -1 backward (wheel up).
+  function wireJog(root, cb) {
+    const jog = root.querySelector('.cc170-jog');
+    let acc = 0, lastT = 0;
+    jog.addEventListener('wheel', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const now = performance.now();
+      if (now - lastT > 400 || (acc && Math.sign(acc) !== Math.sign(e.deltaY))) acc = 0;
+      lastT = now;
+      acc += e.deltaY * (e.deltaMode === 1 ? 33 : 1);
+      if (Math.abs(acc) < 30) return;
+      const dir = acc > 0 ? 1 : -1; acc = 0;
+      cb(dir);
+    }, { passive: false });
+    let dragY = null, moved = 0;
+    jog.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; dragY = e.clientY; moved = 0; try { jog.setPointerCapture(e.pointerId); } catch (_) {} e.preventDefault(); });
+    jog.addEventListener('pointermove', (e) => {
+      if (dragY == null) return;
+      moved += e.clientY - dragY; dragY = e.clientY;
+      while (Math.abs(moved) >= 14) { const dir = moved < 0 ? 1 : -1; moved -= dir * 14; cb(dir); }
+    });
+    const end = () => { dragY = null; };
+    jog.addEventListener('pointerup', end); jog.addEventListener('pointercancel', end);
+    root.__spin = (dir) => { jogPos += dir * 9; jog.style.setProperty('--cc-jog', jogPos + 'px'); };
+  }
+  window.ChipCADJogWheel = { stripHtml, wireJog };
+
+  function ensureWheel() {
+    if (wheel) return wheel;
+    wheel = document.createElement('div');
+    wheel.id = 'cc170-hist-wheel';
+    wheel.className = 'cc170-wheel';
+    wheel.setAttribute('aria-label', 'History Wheel');
+    wheel.innerHTML = stripHtml('hist');
+    wheel.hidden = true;
+    document.body.appendChild(wheel);
+    wireJog(wheel, (dir) => { stopAuto(); step(dir); });
+    wheel.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      e.stopPropagation();
+      const a = b.dataset.a;
+      if (a === 'final') { const fb = document.getElementById('hist-show-final'); if (fb) fb.click(); schedule(); }
+      else if (a === 'pause') stopAuto();
+      else if (a === 'up') auto(-1);
+      else if (a === 'down') auto(1);
+    });
+    return wheel;
+  }
+
+  function curInfo() {
+    const p = selPart();
+    if (!p || !p.history_enabled) return null;
+    const total = 1 + (p.steps?.length || 0);
+    const rb = H()?.getRollback?.();
+    const cur = (rb && rb.partId === p.id) ? rb.index : total;
+    return { p, total, cur };
+  }
+  function step(dir) {
+    const i = curInfo(); if (!i) return false;
+    const n = Math.max(1, Math.min(i.total, i.cur + dir));
+    if (n === i.cur) return false;
+    try { H().setIndex(n); } catch (_) {}
+    if (wheel && wheel.__spin) wheel.__spin(dir);
+    return true;
+  }
+  function stopAuto() { autoDir = 0; autoSpeed = 0; clearTimeout(autoTimer); autoTimer = null; paintAuto(); }
+  function auto(dir) {
+    if (autoDir === dir) autoSpeed = Math.min(autoSpeed + 1, SPEEDS.length - 1);
+    else { autoDir = dir; autoSpeed = 0; }
+    clearTimeout(autoTimer);
+    const tick = () => {
+      if (!on || !autoDir) return;
+      if (!step(autoDir)) { stopAuto(); return; }
+      autoTimer = setTimeout(tick, 1100 / SPEEDS[autoSpeed]);
+    };
+    autoTimer = setTimeout(tick, 350);
+    paintAuto();
+  }
+  function paintAuto() {
+    if (!wheel) return;
+    const u = wheel.querySelector('[data-a="up"]'), d = wheel.querySelector('[data-a="down"]');
+    u.classList.toggle('playing', autoDir === -1);
+    d.classList.toggle('playing', autoDir === 1);
+    u.textContent = autoDir === -1 && autoSpeed ? '\u25b2' + SPEEDS[autoSpeed] + '\u00d7' : '\u25b2';
+    d.textContent = autoDir === 1 && autoSpeed ? '\u25bc' + SPEEDS[autoSpeed] + '\u00d7' : '\u25bc';
+  }
+
+  function setOffset() {
+    const any = on || document.body.classList.contains('cc170-bw-on');
+    const v = any ? '56px' : '0px';
+    if (document.documentElement.style.getPropertyValue('--cc-wheel-offset') !== v) {
+      document.documentElement.style.setProperty('--cc-wheel-offset', v);
+      try { window.ChipCADUpperLeftHud?.layout?.(); } catch (_) {}
+    }
+  }
+
+  function setOn(v) {
+    on = !!v;
+    stopAuto();
+    ensureWheel();
+    if (on) {
+      const p = selPart();
+      if (p && p.history_enabled && !H()?.isRollbackMode?.()) { const t = document.getElementById('hist-rb-toggle'); if (t) t.click(); }
+    } else {
+      try { if (H()?.isShowFinal?.()) document.getElementById('hist-show-final')?.click(); } catch (_) {}
+      try { H()?.exitRollback?.(); } catch (_) {}
+    }
+    sync();
+  }
+
+  function centerList(sec) {
+    const list = sec.querySelector('#hist-list');
+    if (!list) return;
+    let track = list.querySelector(':scope > .cc170-track');
+    if (!track) {
+      track = document.createElement('div'); track.className = 'cc170-track';
+      while (list.firstChild) track.appendChild(list.firstChild);
+      list.appendChild(track);
+    }
+    const i = curInfo();
+    const rows = [...track.querySelectorAll('.hist-row')];
+    if (!rows.length) return;
+    const curN = i ? i.cur : rows.length;
+    const row = rows.find(r => parseInt(r.dataset.histN, 10) === curN) || rows[rows.length - 1];
+    const y = row.offsetTop + row.offsetHeight + 1;
+    const tf = 'translateY(' + Math.round(list.clientHeight / 2 - y) + 'px)';
+    if (track.style.transform !== tf) track.style.transform = tf;
+  }
+
+  function sync() {
+    const sec = document.getElementById('hist-section');
+    if (sec) {
+      const title = sec.querySelector('.insp-title');
+      if (title && !title.querySelector('.cc170-hw')) {
+        const lab = document.createElement('label');
+        lab.className = 'cc170-check cc170-hw';
+        lab.title = "History Wheel: dock a slim jog wheel beside the sidebar to roll back and forward through this part's history";
+        lab.innerHTML = '<input type="checkbox" id="cc170-hw-check"><span>History Wheel</span>';
+        lab.querySelector('input').addEventListener('change', (e) => setOn(e.target.checked));
+        title.appendChild(lab);
+      }
+      const cb = title && title.querySelector('#cc170-hw-check');
+      if (cb && cb.checked !== on) cb.checked = on;
+      if (cb) cb.parentElement.classList.toggle('on', on);
+      const hasList = !!sec.querySelector('#hist-list');
+      sec.classList.toggle('cc170-hw-on', on && hasList);
+      if (on && hasList) {
+        const p = selPart();
+        if (p && p.history_enabled && !H()?.isRollbackMode?.()) {
+          const t = document.getElementById('hist-rb-toggle');
+          if (t && !sync.entering) { sync.entering = true; t.click(); setTimeout(() => { sync.entering = false; }, 50); }
+        }
+        centerList(sec);
+      }
+    }
+    const w = ensureWheel();
+    const show = on && !!sec && !!sec.querySelector('#hist-list');
+    if (w.hidden === show) w.hidden = !show;
+    if (show) {
+      const sb = document.querySelector('.sidebar');
+      const sr = sb.getBoundingClientRect();
+      const lr = (sec.querySelector('#hist-list') || sec).getBoundingClientRect();
+      w.style.left = Math.round(sr.right) + 'px';
+      const h = w.offsetHeight || 250;
+      let top = lr.top + lr.height / 2 - h / 2;
+      top = Math.max(sr.top + 4, Math.min(top, window.innerHeight - h - 4));
+      w.style.top = Math.round(top) + 'px';
+      const i = curInfo();
+      const rt = i ? i.cur + '/' + i.total : '';
+      const rd = w.querySelector('[data-r]'); if (rd.textContent !== rt) rd.textContent = rt;
+      const fb = w.querySelector('[data-a="final"]');
+      const sf = !!H()?.isShowFinal?.();
+      fb.classList.toggle('on', sf);
+    }
+    setOffset();
+  }
+  function schedule() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; sync(); }); }
+
+  function boot() {
+    new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', schedule, true);
+    setInterval(sync, 400);
+    schedule();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  window.ChipCADHistoryWheel = { setOn, isOn: () => on, step };
+})();
+

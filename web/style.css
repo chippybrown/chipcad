@@ -3748,3 +3748,62 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-del-badge.drop {
 /* CC-163: viewport HUD placement rule - bottom of the 3D viewport stays clear; floating tool pop-ups dock upper-left. */
 .toast { top: 12px; bottom: auto; left: 12px; transform: none; }
 #cj-panel.cj-panel { position: fixed; }
+
+/* ==== CC-170: docked History Wheel & Build Wheel ==== */
+:root { --cc-wheel-offset: 0px; }
+#hist-section .hist-mode-row, #hist-section .hist-rb-banner, #hist-section .hist-hint { display: none !important; }
+.cc170-check { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; font-size: 10.5px; font-weight: 600; letter-spacing: 0;
+  text-transform: none; color: var(--muted, #64748b); cursor: pointer; white-space: nowrap; user-select: none; line-height: 1.2; }
+.cc170-check input { margin: 0; width: 12px; height: 12px; accent-color: #f59e0b; cursor: pointer; }
+.cc170-check.on { color: #b45309; }
+.cc170-bw { margin-left: auto; margin-right: 4px; }
+.cc170-bw + #btn-new-assembly { margin-left: 0 !important; }
+.sidebar .panel-header { flex-wrap: nowrap; white-space: nowrap; }
+#btn-new-assembly { white-space: nowrap; flex: 0 0 auto; }
+.cc170-wheel { position: fixed; z-index: 34; width: 48px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 5px 3px;
+  box-sizing: border-box; background: var(--panel, #fff); color: var(--text, #0f172a); border: 1px solid var(--border, #cbd5e1); border-left: 0;
+  border-radius: 0 10px 10px 0; box-shadow: 4px 4px 14px rgba(15,23,42,.18); user-select: none; }
+.cc170-wheel[hidden] { display: none !important; }
+.cc170-wheel button { width: 40px; height: 20px; padding: 0; border: 1px solid var(--border, #cbd5e1); border-radius: 6px; background: var(--panel-alt, #f8fafc);
+  color: inherit; font: 700 11px/1 system-ui, sans-serif; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.cc170-wheel button:hover { border-color: #f59e0b; }
+.cc170-wheel button.on { background: #2563eb; border-color: #1d4ed8; color: #fff; }
+.cc170-wheel button.playing { background: #f59e0b; border-color: #d97706; color: #fff; }
+.cc170-final { font-size: 9.5px !important; letter-spacing: .01em; }
+.cc170-read { font-size: 9px; font-weight: 700; color: var(--muted, #64748b); white-space: nowrap; line-height: 1.1; text-align: center; max-width: 44px; overflow: hidden; }
+.cc170-jog { position: relative; width: 36px; height: 128px; border-radius: 18px; cursor: ns-resize; touch-action: none; overflow: hidden;
+  border: 1px solid #94a3b8; background: linear-gradient(90deg, #64748b 0%, #e2e8f0 22%, #f8fafc 45%, #cbd5e1 75%, #475569 100%);
+  box-shadow: inset 0 6px 8px rgba(15,23,42,.35), inset 0 -6px 8px rgba(15,23,42,.35); }
+.cc170-ticks { position: absolute; inset: 0; background: repeating-linear-gradient(180deg, rgba(15,23,42,.55) 0 2px, transparent 2px 9px);
+  background-position-y: var(--cc-jog, 0px); transition: background-position-y .12s ease-out;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 18%, #000 82%, transparent); mask-image: linear-gradient(180deg, transparent, #000 18%, #000 82%, transparent); }
+.cc170-jog::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 3px; margin-top: -1.5px; background: #f59e0b; box-shadow: 0 0 4px #f59e0b; pointer-events: none; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc170-wheel { background: var(--panel, #1e293b); }
+/* History list: compact ~5 steps tall, stationary orange rollback bar locked at the vertical center */
+#hist-section.cc170-hw-on #hist-list { position: relative; height: 140px; overflow: hidden; border: 1px solid #fcd34d; border-radius: 6px; background: rgba(251,191,36,.05); }
+#hist-section.cc170-hw-on #hist-list .hist-divider { display: none; }
+#hist-section.cc170-hw-on .cc170-track { transition: transform .16s ease-out; will-change: transform; }
+#hist-section.cc170-hw-on #hist-list::after { content: ''; position: absolute; left: 2px; right: 2px; top: 50%; height: 3px; margin-top: -1.5px; border-radius: 2px;
+  background: #f59e0b; box-shadow: 0 0 5px rgba(245,158,11,.8); pointer-events: none; z-index: 2; }
+#hist-section.cc170-hw-on .hist-toolbar { margin-bottom: 4px; }
+/* CC-170: keep the PARTS and PART STEPS headers on one crisp line */
+.sidebar .panel-header { padding-left: 8px; padding-right: 6px; gap: 4px; }
+.sidebar .panel-header .cc112-tree-toggle { margin-left: 0; }
+.sidebar .panel-header #btn-new-assembly { margin-left: 0; padding: 1px 5px; }
+.sidebar .panel-header .cc170-bw { margin-right: 0; }
+#hist-section .insp-title { flex-wrap: nowrap; white-space: nowrap; gap: 4px; }
+#hist-section .insp-title > span { white-space: nowrap; }
+#hist-section #btn-toggle-history { padding-left: 5px; padding-right: 5px; white-space: nowrap; flex: 0 0 auto; }
+#hist-section .cc170-hw { flex: 0 0 auto; }
+.sidebar .panel-header #part-count { padding: 1px 4px; }
+.sidebar .panel-header .cc170-bw { gap: 2px; }
+#hist-section #btn-toggle-history { padding-left: 4px; padding-right: 4px; gap: 3px; font-size: 10px; }
+#hist-section .cc170-hw { margin-left: 4px; gap: 2px; font-size: 10px; }
+.sidebar .inspector { padding-left: 7px; padding-right: 7px; }
+.sidebar .inspector { padding-right: 2px; }
+.sidebar .panel-header { padding-right: 2px; }
+#hist-section .insp-title > span { letter-spacing: 0; }
+#hist-section #btn-toggle-history { font-size: 9.5px; padding-left: 3px; padding-right: 3px; }
+#hist-section .cc170-hw { font-size: 9.5px; margin-left: 2px; }
+#hist-section .insp-title { gap: 3px; }
+.sidebar .panel-header { padding-left: 5px; gap: 3px; }
