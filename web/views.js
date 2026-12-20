@@ -27,9 +27,11 @@ function init(C) {
     measurements: saved.measurements !== false,
     hideBack: saved.hideBack !== false,
     collapsed: !!saved.collapsed,
+    // CC-144: Scenes is its own card with its own remembered collapse state.
+    scenesCollapsed: !!saved.scenesCollapsed,
   };
   function persistLocal() {
-    try { localStorage.setItem(LS_KEY, JSON.stringify({ labels: view.labels, measurements: view.measurements, hideBack: view.hideBack, collapsed: view.collapsed })); } catch (_) {}
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ labels: view.labels, measurements: view.measurements, hideBack: view.hideBack, collapsed: view.collapsed, scenesCollapsed: view.scenesCollapsed })); } catch (_) {}
   }
 
   // ---------------- Panel DOM ----------------
@@ -59,11 +61,26 @@ function init(C) {
     '    <div class="cvp-bg-tiles" id="cvp-bg-tiles"><button type="button" data-cv-bg="12" title="Background: Dark" style="background:#1d2129"></button><button type="button" data-cv-bg="45" title="Background: Dim" style="background:#6f7886"></button><button type="button" data-cv-bg="65" title="Background: Studio" style="background:#9aa3af"></button><button type="button" data-cv-bg="95" title="Background: Light" style="background:#e6eaef"></button></div>',
     '  </div>',
     '</div>',
-    '<div class="cvp-sep"></div>',
-    '<div class="cvp-saved-head">',
-    '  <span class="cvp-subtitle">Scenes</span>',
-    '  <button type="button" class="cvp-save" id="cvp-save" title="Capture the current camera, eye toggles and part visibility as a new scene">+ Capture</button>',
     '</div>',
+  ].join('\n');
+  ring.insertAdjacentElement('afterend', panel);
+
+  // CC-144: Scenes lives in its own stacked card directly under the View card,
+  // with an independent collapse toggle. All scene IDs (#cvp-save, #cvp-save-form,
+  // #cvp-save-name, #cvp-saved-list ...) are unchanged.
+  const scenesPanel = document.createElement('div');
+  scenesPanel.id = 'cv-scenes-panel';
+  scenesPanel.className = 'cv-view-panel cv-scenes-panel';
+  scenesPanel.setAttribute('aria-label', 'Scenes');
+  scenesPanel.innerHTML = [
+    '<div class="cvp-head cvp-scenes-head" id="cvp-scenes-head" title="Collapse / expand Scenes">',
+    '  <span class="cvp-title">Scenes <span class="cvp-scenes-count" id="cvp-scenes-count">(0)</span></span>',
+    '  <span class="cvp-scenes-actions">',
+    '    <button type="button" class="cvp-save" id="cvp-save" title="Capture the current camera, eye toggles and part visibility as a new scene">+ Capture</button>',
+    '    <button type="button" class="cvp-collapse" id="cvp-scenes-collapse" title="Collapse / expand Scenes" aria-label="Collapse / expand Scenes">&#9662;</button>',
+    '  </span>',
+    '</div>',
+    '<div class="cvp-body" id="cvp-scenes-body">',
     '<div class="cvp-save-form hidden" id="cvp-save-form">',
     '  <input type="text" id="cvp-save-name" maxlength="40" placeholder="Scene name" autocomplete="off" spellcheck="false">',
     '  <button type="button" id="cvp-save-ok" title="Save scene">&#10003;</button>',
@@ -72,10 +89,48 @@ function init(C) {
     '<div class="cvp-saved-list" id="cvp-saved-list"></div>',
     '</div>',
   ].join('\n');
-  ring.insertAdjacentElement('afterend', panel);
-  // Keep pointer/wheel events inside the panel from reaching the 3D camera controls.
+  panel.insertAdjacentElement('afterend', scenesPanel);
+
+  const splitStyle = document.createElement('style');
+  splitStyle.id = 'cv-view-scenes-split-style';
+  splitStyle.textContent = [
+    '#cv-scenes-panel { width: 164px; }',
+    '#cv-scenes-panel .cvp-scenes-head { cursor: pointer; gap: 4px; }',
+    '#cv-scenes-panel .cvp-scenes-actions { display: inline-flex; align-items: center; gap: 3px; }',
+    '#cv-scenes-panel .cvp-scenes-count { font-weight: 600; color: var(--muted, #64748b); }',
+    '#cv-scenes-panel.collapsed .cvp-body { display: none; }',
+    '#cv-scenes-panel .cvp-saved-list { max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }',
+    '#cv-view-panel.collapsed ~ #cv-scenes-panel .cvp-saved-list { max-height: min(58vh, 480px); }',
+  ].join('\n');
+  document.head.appendChild(splitStyle);
+
+  // Keep pointer/wheel events inside the panels from reaching the 3D camera controls.
   for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'wheel', 'dblclick', 'contextmenu']) {
     panel.addEventListener(ev, (e) => e.stopPropagation());
+    scenesPanel.addEventListener(ev, (e) => e.stopPropagation());
+  }
+
+  // Keep the Scenes list inside the viewport even on short screens.
+  function fitScenesList() {
+    const list = $('cvp-saved-list');
+    if (!list || view.scenesCollapsed) return;
+    const top = list.getBoundingClientRect().top;
+    const avail = Math.floor(window.innerHeight - top - 14);
+    const cap = view.collapsed ? Math.min(window.innerHeight * 0.58, 480) : Math.min(window.innerHeight * 0.46, 360);
+    list.style.maxHeight = Math.max(60, Math.min(cap, avail)) + 'px';
+  }
+  window.addEventListener('resize', () => requestAnimationFrame(fitScenesList));
+  function setScenesCollapsed(c, persist) {
+    view.scenesCollapsed = !!c;
+    if (persist) persistLocal();
+    scenesPanel.classList.toggle('collapsed', view.scenesCollapsed);
+    const b = $('cvp-scenes-collapse');
+    if (b) { b.innerHTML = view.scenesCollapsed ? '&#9656;' : '&#9662;'; b.setAttribute('aria-expanded', view.scenesCollapsed ? 'false' : 'true'); }
+    if (!view.scenesCollapsed) requestAnimationFrame(fitScenesList);
+  }
+  function updateScenesCount() {
+    const el = $('cvp-scenes-count');
+    if (el) { const n = getSavedViews().length; if (el.textContent !== '(' + n + ')') el.textContent = '(' + n + ')'; }
   }
 
   const $ = (id) => document.getElementById(id);
@@ -129,6 +184,9 @@ function init(C) {
     });
     panel.classList.toggle('collapsed', view.collapsed);
     $('cvp-collapse').innerHTML = view.collapsed ? '&#9656;' : '&#9662;';
+    $('cvp-collapse').setAttribute('aria-expanded', view.collapsed ? 'false' : 'true');
+    setScenesCollapsed(view.scenesCollapsed, false);
+    requestAnimationFrame(fitScenesList);
     document.body.classList.toggle('cv-hide-labels', !view.labels);
     document.body.classList.toggle('cv-hide-measures', !view.measurements);
     applyMeasurementsVisibility();
@@ -170,6 +228,16 @@ function init(C) {
     syncDisplayUi();
   }));
   $('cvp-collapse').addEventListener('click', () => { view.collapsed = !view.collapsed; persistLocal(); syncUi(); });
+  $('cvp-scenes-head').addEventListener('click', (e) => {
+    if (e.target.closest('#cvp-save')) return; // + Capture must not toggle collapse
+    setScenesCollapsed(!view.scenesCollapsed, true);
+  });
+  // The View header (title area) also toggles, matching the Scenes header.
+  panel.querySelector('.cvp-head').addEventListener('click', (e) => {
+    if (e.target.closest('#cvp-collapse')) return;
+    view.collapsed = !view.collapsed; persistLocal(); syncUi();
+  });
+  panel.querySelector('.cvp-head').style.cursor = 'pointer';
 
   // ---------------- Camera presets ----------------
   function sceneBounds() {
@@ -571,6 +639,8 @@ function init(C) {
     if (!force && sig === lastListSig) return;
     lastListSig = sig;
     const box = $('cvp-saved-list');
+    updateScenesCount();
+    requestAnimationFrame(fitScenesList);
     if (!list.length) { box.innerHTML = '<div class="cvp-empty">No scenes yet</div>'; return; }
     box.innerHTML = list.map(v => {
       if (v.id === renamingId) {
@@ -695,7 +765,9 @@ function init(C) {
   }
 
   const form = $('cvp-save-form'), nameInp = $('cvp-save-name');
-  $('cvp-save').addEventListener('click', () => {
+  $('cvp-save').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (view.scenesCollapsed) setScenesCollapsed(false, true); // capturing needs the form visible
     form.classList.remove('hidden');
     nameInp.value = 'Scene ' + (getSavedViews().length + 1);
     setTimeout(() => { nameInp.focus(); nameInp.select(); }, 0);
@@ -765,6 +837,9 @@ function init(C) {
     deleteView,
     getSavedViews,
     getScenes: getSavedViews,
+    setViewCollapsed: (c) => { view.collapsed = !!c; persistLocal(); syncUi(); },
+    setScenesCollapsed: (c) => setScenesCollapsed(c, true),
+    getCollapseState: () => ({ view: view.collapsed, scenes: view.scenesCollapsed }),
     updateScene,
     renameScene,
     labelInfo: () => labelEls().map(el => ({ text: el.textContent, occluded: el.classList.contains('cv-occluded'), point: [Number(el.dataset.lx), Number(el.dataset.ly), Number(el.dataset.lz)] })),
