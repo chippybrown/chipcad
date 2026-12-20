@@ -13,14 +13,18 @@
   const IDB_STORE = 'projects';
   const origFetch = window.fetch.bind(window);
 
-  let tabs = [];          // { id, name, file, project, camera, client, dirty, untouched, edits, savedSig }
+  let tabs = [];          // { id, name, file, project, cachedState, projectDirty, camera, client, dirty, untouched, edits, savedSig }
   let activeId = null;
   let seq = 1;
   let untitledSeq = 1;
   let busy = Promise.resolve();
-  let internal = 0;       // >0 while tabs.js itself talks to the backend
   let pendingLocalOpen = null; // filename chosen via "Choose from computer…"
   let bar = null;
+  // CC-159: instant tab-switch cache + coalesced background server sync
+  let switchSeq = 0;            // monotonic counter incremented on every active-tab change
+  let serverTabId = null;       // id of the tab currently loaded on the backend
+  let serverSyncPromise = null; // non-null while background server sync loop is running
+  let desiredSync = null;       // latest { seq, tab, project, file } to sync to backend
 
   const active = () => tabs.find((t) => t.id === activeId) || null;
 
@@ -106,23 +110,19 @@
     return r.json();
   }
   async function loadProject(proj) {
-    internal++;
-    try {
-      const r = await origFetch('/api/project/load', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj),
-      });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
-      return data.state ? data.state : data;
-    } finally { internal--; }
+    const r = await origFetch('/api/project/load', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
+    return data.state ? data.state : data;
   }
   async function setCurrentFile(filename) {
-    internal++;
     try {
       await origFetch('/api/projects/current', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filename: filename || null }),
       });
-    } catch (_) {} finally { internal--; }
+    } catch (_) {}
   }
   async function backendCurrentFile() {
     try {
@@ -140,36 +140,141 @@
     return proj && Array.isArray(proj.parts) ? proj.parts.length : 0;
   }
 
+  // ---------------- Cache & background server sync (CC-159) ----------------
+  function currentClientState() {
+    try {
+      const st = window.ChipCAD && window.ChipCAD.getState && window.ChipCAD.getState();
+      return st && Array.isArray(st.parts) ? st : null;
+    } catch (_) { return null; }
+  }
+  function blankState() {
+    return { project_name: 'Untitled', can_undo: false, can_redo: false, parts: [], scene_meta: null };
+  }
+  async function exitIsolateIfActive() {
+    try {
+      const cc = window.ChipCAD;
+      if (cc && cc.getIsolateState && cc.getIsolateState().active && cc.unisolate) {
+        await cc.unisolate();
+      }
+    } catch (_) {}
+  }
+
+  function scheduleServerSync(tab) {
+    const mySeq = switchSeq;
+    desiredSync = {
+      seq: mySeq,
+      tab,
+      project: tab.project,
+      file: tab.file || null,
+    };
+    if (serverSyncPromise) return serverSyncPromise;
+
+    serverSyncPromise = (async () => {
+      try {
+        while (desiredSync) {
+          const job = desiredSync;
+          desiredSync = null;
+          // Skip if superseded by a newer tab switch before starting.
+          if (job.seq !== switchSeq) continue;
+          // Skip if the tab was closed while queued.
+          if (!tabs.includes(job.tab)) continue;
+          // If backend already holds this tab and no newer switch is queued, just ensure current_file matches.
+          if (serverTabId === job.tab.id && !desiredSync) {
+            await setCurrentFile(job.file);
+            continue;
+          }
+          try {
+            const st = await loadProject(job.project);
+            serverTabId = job.tab.id;
+            // Never overwrite the UI if a newer switch superseded this load.
+            if (job.seq === switchSeq && activeId === job.tab.id && !desiredSync) {
+              await setCurrentFile(job.file);
+              if (!job.tab.cachedState && st) job.tab.cachedState = st;
+            }
+          } catch (e) {
+            if (job.seq === switchSeq && activeId === job.tab.id) {
+              toast('Could not sync project to server: ' + e.message, true);
+            }
+          }
+        }
+      } finally {
+        serverSyncPromise = null;
+      }
+    })();
+
+    return serverSyncPromise;
+  }
+
+  async function waitForServerSync() {
+    while (serverSyncPromise) {
+      await serverSyncPromise;
+    }
+  }
+
   // ---------------- Snapshot / restore ----------------
-  async function snapshotActive() {
+  async function snapshotActive(opts = {}) {
     const t = active();
     if (!t) return;
+    await exitIsolateIfActive();
     const host = H();
-    try { t.project = await getProject(); } catch (_) {}
+    const curSt = currentClientState();
+    if (curSt) t.cachedState = curSt;
     if (host) {
       t.camera = host.getCamera();
-      if (t.client) { /* previous client state already restored into scene? no: scene holds current */ }
       t.client = host.takeClientState();
     }
-    const cf = await backendCurrentFile();
-    if (cf !== undefined) t.file = cf;
-    if (t.project && t.project.name && !/^untitled/i.test(t.project.name) && !t.file && !t.renamed) {
-      // project got a real name some other way
+    // Only fetch project JSON from backend if we don't have one yet or it has unsynced mutations.
+    if (opts.forceBackend || !t.project || t.projectDirty) {
+      await waitForServerSync();
+      try {
+        t.project = await getProject();
+        t.projectDirty = false;
+      } catch (_) {}
+      const cf = await backendCurrentFile();
+      if (cf !== undefined) t.file = cf;
     }
-    await persistTab(t);
+    // Persist asynchronously so switching tabs never blocks on IndexedDB.
+    persistTab(t).catch(() => {});
   }
 
   async function showTab(t, opts = {}) {
+    const mySeq = ++switchSeq;
     const host = H();
     if (host) host.prepareForSwitch();
     if (host) host.clearHierarchyCache();
+
     let st = opts.state || null;
-    if (!st && !opts.skipLoad && t.project) {
-      try { st = await loadProject(t.project); } catch (e) { toast('Could not switch project: ' + e.message, true); }
+    let usedCache = false;
+
+    if (!st && !opts.skipLoad && t.cachedState) {
+      st = t.cachedState;
+      usedCache = true;
     }
-    if (!st) st = await getState();
-    await setCurrentFile(t.file || null);
+
+    if (!st && !opts.skipLoad && t.project) {
+      // Cache miss (e.g. tab restored from IndexedDB before first visit): load from backend.
+      await waitForServerSync();
+      if (mySeq !== switchSeq) return;
+      try {
+        st = await loadProject(t.project);
+        serverTabId = t.id;
+      } catch (e) {
+        toast('Could not switch project: ' + e.message, true);
+      }
+    }
+
+    if (!st) {
+      await waitForServerSync();
+      if (mySeq !== switchSeq) return;
+      st = await getState();
+      serverTabId = t.id;
+    }
+
+    if (mySeq !== switchSeq) return;
+
+    t.cachedState = st;
     activeId = t.id;
+
     if (host) {
       host.putClientState(t.client || null);
       host.applyState(st);
@@ -183,6 +288,14 @@
     t.edits = 0;
     render();
     persistMeta();
+
+    if (usedCache && t.project) {
+      // Sync backend in the background so rapid switching stays instant.
+      scheduleServerSync(t);
+    } else if (!usedCache) {
+      serverTabId = t.id;
+      setCurrentFile(t.file || null).catch(() => {});
+    }
   }
 
   async function switchTo(id) {
@@ -202,6 +315,8 @@
       name: 'Untitled ' + (untitledSeq++),
       file: null,
       project: null,
+      cachedState: null,
+      projectDirty: false,
       camera: null,
       client: null,
       dirty: false,
@@ -219,7 +334,7 @@
   async function newTab() {
     return lock(async () => {
       await snapshotActive();
-      const t = makeTab({ name: nextUntitled(), project: await blankProject() });
+      const t = makeTab({ name: nextUntitled(), project: await blankProject(), cachedState: blankState(), projectDirty: false });
       tabs.push(t);
       await showTab(t);
       toast('New project tab: ' + t.name);
@@ -243,8 +358,16 @@
     if (existing) {
       // Already open in another tab: go back there (keep its unsaved edits), restore cur.
       const before = cur && cur._beforeOpen;
-      if (cur && before) { cur.project = before.project; cur.client = before.client || leftover; cur.camera = before.camera; }
+      if (cur && before) {
+        cur.project = before.project;
+        cur.cachedState = before.cachedState || cur.cachedState;
+        cur.projectDirty = false;
+        cur.client = before.client || leftover;
+        cur.camera = before.camera;
+      }
       if (cur) delete cur._beforeOpen;
+      // Backend currently holds the re-opened file; mark serverTabId null so sync ensures existing tab loads.
+      serverTabId = null;
       await showTab(existing);
       toast(stemOf(filename) + ' is already open');
       return;
@@ -257,23 +380,37 @@
       cur.file = filename || null;
       cur.name = nm;
       cur.project = openedProj;
+      cur.cachedState = loadedState || null;
+      cur.projectDirty = false;
       cur.dirty = false;
       cur.untouched = false;
       cur.savedSig = sigOf(openedProj);
       cur.client = null;
       cur.camera = null;
+      serverTabId = cur.id;
       await showTab(cur, { fit: true, skipLoad: true, state: loadedState || null });
       await persistTab(cur);
     } else {
       // restore outgoing tab's stored state, put opened project in a new tab
       if (cur && before) {
         cur.project = before.project;
+        cur.cachedState = before.cachedState || cur.cachedState;
+        cur.projectDirty = false;
         cur.client = before.client || leftover;
         cur.camera = before.camera;
         await persistTab(cur);
       }
-      const t = makeTab({ name: nm, file: filename || null, project: openedProj, untouched: false, savedSig: sigOf(openedProj) });
+      const t = makeTab({
+        name: nm,
+        file: filename || null,
+        project: openedProj,
+        cachedState: loadedState || null,
+        projectDirty: false,
+        untouched: false,
+        savedSig: sigOf(openedProj),
+      });
       tabs.push(t);
+      serverTabId = t.id;
       await showTab(t, { fit: true, skipLoad: true, state: loadedState || null });
       await persistTab(t);
     }
@@ -282,9 +419,18 @@
   async function rememberBeforeOpen() {
     const cur = active();
     if (!cur) return;
+    await exitIsolateIfActive();
     const host = H();
     try {
-      cur._beforeOpen = { project: await getProject(), camera: host ? host.getCamera() : null, client: cur.client, file: cur.file, untouched: cur.untouched };
+      const proj = (!cur.project || cur.projectDirty) ? await getProject() : cur.project;
+      cur._beforeOpen = {
+        project: proj,
+        cachedState: currentClientState() || cur.cachedState,
+        camera: host ? host.getCamera() : null,
+        client: cur.client,
+        file: cur.file,
+        untouched: cur.untouched,
+      };
       // client sketches currently live in the scene; keep a shallow copy of arrays
       if (host) {
         const c = host.takeClientState();
@@ -334,15 +480,23 @@
     return lock(async () => {
       const idx = tabs.indexOf(t);
       if (idx < 0) return;
+      const wasActive = (activeId === t.id);
+      if (wasActive) {
+        await exitIsolateIfActive();
+      }
+      // Immediately clear cached tessellated state so closed tabs never leak memory.
+      t.cachedState = null;
+      t.client = null;
+      t.project = null;
       tabs.splice(idx, 1);
       idbDel(t.id);
       if (!tabs.length) {
-        const nt = makeTab({ name: 'Untitled 1', project: await blankProject() });
+        const nt = makeTab({ name: 'Untitled 1', project: await blankProject(), cachedState: blankState(), projectDirty: false });
         tabs.push(nt);
         await showTab(nt);
         return;
       }
-      if (activeId === t.id) {
+      if (wasActive) {
         const next = tabs[Math.min(idx, tabs.length - 1)];
         await showTab(next);
       } else {
@@ -387,10 +541,14 @@
     const nm = await askRename(t.name);
     if (!nm || nm === t.name) return;
     return lock(async () => {
+      await waitForServerSync();
       const proj = await getProject();
       proj.name = nm;
       const st = await loadProject(proj);
+      serverTabId = t.id;
       t.project = proj;
+      t.cachedState = st;
+      t.projectDirty = false;
       t.name = nm;
       t.renamed = true;
       t.dirty = true;
@@ -419,8 +577,15 @@
     clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
       const t = active();
-      if (!t) return;
-      getProject().then((p) => { t.project = p; persistTab(t); }).catch(() => {});
+      if (!t || serverSyncPromise) return;
+      getProject().then((p) => {
+        if (active() !== t || serverSyncPromise) return;
+        t.project = p;
+        t.projectDirty = false;
+        const curSt = currentClientState();
+        if (curSt) t.cachedState = curSt;
+        persistTab(t);
+      }).catch(() => {});
     }, 800);
   }
 
@@ -597,10 +762,22 @@
     return true;
   }
 
+  function needsServerSync(method, p) {
+    if (!p.startsWith('/api/')) return false;
+    if (/^\/api\/(settings|dialog\/|projects\/list|projects\/dir|samples)/.test(p)) return false;
+    return true;
+  }
+
   window.fetch = async function (input, init) {
     const p = pathOf(urlOf(input));
     const m = methodOf(input, init);
-    if (internal > 0 || !p.startsWith('/api/')) return origFetch(input, init);
+    if (!p.startsWith('/api/')) return origFetch(input, init);
+
+    // CC-159: if a background tab sync is in flight, wait for it before sending any
+    // project-scoped API request so mutations/saves/reads never hit the wrong tab on the server.
+    if (serverSyncPromise && needsServerSync(m, p)) {
+      await waitForServerSync();
+    }
 
     // Undo isolation: never let Undo jump back into another tab's project.
     if (m === 'POST' && p === '/api/undo') {
@@ -612,13 +789,13 @@
       }
       const res = await origFetch(input, init);
       if (res.ok && t) t.edits = Math.max(0, (t.edits || 0) - 1);
-      if (res.ok && t) { t.dirty = true; t.untouched = false; render(); schedulePersist(); }
+      if (res.ok && t) { t.dirty = true; t.untouched = false; t.projectDirty = true; render(); schedulePersist(); }
       return res;
     }
     if (m === 'POST' && p === '/api/redo') {
       const res = await origFetch(input, init);
       const t = active();
-      if (res.ok && t) { t.edits = (t.edits || 0) + 1; t.dirty = true; render(); schedulePersist(); }
+      if (res.ok && t) { t.edits = (t.edits || 0) + 1; t.dirty = true; t.projectDirty = true; render(); schedulePersist(); }
       return res;
     }
 
@@ -671,12 +848,11 @@
       }
       await lock(async () => {
         await snapshotActive();
-        const t = makeTab({ name: nextUntitled(), project: await blankProject() });
+        const t = makeTab({ name: nextUntitled(), project: await blankProject(), cachedState: blankState(), projectDirty: false });
         tabs.push(t);
         await showTab(t);
       });
-      const st = await getState();
-      return new Response(JSON.stringify(st), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return new Response(JSON.stringify(blankState()), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
     const res = await origFetch(input, init);
@@ -691,6 +867,8 @@
           t.dirty = false;
           t.untouched = false;
           t.project = await getProject();
+          t.projectDirty = false;
+          t.cachedState = currentClientState() || t.cachedState;
           t.savedSig = sigOf(t.project);
           render();
           persistTab(t);
@@ -718,6 +896,7 @@
         t.edits = (t.edits || 0) + 1;
         t.dirty = true;
         t.untouched = false;
+        t.projectDirty = true;
         render();
         schedulePersist();
       }
@@ -768,6 +947,9 @@
           act.project = serverProj;
           if (serverFile !== undefined) act.file = serverFile;
           if (act.file && !act.renamed) act.name = stemOf(act.file);
+          act.cachedState = currentClientState();
+          act.projectDirty = false;
+          serverTabId = act.id;
           if (H() && act.camera) H().setCamera(act.camera);
           render();
         }
@@ -777,9 +959,17 @@
     }
     if (!restored) {
       const nm = serverFile ? stemOf(serverFile) : 'Untitled 1';
-      const t = makeTab({ name: nm, file: serverFile || null, project: serverProj, untouched: !(partCount(serverProj) > 0) });
+      const t = makeTab({
+        name: nm,
+        file: serverFile || null,
+        project: serverProj,
+        cachedState: currentClientState(),
+        projectDirty: false,
+        untouched: !(partCount(serverProj) > 0),
+      });
       tabs = [t];
-    activeId = t.id;
+      activeId = t.id;
+      serverTabId = t.id;
       render();
       persistTab(t);
     }
@@ -793,7 +983,14 @@
     if (document.visibilityState === 'hidden') {
       const t = active();
       if (t && H()) { t.camera = H().getCamera(); }
-      if (t) getProject().then((p) => { t.project = p; persistTab(t); }).catch(() => {});
+      if (t && !serverSyncPromise) {
+        getProject().then((p) => {
+          if (active() !== t || serverSyncPromise) return;
+          t.project = p;
+          t.projectDirty = false;
+          persistTab(t);
+        }).catch(() => {});
+      }
     }
   });
 
@@ -806,9 +1003,11 @@
   };
 
   window.ChipCADTabs = {
-    list: () => tabs.map((t) => ({ id: t.id, name: t.name, file: t.file, dirty: !!t.dirty, active: t.id === activeId, parts: partCount(t.project) })),
-    active: () => { const a = active(); return a ? { id: a.id, name: a.name, file: a.file, dirty: !!a.dirty } : null; },
+    list: () => tabs.map((t) => ({ id: t.id, name: t.name, file: t.file, dirty: !!t.dirty, active: t.id === activeId, parts: partCount(t.project), cached: !!t.cachedState })),
+    active: () => { const a = active(); return a ? { id: a.id, name: a.name, file: a.file, dirty: !!a.dirty, cached: !!a.cachedState } : null; },
     switchTo, newTab, closeTab, renameTab,
+    waitForServerSync,
+    isSyncing: () => !!serverSyncPromise,
     // CC-99: the next POST /api/project/load is treated like File > Open (new tab unless the current one is blank)
     markNextLoadAsOpen: (name) => { pendingLocalOpen = String(name || 'Sample'); },
   };
