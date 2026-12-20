@@ -16,6 +16,14 @@
       thumb: 'samples/base-cabinet-2drawer-2door.png',
     },
     {
+      id: 'upper-cabinet',
+      title: 'Upper Cabinet (30×36×12)',
+      badge: 'Face-Frame Inset Cabinetry',
+      summary: 'Wall cabinet with a 1×2 red-cherry face frame 1/4" proud of the birch plywood carcass, flush inset 5-piece raised-panel doors, 1/2" back with hanging nailers, 2 adjustable shelves with cherry edge banding on shelf pins in 32 mm hole columns, 90° inset Euro cup hinges, Interact door swing & parametric resizing.',
+      file: 'samples/upper-cabinet-30x36x12.chipcad.json.gz',
+      thumb: 'samples/upper-cabinet-30x36x12.png',
+    },
+    {
       id: 'billet-housing',
       title: 'CNC Billet Aluminum Machined Housing',
       badge: 'Milling & Solid Modeling',
