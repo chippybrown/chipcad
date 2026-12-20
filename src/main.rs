@@ -216,6 +216,12 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
             "image/x-icon"
         } else if rel.ends_with(".png") {
             "image/png"
+        } else if rel.ends_with(".gz") {
+            // CC-99: gzip-compressed bundled Sample Projects
+            "application/gzip"
+        } else if rel.ends_with(".json") {
+            // CC-99: bundled Sample Projects (.chipcad.json) served from web/samples
+            "application/json; charset=utf-8"
         } else {
             return None;
         };

@@ -796,6 +796,8 @@
     list: () => tabs.map((t) => ({ id: t.id, name: t.name, file: t.file, dirty: !!t.dirty, active: t.id === activeId, parts: partCount(t.project) })),
     active: () => { const a = active(); return a ? { id: a.id, name: a.name, file: a.file, dirty: !!a.dirty } : null; },
     switchTo, newTab, closeTab, renameTab,
+    // CC-99: the next POST /api/project/load is treated like File > Open (new tab unless the current one is blank)
+    markNextLoadAsOpen: (name) => { pendingLocalOpen = String(name || 'Sample'); },
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startup);

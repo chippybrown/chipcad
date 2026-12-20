@@ -1,0 +1,169 @@
+// ChipCAD CC-99: Built-in Sample Projects gallery.
+// File > Sample Projects... shows four flagship showcase projects bundled under web/samples/.
+// Each sample was built through the ChipCAD UI and saved as a normal project file, so opening one
+// restores Parts/Subparts, catalog hardware, Drawing Sheets, Scenes, dimensions, labels, Interact
+// motion and History exactly as saved.
+(function () {
+  'use strict';
+
+  const SAMPLES = [
+    {
+      id: 'base-cabinet',
+      title: '2-Drawer, 2-Door Base Cabinet',
+      badge: 'Woodworking & CNC Joinery',
+      summary: 'Click-a-Seam dadoes, rabbets & tab-and-slot with CNC dogbones, McMaster-Carr hinges, pulls & slides, Interact door swing and drawer pull-out.',
+      file: 'samples/base-cabinet-2drawer-2door.chipcad.json.gz',
+      thumb: 'samples/base-cabinet-2drawer-2door.png',
+    },
+    {
+      id: 'billet-housing',
+      title: 'CNC Billet Aluminum Machined Housing',
+      badge: 'Milling & Solid Modeling',
+      summary: 'Shelled pocket, mounting bosses, bolt holes, face-click fillets & chamfers, scrubbable Push/Pull History, McMaster-Carr socket head cap screws & dowel pins.',
+      file: 'samples/billet-aluminum-housing.chipcad.json.gz',
+      thumb: 'samples/billet-aluminum-housing.png',
+    },
+    {
+      id: 'shaft-drive',
+      title: 'Turned & Milled Shaft-and-Bearing Drive',
+      badge: 'Mechanical Subparts',
+      summary: 'Revolved stepped shaft & collars in pillow-block brackets, nested Subparts with Interact rotation, McMaster-Carr ball bearings, retaining rings & fasteners.',
+      file: 'samples/shaft-bearing-drive.chipcad.json.gz',
+      thumb: 'samples/shaft-bearing-drive.png',
+    },
+    {
+      id: 'polypipe-manifold',
+      title: 'PolyPipe Tubular Manifold',
+      badge: 'Tubular Sweep Modeling',
+      summary: 'Hollow PolyPipe branches, elbows & U-bends with mounting flanges and a collector block. PolyPipe by Eldon Brown, WA0UWH.',
+      file: 'samples/polypipe-manifold.chipcad.json.gz',
+      thumb: 'samples/polypipe-manifold.png',
+      credit: 'PolyPipe by Eldon Brown, WA0UWH',
+    },
+  ];
+
+  let modal = null;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function toast(msg, err) { try { window.ChipCAD?.showToast?.(msg, !!err); } catch (_) {} }
+
+  function close() {
+    if (modal) { modal.remove(); modal = null; }
+    document.removeEventListener('keydown', onKey, true);
+  }
+  function onKey(e) {
+    if (e.key === 'Escape' && modal) { e.stopPropagation(); close(); }
+  }
+
+  function cardHtml(s) {
+    return '<article class="cc99-card" data-sample="' + esc(s.id) + '">' +
+      '<div class="cc99-thumb"><img src="/' + esc(s.thumb) + '" alt="' + esc(s.title) + ' preview" loading="lazy" draggable="false" /></div>' +
+      '<div class="cc99-card-body">' +
+        '<span class="cc99-badge">' + esc(s.badge) + '</span>' +
+        '<h3 class="cc99-card-title">' + esc(s.title) + '</h3>' +
+        '<p class="cc99-card-sum">' + esc(s.summary) + '</p>' +
+        '<div class="cc99-card-foot"><button type="button" class="tb-btn chip-btn sp-primary cc99-open" data-sample-open="' + esc(s.id) + '">Open Sample</button></div>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function open() {
+    close();
+    const back = document.createElement('div');
+    back.className = 'cc-modal-backdrop cc99-backdrop';
+    back.id = 'cc99-samples-modal';
+    back.innerHTML =
+      '<div class="cc-modal cc99-modal" role="dialog" aria-modal="true" aria-label="Sample Projects">' +
+        '<div class="cc-modal-head cc99-head">' +
+          '<div><div class="cc-modal-title">Sample Projects</div>' +
+          '<div class="cc99-sub">Four flagship showcase models. Each opens in its own project tab, so your current work stays untouched.</div></div>' +
+          '<button type="button" class="cc-modal-x" id="cc99-close" title="Close (Esc)" aria-label="Close">\u2715</button>' +
+        '</div>' +
+        '<div class="cc99-grid">' + SAMPLES.map(cardHtml).join('') + '</div>' +
+        '<div class="cc99-status hidden" id="cc99-status" role="status"></div>' +
+      '</div>';
+    document.body.appendChild(back);
+    modal = back;
+    back.querySelector('#cc99-close').onclick = close;
+    back.addEventListener('pointerdown', (e) => { if (e.target === back) close(); });
+    back.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-sample-open]');
+      const card = e.target.closest('.cc99-card');
+      const id = btn ? btn.dataset.sampleOpen : (card && !e.target.closest('button') ? card.dataset.sample : null);
+      if (id) openSample(id);
+    });
+    document.addEventListener('keydown', onKey, true);
+    setTimeout(() => back.querySelector('.cc99-open')?.focus(), 30);
+  }
+
+  function setStatus(msg, isErr) {
+    const el = modal && modal.querySelector('#cc99-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
+    el.classList.toggle('error', !!isErr);
+  }
+
+  async function openSample(id) {
+    const s = SAMPLES.find((x) => x.id === id);
+    if (!s) return;
+    setStatus('Opening ' + s.title + '\u2026');
+    try {
+      const res = await fetch('/' + s.file, { cache: 'no-store' });
+      if (!res.ok) throw new Error('Sample file not found (' + res.status + ')');
+      let proj;
+      if (s.file.endsWith('.gz')) {
+        const buf = await res.arrayBuffer();
+        const txt = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+        proj = JSON.parse(txt);
+      } else {
+        proj = await res.json();
+      }
+      if (!proj || !Array.isArray(proj.parts)) throw new Error('Sample file is not a ChipCAD project');
+      window.ChipCADTabs?.markNextLoadAsOpen?.(s.title);
+      const r = await fetch('/api/project/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj) });
+      if (!r.ok) throw new Error('Could not load sample (' + r.status + ')');
+      const st = await r.json();
+      close();
+      if (window.ChipCAD?.applyState) window.ChipCAD.applyState(st);
+      // Give tab handling a tick, then frame the model.
+      setTimeout(() => {
+        try { window.ChipCAD?.smartFitView?.(); } catch (_) {}
+        const n = (window.ChipCAD?.getState?.()?.parts || []).length;
+        toast('Opened sample: ' + s.title + ' (' + n + ' parts)');
+      }, 250);
+      return true;
+    } catch (e) {
+      setStatus(String(e && e.message || e), true);
+      return false;
+    }
+  }
+
+  function installMenuItem() {
+    const menu = document.getElementById('file-dropdown');
+    if (!menu || document.getElementById('fm-samples')) return;
+    const btn = document.createElement('button');
+    btn.className = 'dd-item fm-item';
+    btn.id = 'fm-samples';
+    btn.setAttribute('role', 'menuitem');
+    btn.dataset.fileAction = 'samples';
+    btn.title = 'Open a built-in showcase sample project';
+    btn.innerHTML = '<span>Sample Projects\u2026</span>';
+    const openItem = menu.querySelector('[data-file-action="open"]');
+    if (openItem && openItem.nextSibling) menu.insertBefore(btn, openItem.nextSibling);
+    else menu.appendChild(btn);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      menu.classList.add('hidden');
+      document.getElementById('btn-file-menu')?.setAttribute('aria-expanded', 'false');
+      open();
+    });
+  }
+
+  window.ChipCADSamples = { open, close, openSample, list: () => SAMPLES.map((s) => ({ ...s })) };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', installMenuItem);
+  else installMenuItem();
+})();

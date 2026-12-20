@@ -836,7 +836,30 @@
     return clean + '.' + ext;
   }
 
-  function openDrawingSheetModal() {
+  // =========================================================================
+  // CC-99: Saved Drawing Sheets (persisted in scene_meta.drawingSheets inside the project file)
+  // =========================================================================
+  const SHEET_CFG_KEYS = ['scope', 'paper', 'orientation', 'scale', 'units', 'showDims', 'showCutList', 'shadedIso', 'showCenterlines', 'projectTitle', 'partTitle', 'drawnBy', 'date'];
+  function savedSheets() {
+    const st = window.ChipCAD?.getState?.();
+    const arr = st?.scene_meta?.drawingSheets;
+    return Array.isArray(arr) ? arr.filter(x => x && typeof x === 'object' && x.cfg).map(x => ({ id: String(x.id), name: String(x.name || 'Sheet'), cfg: { ...x.cfg }, selectedPartId: x.selectedPartId || null })) : [];
+  }
+  async function writeSavedSheets(list) {
+    const api = window.ChipCAD;
+    const st = api?.getState?.();
+    if (!st) return false;
+    const cur = (st.scene_meta && typeof st.scene_meta === 'object') ? { ...st.scene_meta } : {};
+    cur.drawingSheets = list;
+    st.scene_meta = cur;
+    try {
+      const r = await fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) });
+      return r.ok;
+    } catch (_) { return false; }
+  }
+  function pickCfg(cfg) { const o = {}; for (const k of SHEET_CFG_KEYS) if (cfg[k] !== undefined) o[k] = cfg[k]; return o; }
+
+  function openDrawingSheetModal(saved) {
     closeSheetModal();
     const initialUnits = window.ChipCAD?.getUnits?.() || 'mm';
     const initialModel = gatherModelData('all');
@@ -845,7 +868,7 @@
       return;
     }
 
-    const cfg = {
+    let cfg = {
       scope: 'all',
       paper: 'letter',
       orientation: 'landscape',
@@ -860,6 +883,11 @@
       drawnBy: localStorage.getItem('chipcad.sheetDrawnBy') || 'ChipCAD',
       date: new Date().toISOString().slice(0, 10),
     };
+    let currentSheetId = null;
+    if (saved && saved.cfg) {
+      cfg = { ...cfg, ...pickCfg(saved.cfg) };
+      currentSheetId = saved.id || null;
+    }
 
     const back = document.createElement('div');
     back.className = 'cc-sheet-backdrop';
@@ -872,6 +900,7 @@
             <span id="cc-sheet-scale-badge" class="cc-sheet-badge">1:1</span>
           </div>
           <div class="cc-sheet-head-actions">
+            <button type="button" id="cc-sheet-save-proj" class="tb-btn chip-btn" title="Save this sheet setup into the project so it comes back when the project is opened">Save Sheet to Project</button>
             <button type="button" id="cc-sheet-dl-svg" class="tb-btn chip-btn" title="Download vector SVG">Download SVG</button>
             <button type="button" id="cc-sheet-dl-pdf" class="tb-btn chip-btn sp-primary" title="Download true-to-scale vector PDF">Download Vector PDF</button>
             <button type="button" id="cc-sheet-close" class="cc-modal-x" title="Close (Esc)">✕</button>
@@ -879,6 +908,8 @@
         </div>
         <div class="cc-sheet-body">
           <aside class="cc-sheet-sidebar">
+            <div class="cc-sh-sec">Project Sheets</div>
+            <div id="cc-sh-saved" class="cc-sh-saved"></div>
             <div class="cc-sh-sec">Sheet Setup</div>
             <label class="cc-sh-field"><span>Parts Scope</span>
               <select id="cc-sh-scope">
@@ -1036,6 +1067,81 @@
       triggerDownload(blob, fname);
       window.ChipCAD?.showToast?.(`Downloaded vector SVG (${fname})`);
     };
+
+    // CC-99: saved sheets list + persistence
+    function syncControlsFromCfg() {
+      const set = (id, v) => { const el = $id(id); if (el) el.value = v; };
+      const chk = (id, v) => { const el = $id(id); if (el) el.checked = !!v; };
+      set('cc-sh-scope', cfg.scope); set('cc-sh-paper', cfg.paper); set('cc-sh-orient', cfg.orientation);
+      set('cc-sh-units', cfg.units); set('cc-sh-scale', String(cfg.scale));
+      chk('cc-sh-dims', cfg.showDims); chk('cc-sh-cutlist', cfg.showCutList); chk('cc-sh-iso', cfg.shadedIso); chk('cc-sh-center', cfg.showCenterlines);
+      set('cc-sh-proj', cfg.projectTitle); set('cc-sh-part', cfg.partTitle); set('cc-sh-by', cfg.drawnBy); set('cc-sh-date', cfg.date);
+    }
+    syncControlsFromCfg();
+    const headTitle = back.querySelector('.cc-sheet-title');
+    function renderSavedList() {
+      const host = $id('cc-sh-saved');
+      if (!host) return;
+      const list = savedSheets();
+      const cur = list.find(x => x.id === currentSheetId);
+      if (headTitle) headTitle.textContent = cur ? '2D Drawing Sheet \u00b7 ' + cur.name : '2D Drawing Sheet';
+      let h = '';
+      if (!list.length) h += '<div class="cc-sh-saved-empty">No saved sheets yet. Set up this sheet, then click \u201cSave Sheet to Project\u201d.</div>';
+      for (const sh of list) {
+        h += '<div class="cc-sh-saved-row' + (sh.id === currentSheetId ? ' active' : '') + '">' +
+          '<button type="button" class="cc-sh-saved-open" data-sheet-open="' + xmlEsc(sh.id) + '" title="Open this saved sheet">' + xmlEsc(sh.name) + '</button>' +
+          '<button type="button" class="cc-sh-saved-del" data-sheet-del="' + xmlEsc(sh.id) + '" title="Remove this saved sheet from the project">&times;</button></div>';
+      }
+      h += '<div class="cc-sh-saved-actions">' +
+        (cur ? '<button type="button" class="tb-btn chip-btn" data-sheet-act="update" title="Overwrite the open saved sheet with the current setup">Update This Sheet</button>' : '') +
+        '<button type="button" class="tb-btn chip-btn" data-sheet-act="new" title="Save the current setup as a new sheet in this project">+ Save as New Sheet</button></div>';
+      host.innerHTML = h;
+    }
+    async function saveSheetAsNew() {
+      const list = savedSheets();
+      const base = cfg.partTitle || cfg.projectTitle || 'Sheet';
+      const name = window.prompt('Sheet name', list.length ? base + ' ' + (list.length + 1) : base);
+      if (name == null) return;
+      const nm = String(name).trim() || ('Sheet ' + (list.length + 1));
+      const id = 'sh_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      list.push({ id, name: nm, cfg: pickCfg(cfg), selectedPartId: window.ChipCAD?.getSelectedPartId?.() || null });
+      if (await writeSavedSheets(list)) { currentSheetId = id; window.ChipCAD?.showToast?.('Saved sheet \u201c' + nm + '\u201d in this project'); }
+      renderSavedList();
+    }
+    async function updateCurrentSheet() {
+      const list = savedSheets();
+      const i = list.findIndex(x => x.id === currentSheetId);
+      if (i < 0) return saveSheetAsNew();
+      list[i] = { ...list[i], cfg: pickCfg(cfg) };
+      if (await writeSavedSheets(list)) window.ChipCAD?.showToast?.('Updated sheet \u201c' + list[i].name + '\u201d');
+      renderSavedList();
+    }
+    $id('cc-sh-saved').addEventListener('click', async (e) => {
+      const t = e.target.closest('button');
+      if (!t) return;
+      if (t.dataset.sheetOpen) {
+        const sh = savedSheets().find(x => x.id === t.dataset.sheetOpen);
+        if (!sh) return;
+        cfg = { ...cfg, ...pickCfg(sh.cfg) };
+        currentSheetId = sh.id;
+        syncControlsFromCfg();
+        refreshPreview();
+        renderSavedList();
+      } else if (t.dataset.sheetDel) {
+        const list = savedSheets();
+        const sh = list.find(x => x.id === t.dataset.sheetDel);
+        if (!sh || !window.confirm('Remove saved sheet \u201c' + sh.name + '\u201d from this project?')) return;
+        await writeSavedSheets(list.filter(x => x.id !== sh.id));
+        if (currentSheetId === sh.id) currentSheetId = null;
+        renderSavedList();
+      } else if (t.dataset.sheetAct === 'new') {
+        await saveSheetAsNew();
+      } else if (t.dataset.sheetAct === 'update') {
+        await updateCurrentSheet();
+      }
+    });
+    $id('cc-sheet-save-proj').onclick = () => { if (currentSheetId && savedSheets().some(x => x.id === currentSheetId)) updateCurrentSheet(); else saveSheetAsNew(); };
+    renderSavedList();
 
     $id('cc-sheet-close').onclick = closeSheetModal;
     back.addEventListener('pointerdown', (e) => { if (e.target === back) closeSheetModal(); });
@@ -1335,7 +1441,9 @@
   // 8. BOOTSTRAP & PUBLIC API
   // =========================================================================
   window.ChipCADSheets = {
-    openDrawingSheet: openDrawingSheetModal,
+    openDrawingSheet: (saved) => openDrawingSheetModal(saved && saved.cfg ? saved : undefined),
+    getSavedSheets: savedSheets,
+    openSavedSheet: (id) => { const sh = savedSheets().find(x => x.id === id || x.name === id); if (sh) openDrawingSheetModal(sh); return !!sh; },
     closeDrawingSheet: closeSheetModal,
     openShareLan: openShareLanModal,
     closeShareLan: closeShareModal,
