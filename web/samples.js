@@ -33,9 +33,9 @@
     },
     {
       id: 'polypipe-manifold',
-      title: 'PolyPipe Tubular Manifold',
+      title: 'PolyPipe Showcase',
       badge: 'Tubular Sweep Modeling',
-      summary: 'Hollow PolyPipe branches, elbows & U-bends with mounting flanges and a collector block. PolyPipe by Eldon Brown, WA0UWH.',
+      summary: "A gallery of 8 PolyPipe examples inspired by Eldon's PolyPipeX demos: hollow manifold, twisted ribbon, helical coil, twisted hex column, square & round U-bends, S-bend, wire bundles, and O-ring groove / part-edge details. PolyPipe by Eldon Brown, WA0UWH.",
       file: 'samples/polypipe-manifold.chipcad.json.gz',
       thumb: 'samples/polypipe-manifold.png',
       credit: 'PolyPipe by Eldon Brown, WA0UWH',
