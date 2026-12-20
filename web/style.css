@@ -3197,24 +3197,44 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc112-tree-btn:hover { 
 /* CC-133: PolyPipe pop-up docks upper-left like the other tool pop-ups (was right: 12px). */
 .pp-panel {
   position: absolute; top: 14px; left: 14px; right: auto; z-index: 60;
-  width: 292px; max-width: calc(100% - 24px); max-height: calc(100% - 24px);
+  width: 292px; max-width: calc(100% - 24px); max-height: calc(100% - 28px);
   overflow-y: auto; overflow-x: hidden;
   background: var(--panel); color: var(--text);
   border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
-  padding: 10px 12px 12px; font-size: 12px;
+  padding: 8px 11px 10px; font-size: 12px;
 }
 .pp-panel.hidden { display: none; }
-.pp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.pp-ico { display: inline-flex; width: 24px; height: 24px; color: var(--accent); }
-.pp-ico svg { width: 24px; height: 24px; }
+.pp-head { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+.pp-ico { display: inline-flex; width: 22px; height: 22px; color: var(--accent); }
+.pp-ico svg { width: 22px; height: 22px; }
 .pp-titles { flex: 1; min-width: 0; }
-.pp-title { font-weight: 700; font-size: 14px; }
-.pp-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pp-x { border: 0; background: transparent; color: var(--muted); font-size: 18px; cursor: pointer; line-height: 1; padding: 2px 4px; }
-.pp-sec { border-top: 1px solid var(--border); padding: 6px 0 4px; }
-.pp-sec-h { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 4px; }
-.pp-path-info { font-size: 11.5px; margin-bottom: 5px; }
-.pp-samples, .pp-shapes, .pp-seg, .pp-row2 { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
+.pp-title { font-weight: 700; font-size: 13.5px; line-height: 1.2; }
+.pp-sub { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pp-x { border: 0; background: transparent; color: var(--muted); font-size: 18px; cursor: pointer; line-height: 1; padding: 1px 4px; }
+.pp-sec { border-top: 1px solid var(--border); padding: 5px 0 3px; }
+.pp-sec-h { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 3px; }
+.pp-path-info { font-size: 11px; margin-bottom: 4px; }
+.pp-samples, .pp-shapes, .pp-seg, .pp-row2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
+.pp-row2 { margin-bottom: 1px; }
+.pp-check-inline { margin: 0 0 0 auto !important; font-size: 11.5px; }
+.pp-inline-checks { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pp-inline-checks .pp-check { margin: 1px 0; font-size: 11.5px; }
+.pp-subgrid { margin-top: 4px; }
+.pp-twisty-sec { padding: 3px 0; }
+.pp-twisty {
+  display: flex; align-items: center; gap: 5px; width: 100%;
+  border: 0; background: transparent; color: var(--text);
+  padding: 4px 2px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  border-radius: 5px; text-align: left;
+}
+.pp-twisty:hover { background: var(--panel-alt); }
+.pp-tw-arr { width: 11px; text-align: center; color: var(--muted); font-size: 11px; flex-shrink: 0; }
+.pp-tw-lbl { flex: 1; min-width: 0; }
+.pp-tw-badge {
+  font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); white-space: nowrap;
+}
+.pp-tw-body { padding: 3px 0 5px 14px; }
 .pp-samples button, .pp-shapes button, .pp-seg button, .pp-mini {
   border: 1px solid var(--border); background: var(--panel-alt); color: var(--text);
   border-radius: 6px; padding: 3px 7px; font-size: 11.5px; cursor: pointer;

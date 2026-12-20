@@ -26,6 +26,7 @@
     stations: false, station_count: 9,
     mode: 'new', target: null,
     edit: null,        // CC-133: { partId, legacy, note } while editing a PolyPipe from History
+    sec: { hollow: false, orient: false, trim: false }, // CC-133: collapsible twisties
   };
 
   let panel = null, group = null, raf = 0, downPt = null;
@@ -462,9 +463,35 @@
 
   let lastInfo = { stations: 0, length: 0, tris: 0, error: null };
 
+  let hiddenEditPart = null; // { id, meshVis, edgesVis }
+  function restoreEditPartVisibility() {
+    if (!hiddenEditPart) return;
+    const pm = C().getPartMeshes ? C().getPartMeshes() : null;
+    const en = pm && pm.get ? pm.get(hiddenEditPart.id) : null;
+    if (en) {
+      if (en.mesh) en.mesh.visible = hiddenEditPart.meshVis;
+      if (en.edges) en.edges.visible = hiddenEditPart.edgesVis;
+    }
+    hiddenEditPart = null;
+  }
+  function syncEditPartVisibility() {
+    const want = (state.open && state.edit && state.edit.partId) ? state.edit.partId : null;
+    if (!want) { restoreEditPartVisibility(); return; }
+    if (hiddenEditPart && hiddenEditPart.id !== want) restoreEditPartVisibility();
+    const pm = C().getPartMeshes ? C().getPartMeshes() : null;
+    const en = pm && pm.get ? pm.get(want) : null;
+    if (!en) return;
+    if (!hiddenEditPart) {
+      hiddenEditPart = { id: want, meshVis: en.mesh ? en.mesh.visible : true, edgesVis: en.edges ? en.edges.visible : true };
+    }
+    if (en.mesh) en.mesh.visible = false;
+    if (en.edges) en.edges.visible = false;
+  }
+
   function updatePreview() {
     const T = THREE();
     if (!state.open || !T) { clearGroup(); return; }
+    syncEditPartVisibility();
     const g = ensureGroup();
     if (!g) return;
     clearGroup();
@@ -610,14 +637,84 @@
     return list.some(s => dist(s.a, seg.a) < tol || dist(s.b, seg.a) < tol || dist(s.a, seg.b) < tol || dist(s.b, seg.b) < tol);
   }
 
+  function partIdFromKey(key) {
+    if (typeof key !== 'string' || !key.startsWith('p:')) return null;
+    const j = key.indexOf(':', 2);
+    return j > 2 ? key.slice(2, j) : null;
+  }
+
+  // CC-133: Automatic tangent-chain expansion along smooth curved/twisted part edges.
+  // Walks forward from seedSeg.b and backward from seedSeg.a across same-part segments,
+  // continuing while there is a unique smooth continuation (turning angle <= maxAngleDeg).
+  function expandTangentChain(seedSeg, allPartSegs, maxAngleDeg = 28) {
+    if (!seedSeg || !allPartSegs || !allPartSegs.length) return seedSeg ? [seedSeg] : [];
+    const pid = seedSeg.partId || partIdFromKey(seedSeg.key);
+    const pool = pid
+      ? allPartSegs.filter(s => (s.partId || partIdFromKey(s.key)) === pid && dist(s.a, s.b) > 1e-6)
+      : allPartSegs.filter(s => dist(s.a, s.b) > 1e-6);
+    if (pool.length <= 1) return [seedSeg];
+    const cosMin = Math.cos(maxAngleDeg * Math.PI / 180);
+    const tol = 1e-3;
+    const used = new Array(pool.length).fill(false);
+    const seedIdx = pool.findIndex(s => sameSeg(s, seedSeg));
+    if (seedIdx >= 0) used[seedIdx] = true;
+
+    const walk = (startPt, startDir, stopPt) => {
+      const added = [];
+      let pt = startPt;
+      let dir = startDir;
+      if (!dir) return added;
+      for (let step = 0; step < pool.length; step++) {
+        const smooth = [];
+        for (let i = 0; i < pool.length; i++) {
+          if (used[i]) continue;
+          const s = pool[i];
+          let nextPt = null;
+          if (dist(s.a, pt) < tol) nextPt = s.b;
+          else if (dist(s.b, pt) < tol) nextPt = s.a;
+          else continue;
+          const d = unit(sub(nextPt, pt));
+          if (!d) continue;
+          const c = dot(dir, d);
+          if (c >= cosMin) smooth.push({ i, s, nextPt, d, c });
+        }
+        // Stop cleanly at sharp corners (0 smooth) or T-junctions with competing smooth branches (>1).
+        if (smooth.length !== 1) break;
+        const pick = smooth[0];
+        used[pick.i] = true;
+        added.push(pick.s);
+        pt = pick.nextPt;
+        dir = pick.d;
+        if (stopPt && dist(pt, stopPt) < tol) break;
+      }
+      return added;
+    };
+
+    const fwdDir = unit(sub(seedSeg.b, seedSeg.a));
+    const bwdDir = unit(sub(seedSeg.a, seedSeg.b));
+    const fwd = walk(seedSeg.b, fwdDir, seedSeg.a);
+    const closedLoop = fwd.length > 0 && (dist(fwd[fwd.length - 1].a, seedSeg.a) < tol || dist(fwd[fwd.length - 1].b, seedSeg.a) < tol);
+    const bwd = closedLoop ? [] : walk(seedSeg.a, bwdDir, seedSeg.b);
+    return [...bwd.reverse(), seedSeg, ...fwd];
+  }
+
   function toggleSegment(seg) {
+    const pid = seg.partId || partIdFromKey(seg.key);
+    const groupSegs = pid ? expandTangentChain(seg, candidateSegments(), 28) : [seg];
     const i = state.segs.findIndex(s => sameSeg(s, seg));
-    if (i >= 0) state.segs.splice(i, 1);
-    else if (state.sample) { state.segs = [seg]; }
-    // CC-133: clicking an edge that does not touch the current path starts a NEW path on that edge
-    // instead of appending a disconnected segment that the chain would ignore (path "jumping back").
-    else if (state.segs.length && !segConnected(seg, state.segs)) { state.segs = [seg]; }
-    else state.segs.push(seg);
+    if (i >= 0) {
+      state.segs = state.segs.filter(s => !groupSegs.some(g => sameSeg(s, g)));
+    } else if (state.sample) {
+      state.segs = groupSegs.slice();
+    } else if (state.segs.length && !groupSegs.some(g => segConnected(g, state.segs))) {
+      // CC-133: clicking an edge that does not touch the current path starts a NEW path on that edge
+      // instead of appending a disconnected segment that the chain would ignore (path "jumping back").
+      state.segs = groupSegs.slice();
+    } else {
+      for (const g of groupSegs) {
+        if (!state.segs.some(s => sameSeg(s, g))) state.segs.push(g);
+      }
+    }
     state.sample = null;
     const ch = chainSegments(state.segs);
     state.path = ch.path; state.closed = ch.closed;
@@ -626,13 +723,9 @@
   }
 
   function useSelectedEdges() {
-    const sel = C().getSelection ? C().getSelection() : null;
-    const edges = (sel && sel.edges) || [];
-    if (!edges.length) { toast('Select one or more part edges first, or click edges in the view', true); return; }
-    state.segs = edges.map((e, i) => ({ a: [e.a.x, e.a.y, e.a.z], b: [e.b.x, e.b.y, e.b.z], key: 'sel:' + i }));
-    state.sample = null;
-    const ch = chainSegments(state.segs);
-    state.path = ch.path; state.closed = ch.closed;
+    const segs = selectionSegments();
+    if (!segs.length) { toast('Select one or more part edges first, or click edges in the view', true); return; }
+    const ch = loadSegments(segs);
     syncPathInfo(ch.unused || 0);
     schedulePreview();
   }
@@ -688,7 +781,10 @@
 
   function partsOptions() {
     const st = C().getState ? C().getState() : null;
-    const parts = (st && st.parts) || [];
+    let parts = (st && st.parts) || [];
+    if (state.edit && (!state.edit.rec || !state.edit.rec.before)) {
+      parts = parts.filter(p => p.id !== state.edit.partId);
+    }
     if (!state.target || !parts.some(p => p.id === state.target)) {
       const sel = C().getSelectedPartId ? C().getSelectedPartId() : null;
       state.target = (sel && parts.some(p => p.id === sel)) ? sel : (parts[0] ? parts[0].id : null);
@@ -696,68 +792,94 @@
     return parts.map(p => `<option value="${esc(p.id)}" ${p.id === state.target ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
   }
 
+  function twistyBadges() {
+    const hBadge = state.hollow ? (fmtNum(state.wall) + ' ' + unitLbl() + (state.wall_outside ? ' out' : ' in')) : '';
+    const oParts = [];
+    if (Math.abs(state.twist_turns) > 1e-6) oParts.push(state.twist_turns + 't');
+    if (Math.abs(state.rotate_deg) > 1e-6) oParts.push(state.rotate_deg + '\u00b0');
+    if (Math.abs(state.offset_x) > 1e-6 || Math.abs(state.offset_y) > 1e-6) oParts.push('offset');
+    const tParts = [];
+    if (Math.abs(state.trim_from) > 1e-6 || Math.abs(state.trim_to - 100) > 1e-6) tParts.push(state.trim_from + '\u2013' + state.trim_to + '%');
+    if (Math.abs(state.extend_start) > 1e-6 || Math.abs(state.extend_end) > 1e-6) tParts.push('ends');
+    return { hollow: hBadge, orient: oParts.join(' \u00b7 '), trim: tParts.join(' \u00b7 ') };
+  }
+
+  function twistyHead(key, label, badge) {
+    const open = !!state.sec[key];
+    return '<button type="button" class="pp-twisty' + (open ? ' open' : '') + '" data-twisty="' + key + '" aria-expanded="' + open + '">' +
+      '<span class="pp-tw-arr">' + (open ? '\u25be' : '\u25b8') + '</span>' +
+      '<span class="pp-tw-lbl">' + label + '</span>' +
+      (badge ? '<span class="pp-tw-badge">' + esc(badge) + '</span>' : '') +
+      '</button>';
+  }
+
   function renderPanel() {
     if (!panel) return;
     const shapes = [['circle', 'Circle'], ['arc', 'Arc'], ['polygon', 'Polygon / Star'], ['rectangle', 'Rectangle'], ['slot', 'Slot'], ['round_over', 'Round-over']];
-    panel.innerHTML = `
-      <div class="pp-head hud-title">
-        <span class="pp-ico">${ICON}</span>
-        <div class="pp-titles"><div class="pp-title">${state.edit ? 'Edit PolyPipe' : 'PolyPipe'}</div><div class="pp-sub" title="${esc(CREDIT)}">${esc(CREDIT)}</div></div>
-        <button type="button" class="pp-x" title="Close (Esc)" aria-label="Close">\u00d7</button>
-      </div>
-      ${state.edit ? `<div class="pp-edit-note">${esc(state.edit.note || ('Editing ' + (state.edit.name || 'PolyPipe') + ' — change settings, then Update PolyPipe'))}</div>` : ''}
-      <div class="pp-sec">
-        <div class="pp-sec-h">Path</div>
-        <div class="pp-path-info"></div>
-        <div class="pp-samples">
-          <button type="button" data-sample="straight">Straight</button>
-          <button type="button" data-sample="elbow">90\u00b0 Elbow</button>
-          <button type="button" data-sample="ubend">U-Bend</button>
-          <button type="button" data-sample="helix">Helix</button>
-        </div>
-        <div class="pp-row2">
-          <button type="button" class="pp-mini" data-act="use-sel">Use selected edges</button>
-          <button type="button" class="pp-mini" data-act="clear-path">Clear path</button>
-        </div>
-        <label class="pp-check"><input type="checkbox" data-top="reverse" ${state.reverse ? 'checked' : ''}> Reverse path direction</label>
-      </div>
-      <div class="pp-sec">
-        <div class="pp-sec-h">Profile shape</div>
-        <div class="pp-shapes">${shapes.map(([k, n]) => `<button type="button" data-shape="${k}" class="${state.profile.shape === k ? 'active' : ''}">${n}</button>`).join('')}</div>
-        <div class="pp-grid">${profileFields()}</div>
-      </div>
-      <div class="pp-sec">
-        <div class="pp-sec-h">Pipe</div>
-        <label class="pp-check"><input type="checkbox" data-top="hollow" ${state.hollow ? 'checked' : ''}> Hollow</label>
-        ${state.hollow ? `<div class="pp-grid">${lenField('wall', 'Wall thickness', state.wall)}</div>
-        <div class="pp-seg"><button type="button" data-wall="in" class="${!state.wall_outside ? 'active' : ''}">Wall inside</button><button type="button" data-wall="out" class="${state.wall_outside ? 'active' : ''}">Wall outside</button></div>` : ''}
-        <div class="pp-grid">${numField('rotate_deg', 'Rotate \u00b0', state.rotate_deg, 'step="5"')}${lenField('offset_x', 'Offset X', state.offset_x, { signed: true })}${lenField('offset_y', 'Offset Y', state.offset_y, { signed: true })}${numField('twist_turns', 'Twist (turns)', state.twist_turns, 'step="0.25"')}</div>
-      </div>
-      <div class="pp-sec">
-        <div class="pp-sec-h">Path trim &amp; ends</div>
-        <div class="pp-grid">${numField('trim_from', 'From %', state.trim_from, 'min="0" max="100" step="1"')}${numField('trim_to', 'To %', state.trim_to, 'min="0" max="100" step="1"')}${lenField('extend_start', 'Start end (+ext / \u2212short)', state.extend_start, { signed: true })}${lenField('extend_end', 'End end (+ext / \u2212short)', state.extend_end, { signed: true })}</div>
-        <label class="pp-check"><input type="checkbox" data-top="stations" ${state.stations ? 'checked' : ''}> Show profile stations</label>
-        ${state.stations ? `<div class="pp-grid">${numField('station_count', 'Stations', state.station_count, 'min="2" max="40" step="1"')}</div>` : ''}
-      </div>
-      <div class="pp-sec">
-        <div class="pp-sec-h">Result</div>
-        <div class="pp-seg pp-modes">
-          <button type="button" data-mode="new" class="${state.mode === 'new' ? 'active' : ''}">New Part</button>
-          <button type="button" data-mode="add" class="${state.mode === 'add' ? 'active' : ''}">Add</button>
-          <button type="button" data-mode="remove" class="${state.mode === 'remove' ? 'active' : ''}">Remove</button>
-          <button type="button" data-mode="intersect" class="${state.mode === 'intersect' ? 'active' : ''}">Intersect</button>
-        </div>
-        ${state.mode !== 'new' ? `<label class="pp-field pp-target"><span>Target part</span><select data-target>${partsOptions()}</select></label>` : ''}
-      </div>
-      <div class="pp-status"></div>
-      <div class="pp-actions">
-        <button type="button" class="pp-btn" data-act="cancel">Cancel</button>
-        <button type="button" class="pp-btn pp-primary" data-act="create">${state.edit ? 'Update PolyPipe' : 'Create PolyPipe'}</button>
-      </div>`;
+    const badges = twistyBadges();
+    const showHollowBody = state.sec.hollow || state.hollow;
+    const editNote = state.edit ? ('<div class="pp-edit-note">' + esc(state.edit.note || ('Editing ' + (state.edit.name || 'PolyPipe') + ' \u2014 adjust settings, then Update PolyPipe')) + '</div>') : '';
+    const shapesHtml = shapes.map(([k, n]) => '<button type="button" data-shape="' + k + '" class="' + (state.profile.shape === k ? 'active' : '') + '">' + n + '</button>').join('');
+    panel.innerHTML =
+      '<div class="pp-head hud-title">' +
+        '<span class="pp-ico">' + ICON + '</span>' +
+        '<div class="pp-titles"><div class="pp-title">' + (state.edit ? 'Edit PolyPipe' : 'PolyPipe') + '</div><div class="pp-sub" title="' + esc(CREDIT) + '">' + esc(CREDIT) + '</div></div>' +
+        '<button type="button" class="pp-x" title="Close (Esc)" aria-label="Close">\u00d7</button>' +
+      '</div>' +
+      editNote +
+      '<div class="pp-sec">' +
+        '<div class="pp-sec-h">Path</div>' +
+        '<div class="pp-path-info"></div>' +
+        '<div class="pp-samples">' +
+          '<button type="button" data-sample="straight">Straight</button>' +
+          '<button type="button" data-sample="elbow">90\u00b0 Elbow</button>' +
+          '<button type="button" data-sample="ubend">U-Bend</button>' +
+          '<button type="button" data-sample="helix">Helix</button>' +
+        '</div>' +
+        '<div class="pp-row2">' +
+          '<button type="button" class="pp-mini" data-act="use-sel">Use selected</button>' +
+          '<button type="button" class="pp-mini" data-act="clear-path">Clear</button>' +
+          '<label class="pp-check pp-check-inline"><input type="checkbox" data-top="reverse"' + (state.reverse ? ' checked' : '') + '> Reverse</label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pp-sec">' +
+        '<div class="pp-sec-h">Profile shape</div>' +
+        '<div class="pp-shapes">' + shapesHtml + '</div>' +
+        '<div class="pp-grid">' + profileFields() + '</div>' +
+      '</div>' +
+      '<div class="pp-sec pp-toggles-sec">' +
+        '<div class="pp-inline-checks">' +
+          '<label class="pp-check"><input type="checkbox" data-top="hollow"' + (state.hollow ? ' checked' : '') + '> Hollow</label>' +
+          '<label class="pp-check"><input type="checkbox" data-top="stations"' + (state.stations ? ' checked' : '') + '> Show profile stations</label>' +
+        '</div>' +
+        (state.stations ? '<div class="pp-grid pp-subgrid">' + numField('station_count', 'Stations', state.station_count, 'min="2" max="40" step="1"') + '</div>' : '') +
+      '</div>' +
+      '<div class="pp-sec pp-twisty-sec">' +
+        twistyHead('hollow', 'Hollow / Wall', badges.hollow) +
+        (showHollowBody ? '<div class="pp-tw-body"><div class="pp-grid">' + lenField('wall', 'Wall thickness', state.wall) + '</div><div class="pp-seg"><button type="button" data-wall="in" class="' + (!state.wall_outside ? 'active' : '') + '">Wall inside</button><button type="button" data-wall="out" class="' + (state.wall_outside ? 'active' : '') + '">Wall outside</button></div></div>' : '') +
+        twistyHead('orient', 'Twist &amp; Rotate', badges.orient) +
+        (state.sec.orient ? '<div class="pp-tw-body"><div class="pp-grid">' + numField('rotate_deg', 'Rotate \u00b0', state.rotate_deg, 'step="5"') + numField('twist_turns', 'Twist (turns)', state.twist_turns, 'step="0.25"') + lenField('offset_x', 'Offset X', state.offset_x, { signed: true }) + lenField('offset_y', 'Offset Y', state.offset_y, { signed: true }) + '</div></div>' : '') +
+        twistyHead('trim', 'Trim / Extend Ends', badges.trim) +
+        (state.sec.trim ? '<div class="pp-tw-body"><div class="pp-grid">' + numField('trim_from', 'From %', state.trim_from, 'min="0" max="100" step="1"') + numField('trim_to', 'To %', state.trim_to, 'min="0" max="100" step="1"') + lenField('extend_start', 'Start (+ext/\u2212short)', state.extend_start, { signed: true }) + lenField('extend_end', 'End (+ext/\u2212short)', state.extend_end, { signed: true }) + '</div></div>' : '') +
+      '</div>' +
+      '<div class="pp-sec">' +
+        '<div class="pp-sec-h">Result</div>' +
+        '<div class="pp-seg pp-modes">' +
+          '<button type="button" data-mode="new" class="' + (state.mode === 'new' ? 'active' : '') + '">New Part</button>' +
+          '<button type="button" data-mode="add" class="' + (state.mode === 'add' ? 'active' : '') + '">Add</button>' +
+          '<button type="button" data-mode="remove" class="' + (state.mode === 'remove' ? 'active' : '') + '">Remove</button>' +
+          '<button type="button" data-mode="intersect" class="' + (state.mode === 'intersect' ? 'active' : '') + '">Intersect</button>' +
+        '</div>' +
+        (state.mode !== 'new' ? '<label class="pp-field pp-target"><span>Target part</span><select data-target>' + partsOptions() + '</select></label>' : '') +
+      '</div>' +
+      '<div class="pp-status"></div>' +
+      '<div class="pp-actions">' +
+        '<button type="button" class="pp-btn" data-act="cancel">Cancel</button>' +
+        '<button type="button" class="pp-btn pp-primary" data-act="create">' + (state.edit ? 'Update PolyPipe' : 'Create PolyPipe') + '</button>' +
+      '</div>';
     syncPathInfo(0);
     updatePreview();
   }
-
   function refreshProfileFields() { renderPanel(); }
 
   function onPanelInput(e) {
@@ -803,6 +925,7 @@
       if (t.dataset.chk === 'flat_end') renderPanel(); else schedulePreview();
     } else if (t.dataset.top) {
       state[t.dataset.top] = t.checked;
+      if (t.dataset.top === 'hollow') state.sec.hollow = t.checked;
       if (t.dataset.top === 'hollow' || t.dataset.top === 'stations') renderPanel(); else schedulePreview();
     }
   }
@@ -817,6 +940,7 @@
     if (b.dataset.sample) { setSample(b.dataset.sample); return; }
     if (b.dataset.shape) { state.profile.shape = b.dataset.shape; refreshProfileFields(); return; }
     if (b.dataset.wall) { state.wall_outside = b.dataset.wall === 'out'; renderPanel(); return; }
+    if (b.dataset.twisty) { const k = b.dataset.twisty; state.sec[k] = !state.sec[k]; if (k === 'hollow' && !state.sec.hollow) state.hollow = false; renderPanel(); return; }
     if (b.dataset.mode) { state.mode = b.dataset.mode; renderPanel(); return; }
   }
 
@@ -907,7 +1031,15 @@
   function selectionSegments() {
     const sel = C().getSelection ? C().getSelection() : null;
     const edges = (sel && sel.edges) || [];
-    return edges.filter(e => e && e.a && e.b).map((e, i) => ({ a: [e.a.x, e.a.y, e.a.z], b: [e.b.x, e.b.y, e.b.z], key: 'sel:' + i }));
+    const raw = edges.filter(e => e && e.a && e.b).map((e, i) => {
+      const pid = e.partId || (sel && sel.partId) || null;
+      return { a: [e.a.x, e.a.y, e.a.z], b: [e.b.x, e.b.y, e.b.z], partId: pid, key: pid ? ('p:' + pid + ':sel' + i) : ('sel:' + i) };
+    });
+    if (raw.length === 1 && raw[0].partId) {
+      const expanded = expandTangentChain(raw[0], candidateSegments(), 28);
+      if (expanded.length > 1) return expanded;
+    }
+    return raw;
   }
 
   // CC-133: load segments as THE path, replacing anything left over from before.
@@ -937,9 +1069,18 @@
     state.open = true;
     panel.classList.remove('hidden');
     const forced = pendingSegs; pendingSegs = null;
-    if (!openingEdit) state.edit = null;
+    if (!openingEdit) {
+      state.edit = null;
+      state.sec = { hollow: false, orient: false, trim: false };
+      restoreEditPartVisibility();
+    }
     openingEdit = false;
-    if (state.edit) { renderPanel(); try { C().setHint('Edit PolyPipe: adjust the path / profile, then Update PolyPipe (Esc cancels)'); } catch (_) {} return; }
+    if (state.edit) {
+      syncEditPartVisibility();
+      renderPanel();
+      try { C().setHint('Edit PolyPipe: adjust the path / profile, then Update PolyPipe (Esc cancels)'); } catch (_) {}
+      return;
+    }
     const selSegs = forced || selectionSegments();
     if (selSegs.length) {
       // A current selection always wins over a stale previous path.
@@ -956,6 +1097,8 @@
 
   function close() {
     state.open = false;
+    state.edit = null;
+    restoreEditPartVisibility();
     if (panel) panel.classList.add('hidden');
     clearGroup();
   }
@@ -1038,9 +1181,15 @@
     if (rec && rec.req) {
       applyReqToState(rec.req);
       state.edit = { partId, legacy: false, name: part.name, rec: clone(rec) };
+      state.sec = {
+        hollow: !!state.hollow,
+        orient: Math.abs(state.rotate_deg) > 1e-6 || Math.abs(state.offset_x) > 1e-6 || Math.abs(state.offset_y) > 1e-6 || Math.abs(state.twist_turns) > 1e-6,
+        trim: Math.abs(state.trim_from) > 1e-6 || Math.abs(state.trim_to - 100) > 1e-6 || Math.abs(state.extend_start) > 1e-6 || Math.abs(state.extend_end) > 1e-6,
+      };
     } else {
       clearPathState();
       state.mode = 'new';
+      state.sec = { hollow: false, orient: false, trim: false };
       state.edit = { partId, legacy: true, name: part.name,
         note: 'This PolyPipe was made before its settings were saved. Click its path edges and set the profile, then Update PolyPipe to rebuild it.' };
     }
@@ -1069,14 +1218,25 @@
       if (ed.legacy) { body.mode = 'new'; body.target_part_id = null; }
       const bool = isBoolMode(body.mode);
       let newBefore = null;
+      let destPartId = ed.partId;
+      let dropOldNewPart = false;
       if (bool) {
-        if (!rec || !rec.before) throw new Error('the original target part was not saved for this PolyPipe');
-        if (!(orig.parts || []).some(p => p.id === ed.partId)) throw new Error('target missing');
-        const bp = clone(orig);
-        bp.parts[bp.parts.findIndex(p => p.id === ed.partId)] = clone(rec.before);
-        newBefore = clone(rec.before);
-        await postJson('/api/project/load', bp);
-        loadedBase = true;
+        if (rec && rec.before) {
+          if (!(orig.parts || []).some(p => p.id === ed.partId)) throw new Error('target missing');
+          const bp = clone(orig);
+          bp.parts[bp.parts.findIndex(p => p.id === ed.partId)] = clone(rec.before);
+          newBefore = clone(rec.before);
+          await postJson('/api/project/load', bp);
+          loadedBase = true;
+        } else if (body.target_part_id && body.target_part_id !== ed.partId) {
+          const tPart = (orig.parts || []).find(p => p.id === body.target_part_id);
+          if (!tPart) throw new Error('Choose a valid target part');
+          destPartId = tPart.id;
+          newBefore = clone(tPart);
+          dropOldNewPart = true;
+        } else {
+          throw new Error('Choose a target part for Add / Remove / Intersect');
+        }
       }
       body.name = target.name;
       const mk = await postJson('/api/parts/polypipe', body);
@@ -1085,20 +1245,21 @@
       const newRec = (after.parts || []).find(p => p.id === mk.id);
       if (!newRec) throw new Error('rebuild produced no part');
       const newBase = clone(newRec.base);
-      if (madeScratch && !bool) { await postJson('/api/undo'); madeScratch = false; }
-      if (bool) {
-        await postJson('/api/undo'); madeScratch = false;   // undo scratch boolean
-        await postJson('/api/undo'); loadedBase = false;    // undo load of build base
-      }
+      if (madeScratch) { await postJson('/api/undo'); madeScratch = false; }
+      if (loadedBase) { await postJson('/api/undo'); loadedBase = false; }
       const finalProj = clone(orig);
-      const fi = finalProj.parts.findIndex(p => p.id === ed.partId);
+      const fi = finalProj.parts.findIndex(p => p.id === destPartId);
+      if (fi < 0) throw new Error('Target part missing');
       finalProj.parts[fi].base = newBase;
+      if (dropOldNewPart) finalProj.parts = finalProj.parts.filter(p => p.id !== ed.partId);
       if (!finalProj.scene_meta || typeof finalProj.scene_meta !== 'object') finalProj.scene_meta = {};
       const map = { ...metaMap(finalProj) };
-      map[ed.partId] = { req: clone(body), partId: ed.partId, mode: bool ? String(body.mode).toLowerCase() : 'new', before: newBefore };
+      if (dropOldNewPart) delete map[ed.partId];
+      map[destPartId] = { req: clone(body), partId: destPartId, mode: bool ? String(body.mode).toLowerCase() : 'new', before: newBefore };
       finalProj.scene_meta[META_KEY] = map;
+      restoreEditPartVisibility();
       const loaded = await postJson('/api/project/load', finalProj);
-      try { C().applyState(loaded.state || loaded); } catch (_) {}
+      try { C().applyState(loaded.state || loaded, destPartId); } catch (_) {}
       toast('PolyPipe updated');
       state.edit = null;
       clearPathState();
@@ -1322,7 +1483,7 @@
     const controls = C().controls;
     if (controls && controls.addEventListener) controls.addEventListener('change', () => { if (state.open) scaleMarkers(); });
     window.ChipCADPolyPipe = {
-      open, close, create, setSample, useSelectedEdges, openFromSelection, openEdit,
+      open, close, create, setSample, useSelectedEdges, openFromSelection, openEdit, isPolyPipePart, canEditPart: isPolyPipePart, expandTangentChain,
       getState: () => JSON.parse(JSON.stringify({ ...state, preview: lastInfo, previewChildren: group ? group.children.length : 0 })),
       set: (patch) => { Object.assign(state, patch || {}); if (patch && patch.profile) state.profile = { ...state.profile, ...patch.profile }; if (state.open) renderPanel(); },
       requestBody,
