@@ -5584,6 +5584,7 @@ function refreshPlacedDimAnchors() {
     if (!part) { if (!d.mode) d.mode = 'reference'; continue; }
     if (!d.mode) d.mode = 'driving';
     if (!d.a1n || !d.a2n) { anchorDimToPart(d); if (partHasRotation(part)) d.oriented = true; continue; }
+    if (d.paramName) continue; // CC-138: parameter-bound dims keep the endpoints written by the parametric rebuild
     if (d.oriented || partHasRotation(part)) continue; // rotated part: dims follow rigid transforms, not the world AABB
     const prevMesh = window.ChipCADHistory?.previewMeshFor?.(part.id);
     const boxPart = (prevMesh && prevMesh.bbox_min && prevMesh.bbox_max) ? prevMesh : part;
@@ -6058,10 +6059,14 @@ function openDimContextMenu(x, y, rec) {
 
 async function applyDimEditValue(rec, targetMm) {
   if (rec.kind === 'placed') {
-    if (placedDims.includes(rec.ref)) {
-      if (dimModeOf(rec.ref) === 'reference') return;
-      if (rec.ref.radial) await applyRadialDimensionEdit(rec.ref, targetMm);
-      else await applyDrivingDimension(rec.ref, targetMm);
+    const ref = placedDims.includes(rec.ref)
+      ? rec.ref
+      : (rec.ref?.id ? placedDims.find(x => x.id === rec.ref.id) : null);
+    if (ref) {
+      rec.ref = ref;
+      if (dimModeOf(ref) === 'reference') return;
+      if (ref.radial) await applyRadialDimensionEdit(ref, targetMm);
+      else await applyDrivingDimension(ref, targetMm);
     }
   } else {
     await applyLiveDimEdit(rec.partId, rec.axis, targetMm);
@@ -6282,6 +6287,11 @@ function syncDimAfterDrive(d, edgeDir, targetMm) {
 
 async function applyDrivingDimension(d, targetMm) {
   if (d.mode === 'reference') { showToast('Reference dimension is read-only.', true); return; }
+  // CC-138: dimension pills bound to a global parameter drive the parametric rebuild.
+  if (d.paramName && window.ChipCADParametric?.driveDimension) {
+    await window.ChipCADParametric.driveDimension(d, targetMm);
+    return;
+  }
   const part = appState?.parts.find(p => p.id === d.partId);
   if (!part) return;
   const curLen = d.p1.distanceTo(d.p2);
@@ -6296,6 +6306,12 @@ async function applyDrivingDimension(d, targetMm) {
       const i = AXIS_IDX[axis];
       const key = axis === 'x' ? 'width' : axis === 'y' ? 'depth' : 'height';
       const bboxLen = part.bbox_max[i] - part.bbox_min[i];
+      // CC-138 safety guard: a dimension whose anchors span beyond this single part's bounding box
+      // (e.g. a cabinet-wide width pinned to one side panel) must not overwrite that panel's size.
+      if (Array.isArray(d.a1n) && Array.isArray(d.a2n) && Math.abs((d.a2n[i] ?? 0) - (d.a1n[i] ?? 0)) > 1.01) {
+        showToast('This dimension spans beyond its part, so it is treated as a reference dimension.', true);
+        return;
+      }
       if (Math.abs(bboxLen - curLen) < 0.01) nb[key] = nb[key] + delta;
       else nb[key] = targetMm;
       if (nb[key] < 0.1) { showToast('That size is too small.', true); return; }
@@ -10260,7 +10276,8 @@ function applyState(state, focusPartId = null) {
   if (window.ChipCADHistory) window.ChipCADHistory.clearRollback(false);
   const prevDimParts = snapshotPartsForDims();
   appState = state;
-  if (Array.isArray(appState?.scene_meta?.placedDims) && !(dimEditRec && dimEditRec.editing) && (placedDims.length === 0 || prevDimParts.size === 0)) {
+  const parametricDims = !!appState?.scene_meta?.v014?.parametricBindings;
+  if (Array.isArray(appState?.scene_meta?.placedDims) && !(dimEditRec && dimEditRec.editing) && (placedDims.length === 0 || prevDimParts.size === 0 || parametricDims)) {
     hydratePlacedDims(appState.scene_meta.placedDims);
   } else {
     reconcileDimsForParts(prevDimParts);
@@ -11452,30 +11469,45 @@ function serializePlacedDims() {
     radialMode: d.radialMode || null,
     normal: d.normal ? [d.normal.x, d.normal.y, d.normal.z] : null,
     leaderEnd: d.leaderEnd ? [d.leaderEnd.x, d.leaderEnd.y, d.leaderEnd.z] : null,
+    ...(d.paramName ? { paramName: d.paramName } : {}),
   }));
 }
 
 function hydratePlacedDims(arr) {
   if (!Array.isArray(arr)) return;
+  const existingById = new Map();
+  for (const prev of placedDims) {
+    if (prev && prev.id && !existingById.has(prev.id)) existingById.set(prev.id, prev);
+  }
+  const usedIds = new Set();
   placedDims = arr.filter(x => x && Array.isArray(x.p1) && Array.isArray(x.p2)).map(x => {
-    const d = {
-      id: x.id || ('dim_' + (nextLocalId++)),
-      partId: x.partId || null,
-      label: x.label || null,
-      mode: x.mode === 'reference' ? 'reference' : (x.mode === 'driving' ? 'driving' : (x.partId ? 'driving' : 'reference')),
-      p1: new THREE.Vector3(x.p1[0], x.p1[1], x.p1[2]),
-      p2: new THREE.Vector3(x.p2[0], x.p2[1], x.p2[2]),
-      a1n: Array.isArray(x.a1n) && x.a1n.length === 3 ? [...x.a1n] : null,
-      a2n: Array.isArray(x.a2n) && x.a2n.length === 3 ? [...x.a2n] : null,
-      leaderN: Array.isArray(x.leaderN) && x.leaderN.length === 3 ? [...x.leaderN] : null,
-      oriented: !!x.oriented,
-      offsetVec: Array.isArray(x.offsetVec) ? new THREE.Vector3(x.offsetVec[0], x.offsetVec[1], x.offsetVec[2]) : new THREE.Vector3(),
-      radial: !!x.radial,
-      radialMode: x.radialMode || 'dia',
-      normal: Array.isArray(x.normal) ? new THREE.Vector3(x.normal[0], x.normal[1], x.normal[2]) : null,
-      leaderEnd: Array.isArray(x.leaderEnd) ? new THREE.Vector3(x.leaderEnd[0], x.leaderEnd[1], x.leaderEnd[2]) : null,
+    const id = x.id || ('dim_' + (nextLocalId++));
+    const reuse = (!usedIds.has(id) && existingById.has(id)) ? existingById.get(id) : null;
+    usedIds.add(id);
+    const d = reuse || {
+      id,
+      p1: new THREE.Vector3(),
+      p2: new THREE.Vector3(),
+      offsetVec: new THREE.Vector3(),
     };
-    if (!d.a1n || !d.a2n) anchorDimToPart(d);
+    d.id = id;
+    d.partId = x.partId || null;
+    d.label = x.label || null;
+    d.mode = x.mode === 'reference' ? 'reference' : (x.mode === 'driving' ? 'driving' : (x.partId ? 'driving' : 'reference'));
+    d.p1.set(x.p1[0], x.p1[1], x.p1[2]);
+    d.p2.set(x.p2[0], x.p2[1], x.p2[2]);
+    d.a1n = Array.isArray(x.a1n) && x.a1n.length === 3 ? [...x.a1n] : null;
+    d.a2n = Array.isArray(x.a2n) && x.a2n.length === 3 ? [...x.a2n] : null;
+    d.leaderN = Array.isArray(x.leaderN) && x.leaderN.length === 3 ? [...x.leaderN] : null;
+    d.oriented = !!x.oriented;
+    if (Array.isArray(x.offsetVec)) d.offsetVec.set(x.offsetVec[0], x.offsetVec[1], x.offsetVec[2]);
+    else d.offsetVec.set(0, 0, 0);
+    d.radial = !!x.radial;
+    d.radialMode = x.radialMode || 'dia';
+    d.normal = Array.isArray(x.normal) ? new THREE.Vector3(x.normal[0], x.normal[1], x.normal[2]) : null;
+    d.leaderEnd = Array.isArray(x.leaderEnd) ? new THREE.Vector3(x.leaderEnd[0], x.leaderEnd[1], x.leaderEnd[2]) : null;
+    d.paramName = typeof x.paramName === 'string' && x.paramName ? x.paramName : null;
+    if (!d.paramName && (!d.a1n || !d.a2n)) anchorDimToPart(d);
     return d;
   });
   refreshPlacedDimAnchors();
@@ -14417,6 +14449,9 @@ window.addEventListener('keydown', (e) => {
 
 window.ChipCAD = {
   applyState: (st) => applyState(st),
+  reloadPlacedDims: () => { if (Array.isArray(appState?.scene_meta?.placedDims)) hydratePlacedDims(appState.scene_meta.placedDims); },
+  refreshDimensions: () => { try { refreshPlacedDimAnchors(); updateDimensionOverlays(); } catch (_) {} },
+  getPlacedDims: () => placedDims.map(d => ({ id: d.id, paramName: d.paramName || null, partId: d.partId, p1: [d.p1.x, d.p1.y, d.p1.z], p2: [d.p2.x, d.p2.y, d.p2.z] })),
   rebuildScene: () => rebuildScene(),
   renderInspector: () => renderInspector(),
   THREE,

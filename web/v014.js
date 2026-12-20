@@ -2344,10 +2344,11 @@ function openParametersHud() {
           v014Meta.parameters[Number(inp.dataset.idx)].expr = inp.value;
           saveV014Meta();
           renderAll();
+          window.ChipCADParametric?.onParametersEdited?.();
         };
       });
       el.querySelectorAll('.mini-x').forEach(b => {
-        b.onclick = () => { v014Meta.parameters.splice(Number(b.dataset.idx), 1); saveV014Meta(); renderAll(); };
+        b.onclick = () => { v014Meta.parameters.splice(Number(b.dataset.idx), 1); saveV014Meta(); renderAll(); window.ChipCADParametric?.onParametersEdited?.(); };
       });
     };
     cfgSel.onchange = () => {
@@ -2362,6 +2363,7 @@ function openParametersHud() {
       saveV014Meta();
       renderAll();
       bridge.showToast(`Switched configuration to ${cfgSel.value}`);
+      window.ChipCADParametric?.onParametersEdited?.();
     };
     document.getElementById('v-par-add').onclick = () => {
       const name = document.getElementById('v-par-name').value.trim().replace(/[^a-zA-Z0-9_]/g, '');
@@ -2370,6 +2372,7 @@ function openParametersHud() {
       const val = evalParamExpressionSync(expr);
       if (!Number.isFinite(val)) { bridge.showToast('Invalid parameter expression', true); return; }
       v014Meta.parameters.push({ name, expr, value: val });
+      setTimeout(() => window.ChipCADParametric?.onParametersEdited?.(), 0);
       document.getElementById('v-par-name').value = '';
       document.getElementById('v-par-expr').value = '';
       saveV014Meta();
