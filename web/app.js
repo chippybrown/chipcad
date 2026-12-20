@@ -8167,6 +8167,7 @@ function isoApplyFadeToEntry(entry) {
   const fade = isoState.fade;
   const mesh = entry.mesh, edges = entry.edges;
   if (!mesh.userData.cvIsoOrigRaycast) mesh.userData.cvIsoOrigRaycast = mesh.raycast;
+  isoRememberSolid(entry); // CC-153: remember solid look so in-place Unisolate can restore it
   if (fade <= 0) {
     mesh.visible = false;
     if (edges) edges.visible = false;
@@ -8195,6 +8196,154 @@ function isoApplyFadeToEntry(entry) {
       edges.material.depthWrite = false;
     }
   }
+}
+
+// ---- CC-153: instant in-browser visibility (Isolate / Unisolate / Show All / eye toggles) ----
+// Isolate used to download /api/project/save, POST the whole project to /api/project/load (server
+// rebuilds every part) and then rebuildScene() recreated every Three.js mesh. Visibility is only a
+// display flag, so flip it on the existing meshes in place instead.
+function isoRememberSolid(entry) {
+  const mesh = entry && entry.mesh;
+  if (!mesh || mesh.userData.cvIsoSolidSaved) return;
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  mesh.userData.cvIsoSolidSaved = {
+    mats: mats.map(m => m ? { transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite } : null),
+    renderOrder: mesh.renderOrder,
+    edges: entry.edges && entry.edges.material ? { transparent: entry.edges.material.transparent, opacity: entry.edges.material.opacity, depthWrite: entry.edges.material.depthWrite } : null,
+    edgesRaycast: entry.edges ? entry.edges.raycast : null,
+  };
+}
+// Turn a (possibly ghosted/hidden) entry back into a normal solid part, exactly as rebuildScene would make it.
+function isoRestoreSolidEntry(entry, shown) {
+  const mesh = entry.mesh, edges = entry.edges;
+  const saved = mesh.userData.cvIsoSolidSaved;
+  if (mesh.userData.cvIsoContext || saved) {
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    mats.forEach((m, i) => {
+      if (!m) return;
+      const o = saved && saved.mats[i];
+      if (o) { m.transparent = o.transparent; m.opacity = o.opacity; m.depthWrite = o.depthWrite; }
+      else { m.transparent = false; m.opacity = 1; m.depthWrite = true; }
+      m.needsUpdate = true;
+    });
+    if (saved) mesh.renderOrder = saved.renderOrder;
+    if (mesh.userData.cvIsoOrigRaycast) mesh.raycast = mesh.userData.cvIsoOrigRaycast;
+    if (edges) {
+      if (saved && saved.edges && edges.material) {
+        edges.material.transparent = saved.edges.transparent;
+        edges.material.opacity = saved.edges.opacity;
+        edges.material.depthWrite = saved.edges.depthWrite;
+      }
+      if (saved && saved.edgesRaycast) edges.raycast = saved.edgesRaycast;
+    }
+  }
+  delete mesh.userData.cvIsoContext;
+  delete mesh.userData.cvIsoSolidSaved;
+  mesh.visible = !!shown;
+  if (edges) edges.visible = !!shown && prefs.showEdges;
+}
+// Build one part's mesh on demand (part was hidden on the server when the scene was last built).
+function cc153CreatePartMesh(part) {
+  const rbMesh = window.ChipCADHistory ? window.ChipCADHistory.previewMeshFor(part.id) : null;
+  const m = rbMesh || part.mesh || isoMeshCache.get(part.id);
+  if (!m || !m.positions || !m.positions.length) return null;
+  const geom = new THREE.BufferGeometry();
+  const posArr = new Float32Array(m.positions);
+  const normArr = new Float32Array(m.normals || []);
+  geom.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  if (normArr.length === posArr.length) geom.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  else geom.computeVertexNormals();
+  const uvArr = computeBoxProjectUVs(posArr, geom.getAttribute('normal').array);
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  geom.setIndex(m.indices);
+  const wgGeom = cc141ApplyWoodUVs(geom, part, m.tri_faces);
+  const mesh = new THREE.Mesh(wgGeom, makePartMaterial(part));
+  mesh.userData.partId = part.id;
+  partsGroup.add(mesh);
+  let edgesObj = null;
+  if (m.edges && m.edges.length >= 6) {
+    const eGeom = new THREE.BufferGeometry();
+    eGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
+    const eMat = new THREE.LineBasicMaterial({
+      color: part.id === selectedPartId ? 0x1e3a8a : 0x334155,
+      transparent: true,
+      opacity: part.id === selectedPartId ? 0.85 : 0.45,
+      clippingPlanes: activeClippingPlanes,
+    });
+    edgesObj = new THREE.LineSegments(eGeom, eMat);
+    edgesObj.visible = prefs.showEdges;
+    partsGroup.add(edgesObj);
+  }
+  const entry = { mesh, edges: edgesObj, triFaces: m.tri_faces, positions: m.positions, indices: m.indices };
+  partMeshes.set(part.id, entry);
+  return entry;
+}
+// Apply the current visibility (appState.parts[].visible + group eyes + active Isolate) to the
+// existing Three.js meshes in place. Returns false if a part that must be drawn has no mesh data
+// on the client (then the caller falls back to the server path).
+let cc153SnapTimer = 0;
+function cc153ScheduleSnapCacheRefresh() {
+  if (cc153SnapTimer) return;
+  const run = () => { cc153SnapTimer = 0; try { rebuildSnapCache(); } catch (_) {} };
+  cc153SnapTimer = -1;
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(run, 0));
+  else setTimeout(run, 0);
+}
+function applyVisibilityInstant() {
+  if (!appState || !Array.isArray(appState.parts)) return false;
+  if (isoState.active) {
+    const ids = new Set(appState.parts.map(p => p.id));
+    const stillIsolated = [...isoState.context].some(id => ids.has(id) && !appState.parts.find(p => p.id === id).visible);
+    if (!stillIsolated || ![...isoState.keep].some(id => ids.has(id))) isoEnd();
+  }
+  for (const part of appState.parts) {
+    if (part.mesh && part.mesh.positions && part.mesh.positions.length) isoMeshCache.set(part.id, part.mesh);
+  }
+  const plan = [];
+  for (const part of appState.parts) {
+    const isoCtx = isoIsContext(part.id);
+    const want = partShown(part) || isoCtx;
+    let entry = partMeshes.get(part.id) || null;
+    if (!entry && want) {
+      entry = cc153CreatePartMesh(part);
+      if (!entry) return false;
+    }
+    if (entry) plan.push([entry, isoCtx, partShown(part)]);
+  }
+  for (const [entry, isoCtx, shown] of plan) {
+    if (isoCtx) {
+      entry.mesh.userData.cvIsoContext = true;
+      isoApplyFadeToEntry(entry);
+    } else {
+      isoRestoreSolidEntry(entry, shown);
+    }
+  }
+  // The inference snap cache rebuild costs ~100 ms on a cabinet; it is not visual, so refresh it
+  // right after the browser paints the visibility change instead of blocking the click.
+  cc153ScheduleSnapCacheRefresh();
+  refreshHighlights();
+  if (typeof refreshV013SceneOverlays === 'function') refreshV013SceneOverlays();
+  return true;
+}
+// Persisted visibility (eye toggles, Show All): sync to the server in the background without
+// reloading the project or re-applying server state (which would rebuild every mesh).
+let cc153VisSync = Promise.resolve();
+function cc153SyncVisibilityBg(want) {
+  const entries = Object.entries(want);
+  if (!entries.length) return;
+  cc153VisSync = cc153VisSync.then(async () => {
+    for (const [id, v] of entries) {
+      try {
+        await fetch('/api/parts/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visible: !!v }) });
+      } catch (_) {}
+    }
+  }).catch(() => {});
+}
+function cc153ServerVisible() {
+  // What the server currently stores (isolate is client-only, so use the pre-isolate snapshot).
+  const out = {};
+  for (const p of (appState?.parts || [])) out[p.id] = (isoState.active && isoState.preVisible && isoState.preVisible[p.id] !== undefined) ? !!isoState.preVisible[p.id] : !!p.visible;
+  return out;
 }
 
 function isoApplyFadeAll() {
@@ -9296,17 +9445,25 @@ async function hierSetVisibleMany(ids, visible) {
 async function hierToggleEye(key) {
   const ids = hierSubtreePartIds(key);
   const shown = hierNodeShown(key);
+  const before = cc153ServerVisible();
   if (shown) {
     if (hierChildren(key).length || isAsmKey(key)) hier.hidden[key] = true;
-    else { const p = hierPartOf(key); if (p) await hierSetVisibleMany([p.id], false); }
+    else { const p = hierPartOf(key); if (p) p.visible = false; }
   } else {
     // show: clear group-hidden on this node and its ancestors, and make subtree parts visible
     let cur = key, guard = 0;
     while (cur && guard++ < 1000) { delete hier.hidden[cur]; cur = hier.parents[cur]; }
     for (const d of hierDescendants(key)) delete hier.hidden[d];
-    await hierSetVisibleMany(ids, true);
+    for (const id of ids) { const p = appState?.parts.find(q => q.id === id); if (p) p.visible = true; }
   }
-  hierSave(); renderPartsList(); rebuildScene();
+  // CC-153: show the change instantly in the browser, persist it in the background.
+  if (!applyVisibilityInstant()) rebuildScene();
+  const after = cc153ServerVisible();
+  const want = {};
+  for (const id of ids) if (before[id] !== undefined && before[id] !== after[id]) want[id] = after[id];
+  if (isoState.active && isoState.preVisible) for (const id of ids) if (after[id] !== undefined) isoState.preVisible[id] = after[id];
+  cc153SyncVisibilityBg(want);
+  hierSave(); renderPartsList(); renderInspector();
 }
 async function hierIsolate(key) {
   const keep = new Set(hierSubtreePartIds(key));
@@ -9322,25 +9479,42 @@ async function hierIsolate(key) {
   while (cur && guard++ < 1000) { delete hier.hidden[cur]; cur = hier.parents[cur]; }
   for (const d of hierDescendants(key)) delete hier.hidden[d];
   const hide = appState.parts.filter(p => !keep.has(p.id)).map(p => p.id);
-  await hierSetVisibleMany([...keep], true);
-  await hierSetVisibleMany(hide, false);
+  // CC-153: Isolate is a temporary view state: flip visibility in memory only (no /api/project/save
+  // or /api/project/load), and update the existing meshes in place.
+  for (const p of appState.parts) p.visible = keep.has(p.id);
   // Isolate: select the isolated part, switch Part Steps/Rollback to it, fade surroundings, zoom extents to it
   isoState.active = true;
   isoState.keep = new Set(keep);
   isoState.context = new Set(hide);
   isoSelectAndShowSteps([...keep]);
-  hierSave(); renderPartsList(); renderInspector(); rebuildScene();
+  if (!applyVisibilityInstant()) {
+    // A part that must be drawn has no mesh data on the client: fall back to the server path.
+    const want = {};
+    for (const p of appState.parts) want[p.id] = !!p.visible;
+    await setPartsVisibleBulk(want);
+    rebuildScene();
+  }
+  hierSave(); renderPartsList(); renderInspector();
   isoZoomExtents(true);
   window.ChipCADViews?.onIsolateChanged?.();
   showToast('Isolated ' + hierName(key) + ' — right-click → Show All to restore');
 }
 async function hierShowAll() {
+  const before = cc153ServerVisible();
   isoEnd();
   hier.hidden = {};
-  await hierSetVisibleMany(appState.parts.map(p => p.id), true);
-  // Make sure the server state is reflected even if nothing needed a PATCH.
-  try { const st = await (await fetch('/api/state', { cache: 'no-store' })).json(); applyState(st); } catch (_) {}
-  hierSave(); renderPartsList(); rebuildScene();
+  for (const p of appState.parts) p.visible = true;
+  // CC-153: instant in-browser update first, server sync in the background.
+  if (!applyVisibilityInstant()) {
+    await hierSetVisibleMany(appState.parts.map(p => p.id), true);
+    try { const st = await (await fetch('/api/state', { cache: 'no-store' })).json(); applyState(st); } catch (_) {}
+    rebuildScene();
+  } else {
+    const want = {};
+    for (const p of appState.parts) if (before[p.id] === false) want[p.id] = true;
+    cc153SyncVisibilityBg(want);
+  }
+  hierSave(); renderPartsList(); renderInspector();
   window.ChipCADViews?.onIsolateChanged?.();
 }
 
@@ -9353,19 +9527,15 @@ async function isoUnisolate() {
   const preCam = isoState.preCam;
   isoEnd();
   if (preHidden) { hier.hidden = { ...preHidden }; }
-  if (pre) {
-    const show = [], hide = [];
-    for (const p of appState.parts) {
-      const want = pre[p.id] !== undefined ? !!pre[p.id] : true;
-      (want ? show : hide).push(p.id);
-    }
-    await hierSetVisibleMany(show, true);
-    await hierSetVisibleMany(hide, false);
-  } else {
-    await hierSetVisibleMany(appState.parts.map(p => p.id), true);
+  for (const p of appState.parts) p.visible = pre ? (pre[p.id] !== undefined ? !!pre[p.id] : true) : true;
+  // CC-153: isolate never touched the server, so restoring is purely client-side.
+  if (!applyVisibilityInstant()) {
+    const want = {};
+    for (const p of appState.parts) want[p.id] = !!p.visible;
+    await setPartsVisibleBulk(want);
+    rebuildScene();
   }
-  try { const st = await (await fetch('/api/state', { cache: 'no-store' })).json(); applyState(st); } catch (_) {}
-  hierSave(); renderPartsList(); rebuildScene();
+  hierSave(); renderPartsList(); renderInspector();
   if (preCam) animateCameraTo(new THREE.Vector3(...preCam.pos), new THREE.Vector3(...preCam.target), new THREE.Vector3(...(preCam.up || [0, 0, 1])));
   isoState.preVisible = null; isoState.preHierHidden = null; isoState.preCam = null;
   window.ChipCADViews?.onIsolateChanged?.();
@@ -10446,6 +10616,17 @@ function applyState(state, focusPartId = null) {
   if (window.ChipCADHistory) window.ChipCADHistory.clearRollback(false);
   const prevDimParts = snapshotPartsForDims();
   appState = state;
+  // CC-153: Isolate is a temporary client-only view state (never written to the server), so a
+  // server state refresh while isolated must not silently drop the isolation.
+  if (isoState.active && isoState.keep && isoState.keep.size && Array.isArray(appState?.parts)) {
+    const ids = new Set(appState.parts.map(p => p.id));
+    if ([...isoState.keep].every(id => ids.has(id))) {
+      for (const p of appState.parts) {
+        if (isoState.keep.has(p.id)) p.visible = true;
+        else if (isoState.context.has(p.id)) p.visible = false;
+      }
+    }
+  }
   cc141HydrateGrain(); // CC-141
   const parametricDims = !!appState?.scene_meta?.v014?.parametricBindings;
   if (Array.isArray(appState?.scene_meta?.placedDims) && !(dimEditRec && dimEditRec.editing) && (placedDims.length === 0 || prevDimParts.size === 0 || parametricDims)) {
