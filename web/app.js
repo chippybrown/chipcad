@@ -2708,6 +2708,7 @@ function ensureInferenceEngine() {
     getGuides: () => (typeof constructionGuides !== 'undefined' ? constructionGuides : []),
     getPrefs: () => prefs,
     pickFaceAtEvent: (ev) => pickFaceAtEvent(ev),
+    pickDrawnSketchAtEvent: (ev) => pickDrawnSketchAtEvent(ev), // CC-133
     uvToWorld: (sk, u, v, lift) => (typeof uvToWorld === 'function' ? uvToWorld(sk, u, v, lift) : sk.planeOrigin.clone().addScaledVector(sk.uAxis, u).addScaledVector(sk.vAxis, v)),
     sampleSketchOutlineUV: (sk) => sampleSketchOutlineUV(sk),
   });

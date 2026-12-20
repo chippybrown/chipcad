@@ -379,6 +379,7 @@ export const CONTEXT_ACTIONS = {
   edge: [
     { id: 'fillet', label: 'Fillet' }, { id: 'chamfer', label: 'Chamfer' },
     { id: 'dim', label: 'Measure / Dim', icon: 'dim' }, { id: 'cc66_select_loop', label: 'All Edges', icon: 'select' },
+    { id: 'polypipe', label: 'Create PolyPipe', icon: 'polypipe' }, // CC-133
   ],
   corner: [
     { id: 'cc66_move_corner', label: 'Move from Corner', icon: 'move' }, { id: 'cc66_rotate_corner', label: 'Rotate here', icon: 'rotate' },
@@ -652,6 +653,13 @@ function renderCtxBar(kind) {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
         // CC-66: edge/corner/face actions run instantly (live preview + wheel) when handled.
+        // CC-133: Create PolyPipe from the selected edge(s) - replaces any stale previous path.
+        if (a.id === 'polypipe') {
+          window.ChipCADPolyPipe?.openFromSelection?.();
+          bar.classList.add('hidden');
+          ctxState.dismissedSig = ctxState.lastSig;
+          return;
+        }
         const handled = window.ChipCAD?.handleContextAction?.(kind, a.id);
         // Switch straight into the tool; selection arrays are untouched by setTool.
         if (!handled) window.ChipCAD?.setTool?.(a.id);

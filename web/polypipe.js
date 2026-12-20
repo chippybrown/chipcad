@@ -25,6 +25,7 @@
     trim_from: 0, trim_to: 100, extend_start: 0, extend_end: 0, reverse: false,
     stations: false, station_count: 9,
     mode: 'new', target: null,
+    edit: null,        // CC-133: { partId, legacy, note } while editing a PolyPipe from History
   };
 
   let panel = null, group = null, raf = 0, downPt = null;
@@ -604,9 +605,19 @@
     return (dist(x.a, y.a) < tol && dist(x.b, y.b) < tol) || (dist(x.a, y.b) < tol && dist(x.b, y.a) < tol);
   }
 
+  function segConnected(seg, list) {
+    const tol = 1e-3;
+    return list.some(s => dist(s.a, seg.a) < tol || dist(s.b, seg.a) < tol || dist(s.a, seg.b) < tol || dist(s.b, seg.b) < tol);
+  }
+
   function toggleSegment(seg) {
     const i = state.segs.findIndex(s => sameSeg(s, seg));
-    if (i >= 0) state.segs.splice(i, 1); else state.segs.push(seg);
+    if (i >= 0) state.segs.splice(i, 1);
+    else if (state.sample) { state.segs = [seg]; }
+    // CC-133: clicking an edge that does not touch the current path starts a NEW path on that edge
+    // instead of appending a disconnected segment that the chain would ignore (path "jumping back").
+    else if (state.segs.length && !segConnected(seg, state.segs)) { state.segs = [seg]; }
+    else state.segs.push(seg);
     state.sample = null;
     const ch = chainSegments(state.segs);
     state.path = ch.path; state.closed = ch.closed;
@@ -689,11 +700,12 @@
     if (!panel) return;
     const shapes = [['circle', 'Circle'], ['arc', 'Arc'], ['polygon', 'Polygon / Star'], ['rectangle', 'Rectangle'], ['slot', 'Slot'], ['round_over', 'Round-over']];
     panel.innerHTML = `
-      <div class="pp-head">
+      <div class="pp-head hud-title">
         <span class="pp-ico">${ICON}</span>
-        <div class="pp-titles"><div class="pp-title">PolyPipe</div><div class="pp-sub" title="${esc(CREDIT)}">${esc(CREDIT)}</div></div>
+        <div class="pp-titles"><div class="pp-title">${state.edit ? 'Edit PolyPipe' : 'PolyPipe'}</div><div class="pp-sub" title="${esc(CREDIT)}">${esc(CREDIT)}</div></div>
         <button type="button" class="pp-x" title="Close (Esc)" aria-label="Close">\u00d7</button>
       </div>
+      ${state.edit ? `<div class="pp-edit-note">${esc(state.edit.note || ('Editing ' + (state.edit.name || 'PolyPipe') + ' — change settings, then Update PolyPipe'))}</div>` : ''}
       <div class="pp-sec">
         <div class="pp-sec-h">Path</div>
         <div class="pp-path-info"></div>
@@ -740,7 +752,7 @@
       <div class="pp-status"></div>
       <div class="pp-actions">
         <button type="button" class="pp-btn" data-act="cancel">Cancel</button>
-        <button type="button" class="pp-btn pp-primary" data-act="create">Create PolyPipe</button>
+        <button type="button" class="pp-btn pp-primary" data-act="create">${state.edit ? 'Update PolyPipe' : 'Create PolyPipe'}</button>
       </div>`;
     syncPathInfo(0);
     updatePreview();
@@ -799,7 +811,7 @@
     const b = e.target.closest('button');
     if (!b) return;
     if (b.classList.contains('pp-x') || b.dataset.act === 'cancel') { close(); return; }
-    if (b.dataset.act === 'create') { create(); return; }
+    if (b.dataset.act === 'create') { if (state.edit) updateEdited(); else create(); return; }
     if (b.dataset.act === 'use-sel') { useSelectedEdges(); return; }
     if (b.dataset.act === 'clear-path') { state.segs = []; state.path = []; state.closed = false; state.sample = null; syncPathInfo(0); schedulePreview(); return; }
     if (b.dataset.sample) { setSample(b.dataset.sample); return; }
@@ -826,13 +838,19 @@
     const btn = panel && panel.querySelector('[data-act="create"]');
     if (btn) { btn.disabled = true; btn.textContent = 'Creating\u2026'; }
     let res = null;
+    const body = requestBody();
+    const before = state.mode !== 'new' ? await getProject() : null;
     try {
-      res = await C().apiCall('/api/parts/polypipe', { method: 'POST', body: JSON.stringify(requestBody()) });
+      res = await C().apiCall('/api/parts/polypipe', { method: 'POST', body: JSON.stringify(body) });
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Create PolyPipe'; }
     }
     if (res && res.id) {
       toast('PolyPipe created');
+      try { await rememberPolyPipe(res, body, before); } catch (e) { console.warn('PolyPipe metadata', e); }
+      // CC-133: forget the finished path so the next PolyPipe starts clean on whatever edge is picked next.
+      clearPathState();
+      state.createdSinceOpen = true;
       close();
     }
     return res;
@@ -842,7 +860,7 @@
     if (panel) return panel;
     panel = document.createElement('div');
     panel.id = 'polypipe-panel';
-    panel.className = 'pp-panel hidden';
+    panel.className = 'pp-panel float-hud hidden';
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', 'PolyPipe');
     const host = document.getElementById('viewport-wrap') || document.body;
@@ -886,16 +904,50 @@
     if (state.open && e.key === 'Escape' && !(e.target instanceof HTMLInputElement)) close();
   }
 
+  function selectionSegments() {
+    const sel = C().getSelection ? C().getSelection() : null;
+    const edges = (sel && sel.edges) || [];
+    return edges.filter(e => e && e.a && e.b).map((e, i) => ({ a: [e.a.x, e.a.y, e.a.z], b: [e.b.x, e.b.y, e.b.z], key: 'sel:' + i }));
+  }
+
+  // CC-133: load segments as THE path, replacing anything left over from before.
+  function loadSegments(segs) {
+    state.segs = segs;
+    state.sample = null;
+    const ch = chainSegments(state.segs);
+    state.path = ch.path; state.closed = ch.closed;
+    return ch;
+  }
+  function clearPathState() {
+    state.segs = []; state.path = []; state.closed = false; state.sample = null;
+  }
+
+  // CC-133: open PolyPipe on the currently selected edge(s) / sketch line(s), replacing any stale path.
+  function openFromSelection(segs) {
+    const use = (Array.isArray(segs) && segs.length) ? segs.map((s, i) => ({ a: s.a.slice(), b: s.b.slice(), key: 'sel:' + i })) : selectionSegments();
+    if (use.length) pendingSegs = use;
+    else pendingSegs = null;
+    open();
+  }
+  let pendingSegs = null;
+  let openingEdit = false;
+
   function open() {
     buildPanel();
     state.open = true;
     panel.classList.remove('hidden');
-    const sel = C().getSelection ? C().getSelection() : null;
-    if (sel && sel.edges && sel.edges.length && !state.segs.length && !state.sample) {
-      state.segs = sel.edges.map((e, i) => ({ a: [e.a.x, e.a.y, e.a.z], b: [e.b.x, e.b.y, e.b.z], key: 'sel:' + i }));
-      const ch = chainSegments(state.segs);
-      state.path = ch.path; state.closed = ch.closed;
+    const forced = pendingSegs; pendingSegs = null;
+    if (!openingEdit) state.edit = null;
+    openingEdit = false;
+    if (state.edit) { renderPanel(); try { C().setHint('Edit PolyPipe: adjust the path / profile, then Update PolyPipe (Esc cancels)'); } catch (_) {} return; }
+    const selSegs = forced || selectionSegments();
+    if (selSegs.length) {
+      // A current selection always wins over a stale previous path.
+      loadSegments(selSegs);
+    } else if (state.createdSinceOpen) {
+      clearPathState();
     }
+    state.createdSinceOpen = false;
     if (!state.path.length) setSampleSilent('elbow');
     renderPanel();
     try { C().setHint('PolyPipe: click part edges or sketch lines to chain a path, adjust the profile, then Create PolyPipe'); } catch (_) {}
@@ -906,6 +958,324 @@
     state.open = false;
     if (panel) panel.classList.add('hidden');
     clearGroup();
+  }
+
+  // ---------------- CC-133: PolyPipe parameters remembered in scene_meta so History can re-edit ----------------
+  const META_KEY = 'polypipes';
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  async function getProject() {
+    try { const r = await fetch('/api/project/save', { cache: 'no-store' }); return await r.json(); } catch (_) { return null; }
+  }
+  async function postJson(url, body) {
+    const r = await fetch(url, { method: 'POST', headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
+    return d;
+  }
+  function metaMap(proj) {
+    const m = proj && proj.scene_meta && typeof proj.scene_meta === 'object' ? proj.scene_meta[META_KEY] : null;
+    return (m && typeof m === 'object') ? m : {};
+  }
+  async function writeMeta(patch) {
+    const st = C().getState ? C().getState() : null;
+    const cur = (st && st.scene_meta && typeof st.scene_meta === 'object') ? { ...st.scene_meta } : {};
+    cur[META_KEY] = { ...((cur[META_KEY] && typeof cur[META_KEY] === 'object') ? cur[META_KEY] : {}), ...patch };
+    if (st) st.scene_meta = cur;
+    await fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) });
+  }
+  const isBoolMode = (m) => { m = String(m || 'new').toLowerCase(); return !(m === 'new' || m === ''); };
+
+  async function rememberPolyPipe(res, body, before) {
+    const proj = await getProject();
+    if (!proj) return;
+    const patch = {};
+    if (!isBoolMode(body.mode)) {
+      patch[res.id] = { req: clone(body), partId: res.id, mode: 'new' };
+    } else {
+      const tid = res.id;
+      const beforeTarget = before && (before.parts || []).find(p => p.id === tid);
+      patch[tid] = { req: clone(body), partId: tid, mode: String(body.mode).toLowerCase(), before: beforeTarget ? clone(beforeTarget) : null };
+      if (body.keep_pipe) {
+        const oldIds = new Set(((before && before.parts) || []).map(p => p.id));
+        const extra = (proj.parts || []).find(p => !oldIds.has(p.id));
+        if (extra) patch[extra.id] = { req: { ...clone(body), mode: 'new', target_part_id: null }, partId: extra.id, mode: 'new' };
+      }
+    }
+    await writeMeta(patch);
+  }
+
+  function isPolyPipePart(part) {
+    if (!part) return false;
+    const st = C().getState ? C().getState() : null;
+    const map = (st && st.scene_meta && st.scene_meta[META_KEY]) || {};
+    if (map[part.id]) return true;
+    const src = part.base && part.base.source_name;
+    return typeof src === 'string' && /^PolyPipe\b/.test(src);
+  }
+
+  function applyReqToState(req) {
+    const r = req || {};
+    if (r.profile) state.profile = { ...state.profile, ...clone(r.profile) };
+    for (const k of ['hollow', 'wall', 'wall_outside', 'rotate_deg', 'offset_x', 'offset_y', 'twist_turns', 'trim_from', 'trim_to', 'extend_start', 'extend_end', 'reverse']) {
+      if (r[k] !== undefined && r[k] !== null) state[k] = r[k];
+    }
+    state.mode = r.mode || 'new';
+    state.target = r.target_part_id || null;
+    state.path = Array.isArray(r.path) ? clone(r.path) : [];
+    state.closed = !!r.closed;
+    state.sample = null;
+    state.segs = [];
+    for (let i = 0; i + 1 < state.path.length; i++) state.segs.push({ a: state.path[i].slice(), b: state.path[i + 1].slice(), key: 'edit:' + i });
+    if (state.closed && state.path.length > 2) state.segs.push({ a: state.path[state.path.length - 1].slice(), b: state.path[0].slice(), key: 'edit:close' });
+  }
+
+  async function openEdit(partId) {
+    const st = C().getState ? C().getState() : null;
+    const part = st && (st.parts || []).find(p => p.id === partId);
+    if (!part) return false;
+    const proj = await getProject();
+    const rec = metaMap(proj)[partId];
+    if (rec && rec.req) {
+      applyReqToState(rec.req);
+      state.edit = { partId, legacy: false, name: part.name, rec: clone(rec) };
+    } else {
+      clearPathState();
+      state.mode = 'new';
+      state.edit = { partId, legacy: true, name: part.name,
+        note: 'This PolyPipe was made before its settings were saved. Click its path edges and set the profile, then Update PolyPipe to rebuild it.' };
+    }
+    openingEdit = true;
+    open();
+    if (state.edit && state.edit.legacy) { state.sample = null; state.path = []; state.segs = []; renderPanel(); }
+    return true;
+  }
+
+  // Rebuild the edited PolyPipe in place (same part id, name, colour and later steps kept). One undo step.
+  async function updateEdited() {
+    const ed = state.edit;
+    if (!ed) return;
+    const pp = preparePath();
+    if (pp.error) { toast(ed.legacy ? 'Click the path edges for this PolyPipe first' : pp.error, true); return; }
+    const btn = panel && panel.querySelector('[data-act="create"]');
+    if (btn) { btn.disabled = true; btn.textContent = 'Updating\u2026'; }
+    let loadedBase = false, madeScratch = false;
+    let orig = null;
+    try {
+      orig = await getProject();
+      const target = (orig.parts || []).find(p => p.id === ed.partId);
+      if (!target) throw new Error('That PolyPipe part no longer exists');
+      const rec = ed.rec || null;
+      const body = requestBody();
+      if (ed.legacy) { body.mode = 'new'; body.target_part_id = null; }
+      const bool = isBoolMode(body.mode);
+      let newBefore = null;
+      if (bool) {
+        if (!rec || !rec.before) throw new Error('the original target part was not saved for this PolyPipe');
+        if (!(orig.parts || []).some(p => p.id === ed.partId)) throw new Error('target missing');
+        const bp = clone(orig);
+        bp.parts[bp.parts.findIndex(p => p.id === ed.partId)] = clone(rec.before);
+        newBefore = clone(rec.before);
+        await postJson('/api/project/load', bp);
+        loadedBase = true;
+      }
+      body.name = target.name;
+      const mk = await postJson('/api/parts/polypipe', body);
+      madeScratch = true;
+      const after = await getProject();
+      const newRec = (after.parts || []).find(p => p.id === mk.id);
+      if (!newRec) throw new Error('rebuild produced no part');
+      const newBase = clone(newRec.base);
+      if (madeScratch && !bool) { await postJson('/api/undo'); madeScratch = false; }
+      if (bool) {
+        await postJson('/api/undo'); madeScratch = false;   // undo scratch boolean
+        await postJson('/api/undo'); loadedBase = false;    // undo load of build base
+      }
+      const finalProj = clone(orig);
+      const fi = finalProj.parts.findIndex(p => p.id === ed.partId);
+      finalProj.parts[fi].base = newBase;
+      if (!finalProj.scene_meta || typeof finalProj.scene_meta !== 'object') finalProj.scene_meta = {};
+      const map = { ...metaMap(finalProj) };
+      map[ed.partId] = { req: clone(body), partId: ed.partId, mode: bool ? String(body.mode).toLowerCase() : 'new', before: newBefore };
+      finalProj.scene_meta[META_KEY] = map;
+      const loaded = await postJson('/api/project/load', finalProj);
+      try { C().applyState(loaded.state || loaded); } catch (_) {}
+      toast('PolyPipe updated');
+      state.edit = null;
+      clearPathState();
+      state.createdSinceOpen = true;
+      close();
+    } catch (err) {
+      // Best effort: get back to the original project if scratch work is left over.
+      try {
+        if (madeScratch) await postJson('/api/undo');
+        if (loadedBase) await postJson('/api/undo');
+      } catch (_) {}
+      toast('Update PolyPipe failed: ' + (err && err.message ? err.message : err), true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = state.edit ? 'Update PolyPipe' : 'Create PolyPipe'; }
+    }
+  }
+
+  // History panel: clicking the base row of a PolyPipe part opens the PolyPipe pop-up in Edit Mode.
+  function hookHistory() {
+    document.addEventListener('click', (e) => {
+      const row = e.target instanceof Element ? e.target.closest('.hist-row') : null;
+      if (!row || e.target.closest('button')) return;
+      if (row.dataset.histN !== '1' || row.dataset.stepId) return;
+      const list = row.closest('.hist-list');
+      if (list && list.classList.contains('rb-mode')) return;
+      let pid = null;
+      try { pid = C().getSelectedPartId(); } catch (_) {}
+      const st = C().getState ? C().getState() : null;
+      const part = st && (st.parts || []).find(p => p.id === pid);
+      if (!isPolyPipePart(part)) return;
+      e.stopPropagation();
+      e.preventDefault();
+      setTimeout(() => { document.getElementById('hist-edit-pop')?.classList.add('hidden'); openEdit(pid); }, 0);
+    }, true);
+  }
+
+  // ---------------- CC-133: sketch lines / curves as selectable PolyPipe paths ----------------
+  // Drawn sketch lines/curves are not part of the app selection, so PolyPipe tracks the last
+  // left-clicked sketch itself. A later part edge / face selection supersedes it.
+  let sketchSel = null; // { id, segs: [{a,b}], sig }
+  function selSig() {
+    try {
+      const sel = C().getSelection ? C().getSelection() : null;
+      if (!sel) return '';
+      return JSON.stringify([sel.partId, (sel.edges || []).length, (sel.faces || []).length, !!sel.vertex,
+        (sel.edges || []).map(e => [e.a.x, e.a.y, e.a.z, e.b.x, e.b.y, e.b.z].map(v => Math.round(v * 1000)))]);
+    } catch (_) { return ''; }
+  }
+  function sketchSegments(sk) {
+    const out = [];
+    const scene = C().scene;
+    if (!scene || !sk) return out;
+    scene.traverse(obj => {
+      if (!obj.isLine || !obj.userData || obj.userData.sketchId !== sk.id || !obj.visible) return;
+      const attr = obj.geometry.getAttribute('position');
+      if (!attr) return;
+      obj.updateMatrixWorld();
+      const T = THREE();
+      for (let i = 0; i + 1 < attr.count; i++) {
+        const va = new T.Vector3().fromBufferAttribute(attr, i).applyMatrix4(obj.matrixWorld);
+        const vb = new T.Vector3().fromBufferAttribute(attr, i + 1).applyMatrix4(obj.matrixWorld);
+        out.push({ a: [va.x, va.y, va.z], b: [vb.x, vb.y, vb.z] });
+      }
+    });
+    return out;
+  }
+  function activeSketchSel() {
+    if (!sketchSel) return null;
+    if (sketchSel.sig !== selSig()) { sketchSel = null; return null; }
+    const all = (C().getDrawnSketches ? C().getDrawnSketches() : []) || [];
+    if (!all.some(k => k && k.id === sketchSel.id)) { sketchSel = null; return null; }
+    return sketchSel;
+  }
+  function pickSketchAt(e) {
+    try { return C().pickDrawnSketchAtEvent ? C().pickDrawnSketchAtEvent(e) : null; } catch (_) { return null; }
+  }
+  function trackSketchClicks() {
+    const canvas = C().renderer && C().renderer.domElement;
+    if (!canvas) return;
+    let d = null;
+    canvas.addEventListener('pointerdown', (e) => { if (e.button === 0) d = [e.clientX, e.clientY]; }, true);
+    canvas.addEventListener('pointerup', (e) => {
+      if (e.button !== 0 || !d) return;
+      const moved = Math.hypot(e.clientX - d[0], e.clientY - d[1]); d = null;
+      if (moved > 4 || state.open) return;
+      try { if (C().getActiveTool && C().getActiveTool() !== 'select') return; } catch (_) {}
+      const sk = pickSketchAt(e);
+      setTimeout(() => {
+        if (!sk) { sketchSel = null; return; }
+        const segs = sketchSegments(sk);
+        sketchSel = segs.length ? { id: sk.id, segs, sig: selSig() } : null;
+        syncSketchBar();
+      }, 60);
+    }, true);
+  }
+
+  // Bottom action bar: show "Create PolyPipe" for a clicked sketch line/curve.
+  let sketchBar = null;
+  function syncSketchBar() {
+    const ss = activeSketchSel();
+    const edgeBar = document.getElementById('cad-context-bar');
+    const edgeBarShown = edgeBar && !edgeBar.classList.contains('hidden');
+    if (!ss || edgeBarShown) { if (sketchBar) sketchBar.classList.add('hidden'); return; }
+    if (!sketchBar) {
+      sketchBar = document.createElement('div');
+      sketchBar.id = 'pp-sketch-bar';
+      sketchBar.className = 'cad-context-bar pp-sketch-bar';
+      sketchBar.setAttribute('role', 'toolbar');
+      sketchBar.innerHTML = '<span class="cc-ctx-tag cc-ctx-edge">Sketch line</span><button type="button" class="cc-ctx-btn" data-pp-create="1" title="Create PolyPipe along this sketch line / curve">' + ICON + '<span>Create PolyPipe</span></button>';
+      sketchBar.querySelector('svg')?.setAttribute('width', '18');
+      sketchBar.querySelector('svg')?.setAttribute('height', '18');
+      sketchBar.addEventListener('pointerdown', ev => ev.stopPropagation());
+      sketchBar.querySelector('button').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const cur = activeSketchSel();
+        sketchBar.classList.add('hidden');
+        if (cur) openFromSelection(cur.segs);
+      });
+      (document.getElementById('viewport-wrap') || document.body).appendChild(sketchBar);
+    }
+    sketchBar.classList.remove('hidden');
+  }
+
+  // Right-click: add "Create PolyPipe" for edges (and right-clicked sketch lines).
+  function addCtxItem(menu, label, fn) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.dataset.action = 'polypipe';
+    b.onclick = (e) => { e.stopPropagation(); menu.remove(); fn(); };
+    return b;
+  }
+  function placeMenu(menu, x, y) {
+    document.body.appendChild(menu);
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 6)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, window.innerHeight - h - 6)) + 'px';
+  }
+  function hookContextMenus() {
+    const canvas = C().renderer && C().renderer.domElement;
+    if (!canvas) return;
+    // Runs after the app's own contextmenu handler (same target, bubble phase, registered later).
+    canvas.addEventListener('contextmenu', (e) => {
+      const x = e.clientX, y = e.clientY;
+      setTimeout(() => {
+        const menu = document.querySelector('.ctx-menu.cc71-menu');
+        if (menu) {
+          if (menu.dataset.kind !== 'edge' || menu.querySelector('[data-action="polypipe"]')) return;
+          const segs = selectionSegments();
+          if (!segs.length) return;
+          const items = [...menu.querySelectorAll('button')];
+          const after = items.find(b => b.dataset.action === 'measure');
+          const b = addCtxItem(menu, 'Create PolyPipe', () => openFromSelection(segs));
+          if (after) after.after(b); else menu.appendChild(b);
+          placeMenu(menu, parseFloat(menu.style.left) || x, parseFloat(menu.style.top) || y);
+          return;
+        }
+        // No app menu for sketch lines: offer Create PolyPipe when the right-click landed on one.
+        if (document.querySelector('.ctx-menu')) return;
+        const sk = pickSketchAt({ clientX: x, clientY: y });
+        if (!sk) return;
+        const segs = sketchSegments(sk);
+        if (!segs.length) return;
+        const m = document.createElement('div');
+        m.className = 'ctx-menu cc71-menu pp-sketch-menu';
+        m.dataset.kind = 'sketch';
+        m.setAttribute('role', 'menu');
+        const h = document.createElement('div'); h.className = 'cc71-head'; h.textContent = 'Sketch line';
+        m.appendChild(h);
+        m.appendChild(addCtxItem(m, 'Create PolyPipe', () => openFromSelection(segs)));
+        placeMenu(m, x, y);
+        sketchSel = { id: sk.id, segs, sig: selSig() };
+        const close = (ev) => { if (!m.contains(ev.target)) { m.remove(); window.removeEventListener('pointerdown', close, true); } };
+        setTimeout(() => window.addEventListener('pointerdown', close, true), 0);
+        window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') m.remove(); }, { once: true });
+      }, 0);
+    });
   }
 
   // ---------------- menu injection (Build / Create 3D group) ----------------
@@ -935,6 +1305,9 @@
   function init() {
     buildPanel();
     injectMenu();
+    trackSketchClicks();
+    hookHistory();
+    hookContextMenus();
     const mo = new MutationObserver(() => injectMenu());
     mo.observe(document.body, { childList: true, subtree: true });
     const canvas = C().renderer && C().renderer.domElement;
@@ -949,7 +1322,7 @@
     const controls = C().controls;
     if (controls && controls.addEventListener) controls.addEventListener('change', () => { if (state.open) scaleMarkers(); });
     window.ChipCADPolyPipe = {
-      open, close, create, setSample, useSelectedEdges,
+      open, close, create, setSample, useSelectedEdges, openFromSelection, openEdit,
       getState: () => JSON.parse(JSON.stringify({ ...state, preview: lastInfo, previewChildren: group ? group.children.length : 0 })),
       set: (patch) => { Object.assign(state, patch || {}); if (patch && patch.profile) state.profile = { ...state.profile, ...patch.profile }; if (state.open) renderPanel(); },
       requestBody,

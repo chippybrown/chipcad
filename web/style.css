@@ -3194,8 +3194,9 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc112-tree-btn:hover { 
 }
 #fc-count.fc-count-badge.has-edges { background: var(--accent-soft); border-color: #93c5fd; color: var(--accent); }
 /* CC-49: PolyPipe panel (clean-room, inspired by Eldon Brown WA0UWH's PolyPipeX) */
+/* CC-133: PolyPipe pop-up docks upper-left like the other tool pop-ups (was right: 12px). */
 .pp-panel {
-  position: absolute; top: 12px; right: 12px; z-index: 60;
+  position: absolute; top: 14px; left: 14px; right: auto; z-index: 60;
   width: 292px; max-width: calc(100% - 24px); max-height: calc(100% - 24px);
   overflow-y: auto; overflow-x: hidden;
   background: var(--panel); color: var(--text);
@@ -3606,3 +3607,9 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc129-swap { color: var
 .cc99-card-foot { display: flex; justify-content: flex-end; margin-top: 4px; }
 .cc99-status { padding: 8px 16px 12px; font-size: 12px; }
 .cc99-status.error { color: #dc2626; }
+
+/* CC-133: Create PolyPipe for sketch lines */
+.pp-sketch-bar .cc-ctx-btn svg { width: 18px; height: 18px; }
+.pp-panel .pp-head.hud-title { cursor: grab; user-select: none; }
+
+.pp-edit-note { font-size: 11px; color: var(--muted); background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; padding: 5px 7px; margin: 2px 0 6px; }
