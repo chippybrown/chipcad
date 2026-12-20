@@ -11,7 +11,7 @@
     a4:      { label: 'A4 (210 × 297 mm)',     w: 210.0, h: 297.0 },
     a3:      { label: 'A3 (297 × 420 mm)',     w: 297.0, h: 420.0 },
   };
-  const STANDARD_SCALES = [1, 2, 4, 5, 8, 10, 12, 16, 20, 25, 40, 50, 100];
+  const STANDARD_SCALES = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40, 50, 100]; // CC-149 finer ladder
 
   // =========================================================================
   // 1. PURE-JS VECTOR PDF 1.4 WRITER (zero external dependencies)
@@ -393,6 +393,7 @@
     const cutList = [];
     const rawEdges = []; // flat [ax,ay,az,bx,by,bz,...]
     const tris = []; // for shaded iso: { a,b,c, normal, color }
+    const sheetParts = []; // CC-149: per-part geometry for the Exploded Isometric View
 
     for (const part of parts) {
       const pos = part.mesh.positions;
@@ -422,6 +423,9 @@
         ? part.mesh.edges
         : extractFallbackEdges(pos, part.mesh.indices);
       for (let i = 0; i < edges.length; i++) rawEdges.push(edges[i]);
+      sheetParts.push({ id: part.id, name: part.name || 'Part', color: part.color || '#cbd5e1',
+        edges: Array.from(edges), tris: [],
+        center: [(px0 + px1) / 2, (py0 + py1) / 2, (pz0 + pz1) / 2] });
 
       // Collect triangles for shaded isometric (cap at ~18k tris for crisp fast PDFs)
       const idx = part.mesh.indices || [];
@@ -438,6 +442,7 @@
         if (len < 1e-6) continue;
         nx /= len; ny /= len; nz /= len;
         tris.push({ a, b, c, n: [nx, ny, nz], color: part.color || '#cbd5e1' });
+        sheetParts[sheetParts.length - 1].tris.push([a, b, c, [nx, ny, nz]]);
       }
     }
 
@@ -518,40 +523,112 @@
     isoTris.sort((a, b) => a.depth - b.depth);
 
     return {
-      projectName: st?.name || window.ChipCADFiles?.getCurrentFile?.()?.replace(/\.chipcad\.json$/i, '') || 'Untitled Project',
+      projectName: sheetProjectName(st),
       partCount: parts.length,
-      selectedName: parts.length === 1 ? parts[0].name : (st?.name || 'Part'),
+      selectedName: sheetIsolateName() || (parts.length === 1 ? parts[0].name : (sheetProjectName(st) !== 'Untitled Project' ? sheetProjectName(st) : 'All Parts')),
       W, D, H,
       cutList,
       views: { front, top, right, iso },
       isoTris,
+      parts: sheetParts,
     };
+  }
+
+  // =========================================================================
+  // CC-149: project / isolated-group naming + exploded isometric geometry
+  // =========================================================================
+  function isUntitledName(n) { return !n || /^untitled(\s+\d+)?(\s+project)?$/i.test(String(n).trim()); }
+  function sheetProjectName(st) {
+    const cands = [];
+    try { cands.push(st?.project_name, st?.name); } catch (_) {}
+    try { const t = window.ChipCADTabs?.active?.(); if (t) { cands.push(t.name); if (t.file) cands.push(String(t.file).split(/[\\/]/).pop()); } } catch (_) {}
+    try { cands.push(window.ChipCADFiles?.getCurrentFile?.()); } catch (_) {}
+    try { cands.push(String(document.title || '').replace(/\s+[—-]\s+ChipCAD.*$/i, '')); } catch (_) {}
+    for (let c of cands) {
+      if (!c) continue;
+      c = String(c).replace(/\.chipcad(\.json)?(\.gz)?$/i, '').replace(/\.json$/i, '').trim();
+      if (!isUntitledName(c) && !/^chipcad$/i.test(c)) return c;
+    }
+    return 'Untitled Project';
+  }
+  function sheetIsolateName() {
+    try { const iso = window.ChipCAD?.getIsolateState?.(); if (iso && iso.active && iso.name) return String(iso.name); } catch (_) {}
+    return '';
+  }
+
+  function buildExplodedIso(model, pct) {
+    const parts = model.parts || [];
+    if (parts.length < 2) return null;
+    const f = Math.max(0, Math.min(1, (pct == null ? 75 : pct) / 100));
+    let offs = {};
+    try { if (window.ChipCADExplode?.getOffsets) offs = window.ChipCADExplode.getOffsets(parts.map(p => p.id), 1) || {}; } catch (_) {}
+    const INV_SQRT2 = 1 / Math.SQRT2, INV_SQRT6 = 1 / Math.sqrt(6), INV_SQRT3 = 1 / Math.sqrt(3);
+    const P = (x, y, z) => [(x + y) * INV_SQRT2, (-x + y + 2 * z) * INV_SQRT6, (x - y + z) * INV_SQRT3];
+    const viewDir = [INV_SQRT3, -INV_SQRT3, INV_SQRT3];
+    const L = [0.45, -0.55, 0.70]; const ll = Math.hypot(L[0], L[1], L[2]);
+    const light = L.map(v => v / ll);
+    const out = { tris: [], segs: [], labels: [], uMin: Infinity, uMax: -Infinity, vMin: Infinity, vMax: -Infinity };
+    const grow = (u, v) => { if (u < out.uMin) out.uMin = u; if (u > out.uMax) out.uMax = u; if (v < out.vMin) out.vMin = v; if (v > out.vMax) out.vMax = v; };
+    parts.forEach((p, i) => {
+      const o = offs[String(p.id)] || [0, 0, 0];
+      const ox = o[0] * f, oy = o[1] * f, oz = o[2] * f;
+      for (const t of p.tris) {
+        const n = t[3];
+        if (n[0] * viewDir[0] + n[1] * viewDir[1] + n[2] * viewDir[2] <= 0.001) continue;
+        const pa = P(t[0][0] + ox, t[0][1] + oy, t[0][2] + oz);
+        const pb = P(t[1][0] + ox, t[1][1] + oy, t[1][2] + oz);
+        const pc = P(t[2][0] + ox, t[2][1] + oy, t[2][2] + oz);
+        const ndl = Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]);
+        const shade = 0.74 + 0.24 * ndl;
+        const [r, g, b] = hexToRgb01(p.color);
+        const hex = '#' + [r, g, b].map(v => Math.round(Math.min(1, (0.38 + 0.62 * v) * shade) * 255).toString(16).padStart(2, '0')).join('');
+        out.tris.push({ pts: [[pa[0], pa[1]], [pb[0], pb[1]], [pc[0], pc[1]]], depth: (pa[2] + pb[2] + pc[2]) / 3, fill: hex });
+      }
+      const e = p.edges;
+      for (let k = 0; k + 5 < e.length; k += 6) {
+        const a = P(e[k] + ox, e[k + 1] + oy, e[k + 2] + oz);
+        const b = P(e[k + 3] + ox, e[k + 4] + oy, e[k + 5] + oz);
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.05) continue;
+        out.segs.push([a[0], a[1], b[0], b[1]]);
+        grow(a[0], a[1]); grow(b[0], b[1]);
+      }
+      const c = P(p.center[0] + ox, p.center[1] + oy, p.center[2] + oz);
+      out.labels.push({ num: i + 1, u: c[0], v: c[1], name: p.name });
+    });
+    out.tris.sort((a, b) => a.depth - b.depth);
+    if (!isFinite(out.uMin)) { out.uMin = -1; out.uMax = 1; out.vMin = -1; out.vMax = 1; }
+    return out;
   }
 
   // =========================================================================
   // 4. SHEET LAYOUT & RENDERING (shared by SVG preview and Vector PDF)
   // =========================================================================
+  // CC-149: compact third-angle layout. Returns the view gaps / dimension margins and the
+  // largest clean scale (smallest ladder denominator) that lets TOP + FRONT + RIGHT fill the
+  // orthographic region (left of the Isometric / Exploded view column).
+  const LAY = { gapX: 16, gapY: 14, mL: 15, mB: 15, mT: 3, mR: 4, lbl: 6 };
+  function orthoNeed(model, cfg) {
+    const dims = cfg.showDims !== false;
+    const mL = dims ? LAY.mL : 4;
+    const mB = (dims ? LAY.mB : 3) + LAY.lbl;
+    return {
+      w: mL + model.W + LAY.gapX + model.D + LAY.mR,
+      h: LAY.mT + model.D + LAY.lbl + LAY.gapY + model.H + mB,
+      mL, mB,
+    };
+  }
+  function pickScale(minDenom) {
+    for (const sc of STANDARD_SCALES) if (sc >= minDenom - 1e-9) return sc;
+    return Math.ceil(minDenom / 10) * 10;
+  }
   function computeScaleDenom(model, cfg, drawW, drawH) {
     if (cfg.scale !== 'auto') {
       const n = parseFloat(cfg.scale);
       if (Number.isFinite(n) && n > 0) return n;
     }
-    // Need to fit:
-    //   Horizontal: Front(W) + gap(26mm) + Right(D) + margins(32mm)
-    //   Vertical:   Top(D) + gap(24mm) + Front(H) + margins(30mm)
-    //   Also Iso fits in top-right quadrant
-    const availW = Math.max(40, drawW - 58);
-    const availH = Math.max(40, drawH - 54);
-    const reqHoriz = (model.W + model.D) / availW;
-    const reqVert  = (model.D + model.H) / availH;
-    const isoW = model.views.iso.uw / Math.max(25, drawW * 0.42 - 14);
-    const isoH = model.views.iso.vh / Math.max(25, drawH * 0.46 - 14);
-    const minDenom = Math.max(reqHoriz, reqVert, isoW, isoH, 0.25);
-
-    for (const s of STANDARD_SCALES) {
-      if (s >= minDenom) return s;
-    }
-    return Math.ceil(minDenom / 10) * 10;
+    const need = orthoNeed(model, cfg);
+    const minDenom = Math.max(need.w / Math.max(30, drawW), need.h / Math.max(30, drawH), 0.25);
+    return pickScale(minDenom);
   }
 
   function drawArrowHead(ctx, tipX, tipY, dirX, dirY, len, halfW, color) {
@@ -602,6 +679,47 @@
     ctx.text(label, xLine - 1.5, midY, { sizePt: 7.5, bold: true, align: 'center', color: col, rotate: -90 });
   }
 
+  // CC-149: numbered callout balloons around the exploded view with leader lines.
+  function circlePts(cx, cy, r, n = 24) {
+    const pts = [];
+    for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+    return pts;
+  }
+  function drawBalloons(ctx, labels, box, cx, cy) {
+    if (!labels.length) return;
+    const R = 2.7;
+    const left = [], right = [];
+    for (const l of labels) (l.x < cx ? left : right).push(l);
+    const place = (arr, side) => {
+      if (!arr.length) return;
+      arr.sort((a, b) => a.y - b.y);
+      const top = box.y0 + R + 0.5, bot = box.y1 - R - 0.5;
+      const gap = Math.min(R * 2 + 1.2, (bot - top) / Math.max(1, arr.length - 1 || 1));
+      // spread evenly if crowded, otherwise keep near the part height
+      const ys = arr.map(l => Math.max(top, Math.min(bot, l.y)));
+      for (let i = 1; i < ys.length; i++) if (ys[i] < ys[i - 1] + gap) ys[i] = ys[i - 1] + gap;
+      if (ys.length && ys[ys.length - 1] > bot) {
+        ys[ys.length - 1] = bot;
+        for (let i = ys.length - 2; i >= 0; i--) if (ys[i] > ys[i + 1] - gap) ys[i] = ys[i + 1] - gap;
+      }
+      if (arr.length > 1 && (bot - top) < gap * (arr.length - 1)) {
+        for (let i = 0; i < ys.length; i++) ys[i] = top + (bot - top) * i / (ys.length - 1);
+      }
+      const bx = side < 0 ? box.x0 + R + 0.5 : box.x1 - R - 0.5;
+      arr.forEach((l, i) => {
+        const by = ys[i];
+        const dx = l.x - bx, dy = l.y - by;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d > R + 1) ctx.line(bx + dx / d * R, by + dy / d * R, l.x, l.y, { stroke: '#475569', strokeWidth: 0.16 });
+        ctx.polygon(circlePts(l.x, l.y, 0.45, 10), { fill: '#475569' });
+        ctx.polygon(circlePts(bx, by, R), { fill: '#ffffff', stroke: '#0f172a', strokeWidth: 0.25 });
+        ctx.text(String(l.num), bx, by + 0.95, { sizePt: 6.4, bold: true, align: 'center', color: '#0f172a' });
+      });
+    };
+    place(left, -1);
+    place(right, 1);
+  }
+
   function renderDrawingSheet(ctx, model, cfg) {
     const basePaper = PAPER_SIZES[cfg.paper] || PAPER_SIZES.letter;
     const W = cfg.orientation === 'landscape' ? Math.max(basePaper.w, basePaper.h) : Math.min(basePaper.w, basePaper.h);
@@ -628,11 +746,32 @@
 
     // Optional Cut List table (sits above title block on the right if enabled)
     const showCutList = !!cfg.showCutList && model.cutList.length > 0;
-    const cutListW = showCutList ? tbW : 0;
-    const drawAreaW = innerW - (showCutList && W > 260 ? cutListW + 4 : 0);
+    // CC-149: BOM width sized so full part names fit beside the W x D x H column.
+    const PT2MM = 25.4 / 72;
+    let bomW = tbW;
+    if (showCutList) {
+      let nameW = estTextWidthPt('PART NAME', 6.5, true) * PT2MM;
+      let dimW = estTextWidthPt('W × D × H', 6.5, true) * PT2MM;
+      const uu = cfg.units || 'mm';
+      for (const cp of model.cutList) {
+        nameW = Math.max(nameW, estTextWidthPt(cp.name, 6.2, false) * PT2MM);
+        dimW = Math.max(dimW, estTextWidthPt(`${formatDim(cp.w, uu)} × ${formatDim(cp.d, uu)} × ${formatDim(cp.h, uu)}`, 6.0, false) * PT2MM);
+      }
+      bomW = Math.max(tbW, Math.min(nameW + dimW + 17, innerW * 0.42));
+    }
+    const sideBom = showCutList && W > 260;
+    const cutListW = sideBom ? bomW : 0;
+    const drawAreaW = innerW - (sideBom ? cutListW + 4 : 0);
     const drawAreaH = innerH - tbH - 2;
 
-    const scaleDenom = computeScaleDenom(model, cfg, drawAreaW, drawAreaH);
+    // CC-149: split the drawing region into the orthographic block (left) and a generous
+    // Isometric / Exploded View column (right). Auto scale fits the ortho block snugly.
+    const multiPart = (model.parts || []).length > 1;
+    const exploded = multiPart && cfg.explodedView !== false;
+    const need = orthoNeed(model, cfg);
+    // FRONT + RIGHT span the bottom row, so the ortho block may use the whole width left of the BOM.
+    const orthoRegionW = drawAreaW;
+    const scaleDenom = computeScaleDenom(model, cfg, orthoRegionW, drawAreaH);
     const k = 1 / scaleDenom; // sheet mm per model mm
 
     // Third-angle projection layout:
@@ -643,13 +782,17 @@
     const td = model.D * k;
     const rd = model.D * k;
 
-    const gapX = Math.max(20, Math.min(34, (drawAreaW - fw - rd) * 0.32));
-    const gapY = Math.max(18, Math.min(30, (drawAreaH - fh - td) * 0.34));
+    const gapX = LAY.gapX;
+    const gapY = LAY.gapY + LAY.lbl;
 
     const totalOrthoW = fw + gapX + rd;
     const totalOrthoH = td + gapY + fh;
-    const startX = innerX + Math.max(16, (drawAreaW - totalOrthoW) * 0.42);
-    const startY = innerY + Math.max(12, (drawAreaH - totalOrthoH) * 0.45);
+    // Centre the ortho block (with its dimension margins) inside the left region.
+    const blockW = need.mL + totalOrthoW + LAY.mR;
+    const blockX = innerX + Math.max(1, (orthoRegionW - blockW) * 0.5);
+    const startX = blockX + need.mL;
+    const blockH = LAY.mT + td + gapY + fh + need.mB;
+    const startY = innerY + LAY.mT + Math.max(0, (drawAreaH - blockH) * 0.5);
 
     const topCx   = startX + fw / 2;
     const topCy   = startY + td / 2;
@@ -701,37 +844,70 @@
       drawHorizDim(ctx, rightCx - rd / 2, rightCx + rd / 2, rightCy + fh / 2, rightCy + fh / 2 + 6.5, formatDim(model.D, u));
     }
 
-    // ISOMETRIC VIEW in upper-right quadrant
-    const isoBoxX = Math.max(topCx + fw / 2 + 12, innerX + drawAreaW * 0.54);
-    const isoBoxY = innerY + 6;
-    const isoBoxW = Math.max(36, (innerX + drawAreaW - 4) - isoBoxX);
-    const isoBoxH = Math.max(36, Math.min(td + gapY - 6, drawAreaH * 0.52));
-    const isoCx = isoBoxX + isoBoxW / 2;
-    const isoCy = isoBoxY + isoBoxH / 2;
-    const isoK = Math.min(
-      k,
-      (isoBoxW - 10) / Math.max(1, model.views.iso.uw),
-      (isoBoxH - 14) / Math.max(1, model.views.iso.vh)
-    );
-    const isoMidU = (model.views.iso.uMin + model.views.iso.uMax) / 2;
-    const isoMidV = (model.views.iso.vMin + model.views.iso.vMax) / 2;
-
-    ctx.pushClip(isoBoxX, isoBoxY, isoBoxW, isoBoxH);
-    if (cfg.shadedIso && model.isoTris.length) {
-      for (const t of model.isoTris) {
-        const pts = t.pts.map(p => [isoCx + (p[0] - isoMidU) * isoK, isoCy - (p[1] - isoMidV) * isoK]);
-        ctx.polygon(pts, { fill: t.fill });
-      }
+    // ISOMETRIC / EXPLODED VIEW: fills the right column above the BOM / title block.
+    const rightEdge = innerX + innerW;
+    // The iso column starts just right of the (narrow) TOP view, filling the open area above RIGHT.
+    let colX = topCx + fw / 2 + 12;
+    let colBottom = innerY + innerH - 8;
+    if (sideBom) {
+      const rowH0 = 4.6;
+      const maxRows0 = Math.min(model.cutList.length, Math.max(4, Math.floor((tbY - innerY - 18) / rowH0)));
+      const rows0 = maxRows0 + (model.cutList.length > maxRows0 ? 1 : 0);
+      colBottom = Math.max(innerY + 4, tbY - (5.4 + rows0 * rowH0) - 3) - 7;
+    } else {
+      colBottom = tbY - 4;
     }
-    const isoSegs = model.views.iso.segs.map(s => [
-      isoCx + (s[0] - isoMidU) * isoK,
-      isoCy - (s[1] - isoMidV) * isoK,
-      isoCx + (s[2] - isoMidU) * isoK,
-      isoCy - (s[3] - isoMidV) * isoK,
-    ]);
-    ctx.segments(isoSegs, { stroke: '#0f172a', strokeWidth: 0.24 });
-    ctx.popClip();
-    ctx.text('ISOMETRIC', isoCx, isoBoxY + isoBoxH + 3.2, { sizePt: 7, bold: true, align: 'center', color: '#475569' });
+    // ...and may extend down to just above the RIGHT view (its depth dimension sits below it).
+    colBottom = Math.max(colBottom, rightCy - fh / 2 - 5);
+    const isoBoxX = colX;
+    const isoBoxY = innerY + 3;
+    const isoBoxW = Math.max(36, rightEdge - 3 - isoBoxX);
+    const isoBoxH = Math.max(30, colBottom - isoBoxY - 4);
+    const isoCx = isoBoxX + isoBoxW / 2;
+    const isoCy = isoBoxY + isoBoxH / 2 + (exploded ? 2 : 0);
+    const exPct = cfg.explodePct == null ? 75 : cfg.explodePct;
+
+    if (exploded) {
+      const ex = buildExplodedIso(model, exPct);
+      if (ex) {
+        const pad = 9;
+        const capH = 4;
+        const exK = Math.min((isoBoxW - 2 * pad) / Math.max(1, ex.uMax - ex.uMin), (isoBoxH - 2 * pad - capH) / Math.max(1, ex.vMax - ex.vMin));
+        const midU = (ex.uMin + ex.uMax) / 2, midV = (ex.vMin + ex.vMax) / 2;
+        const MX = (u) => isoCx + (u - midU) * exK;
+        const MY = (v) => isoCy - (v - midV) * exK;
+        if (cfg.shadedIso !== false) {
+          for (const t of ex.tris) ctx.polygon(t.pts.map(p => [MX(p[0]), MY(p[1])]), { fill: t.fill });
+        }
+        ctx.segments(ex.segs.map(g => [MX(g[0]), MY(g[1]), MX(g[2]), MY(g[3])]), { stroke: '#0f172a', strokeWidth: 0.22 });
+        drawBalloons(ctx, ex.labels.map(l => ({ num: l.num, x: MX(l.u), y: MY(l.v) })),
+          { x0: isoBoxX + 1, y0: isoBoxY + 1, x1: isoBoxX + isoBoxW - 1, y1: isoBoxY + isoBoxH - 1 }, isoCx, isoCy);
+      }
+      ctx.text(`EXPLODED ISOMETRIC VIEW (${Math.round(exPct)}%)  ·  balloons match the parts list #`, isoBoxX + 1, isoBoxY + 3.2, { sizePt: 7, bold: true, align: 'left', color: '#475569' });
+    } else {
+      const isoK = Math.min(
+        (isoBoxW - 10) / Math.max(1, model.views.iso.uw),
+        (isoBoxH - 12) / Math.max(1, model.views.iso.vh)
+      );
+      const isoMidU = (model.views.iso.uMin + model.views.iso.uMax) / 2;
+      const isoMidV = (model.views.iso.vMin + model.views.iso.vMax) / 2;
+      ctx.pushClip(isoBoxX, isoBoxY, isoBoxW, isoBoxH);
+      if (cfg.shadedIso && model.isoTris.length) {
+        for (const t of model.isoTris) {
+          const pts = t.pts.map(p => [isoCx + (p[0] - isoMidU) * isoK, isoCy - (p[1] - isoMidV) * isoK]);
+          ctx.polygon(pts, { fill: t.fill });
+        }
+      }
+      const isoSegs = model.views.iso.segs.map(g => [
+        isoCx + (g[0] - isoMidU) * isoK,
+        isoCy - (g[1] - isoMidV) * isoK,
+        isoCx + (g[2] - isoMidU) * isoK,
+        isoCy - (g[3] - isoMidV) * isoK,
+      ]);
+      ctx.segments(isoSegs, { stroke: '#0f172a', strokeWidth: 0.24 });
+      ctx.popClip();
+      ctx.text('ISOMETRIC', isoCx, isoBoxY + isoBoxH + 3.4, { sizePt: 7, bold: true, align: 'center', color: '#475569' });
+    }
 
     // Optional Cut List / Part Dimensions table
     if (showCutList) {
@@ -740,31 +916,37 @@
       const hasMore = model.cutList.length > maxRows;
       const totalRows = maxRows + (hasMore ? 1 : 0);
       const tblH = 5.4 + totalRows * rowH;
-      const tblX = tbX;
+      const tblX = tbX + tbW - bomW;
       const tblY = Math.max(innerY + 4, tbY - tblH - 3);
       const u = cfg.units || 'mm';
 
-      ctx.rect(tblX, tblY, tbW, tblH, { fill: '#ffffff', stroke: '#334155', strokeWidth: 0.3 });
-      ctx.rect(tblX, tblY, tbW, 5.4, { fill: '#f1f5f9', stroke: '#334155', strokeWidth: 0.25 });
+      ctx.rect(tblX, tblY, bomW, tblH, { fill: '#ffffff', stroke: '#334155', strokeWidth: 0.3 });
+      ctx.rect(tblX, tblY, bomW, 5.4, { fill: '#f1f5f9', stroke: '#334155', strokeWidth: 0.25 });
       ctx.text('#', tblX + 3, tblY + 3.7, { sizePt: 6.5, bold: true, color: '#0f172a' });
       ctx.text('PART NAME', tblX + 10, tblY + 3.7, { sizePt: 6.5, bold: true, color: '#0f172a' });
-      ctx.text('W × D × H', tblX + tbW - 2.5, tblY + 3.7, { sizePt: 6.5, bold: true, align: 'right', color: '#0f172a' });
+      ctx.text('W × D × H', tblX + bomW - 2.5, tblY + 3.7, { sizePt: 6.5, bold: true, align: 'right', color: '#0f172a' });
 
       for (let i = 0; i < maxRows; i++) {
         const p = model.cutList[i];
         const ry = tblY + 5.4 + i * rowH;
-        if (i % 2 === 1) ctx.rect(tblX + 0.2, ry, tbW - 0.4, rowH, { fill: '#f8fafc' });
-        ctx.line(tblX, ry, tblX + tbW, ry, { stroke: '#e2e8f0', strokeWidth: 0.14 });
+        if (i % 2 === 1) ctx.rect(tblX + 0.2, ry, bomW - 0.4, rowH, { fill: '#f8fafc' });
+        ctx.line(tblX, ry, tblX + bomW, ry, { stroke: '#e2e8f0', strokeWidth: 0.14 });
         ctx.text(String(i + 1), tblX + 3, ry + 3.2, { sizePt: 6.2, color: '#475569' });
-        const nm = p.name.length > 22 ? p.name.slice(0, 21) + '…' : p.name;
+        const dimsW = estTextWidthPt(`${formatDim(p.w, u)} × ${formatDim(p.d, u)} × ${formatDim(p.h, u)}`, 6.0, false) * PT2MM;
+        const nameAvail = bomW - 10 - dimsW - 6;
+        let nm = p.name;
+        if (estTextWidthPt(nm, 6.2, false) * PT2MM > nameAvail) {
+          while (nm.length > 3 && estTextWidthPt(nm + '…', 6.2, false) * PT2MM > nameAvail) nm = nm.slice(0, -1);
+          nm += '…';
+        }
         ctx.text(nm, tblX + 10, ry + 3.2, { sizePt: 6.2, color: '#0f172a' });
         const dims = `${formatDim(p.w, u)} × ${formatDim(p.d, u)} × ${formatDim(p.h, u)}`;
-        ctx.text(dims, tblX + tbW - 2.5, ry + 3.2, { sizePt: 6.0, align: 'right', color: '#334155' });
+        ctx.text(dims, tblX + bomW - 2.5, ry + 3.2, { sizePt: 6.0, align: 'right', color: '#334155' });
       }
       if (hasMore) {
         const ry = tblY + 5.4 + maxRows * rowH;
-        ctx.line(tblX, ry, tblX + tbW, ry, { stroke: '#cbd5e1', strokeWidth: 0.16 });
-        ctx.text(`+ ${model.cutList.length - maxRows} more parts (${model.cutList.length} total)`, tblX + tbW / 2, ry + 3.2, { sizePt: 6.0, align: 'center', color: '#64748b' });
+        ctx.line(tblX, ry, tblX + bomW, ry, { stroke: '#cbd5e1', strokeWidth: 0.16 });
+        ctx.text(`+ ${model.cutList.length - maxRows} more parts (${model.cutList.length} total)`, tblX + bomW / 2, ry + 3.2, { sizePt: 6.0, align: 'center', color: '#64748b' });
       }
     }
 
@@ -839,7 +1021,7 @@
   // =========================================================================
   // CC-99: Saved Drawing Sheets (persisted in scene_meta.drawingSheets inside the project file)
   // =========================================================================
-  const SHEET_CFG_KEYS = ['scope', 'paper', 'orientation', 'scale', 'units', 'showDims', 'showCutList', 'shadedIso', 'showCenterlines', 'projectTitle', 'partTitle', 'drawnBy', 'date'];
+  const SHEET_CFG_KEYS = ['scope', 'paper', 'orientation', 'scale', 'units', 'showDims', 'showCutList', 'shadedIso', 'showCenterlines', 'explodedView', 'explodePct', 'projectTitle', 'partTitle', 'drawnBy', 'date'];
   function savedSheets() {
     const st = window.ChipCAD?.getState?.();
     const arr = st?.scene_meta?.drawingSheets;
@@ -878,6 +1060,8 @@
       showCutList: initialModel.partCount > 1,
       shadedIso: true,
       showCenterlines: false,
+      explodedView: true,
+      explodePct: 75,
       projectTitle: initialModel.projectName,
       partTitle: initialModel.selectedName,
       drawnBy: localStorage.getItem('chipcad.sheetDrawnBy') || 'ChipCAD',
@@ -886,6 +1070,7 @@
     let currentSheetId = null;
     if (saved && saved.cfg) {
       cfg = { ...cfg, ...pickCfg(saved.cfg) };
+      if (isUntitledName(cfg.projectTitle)) cfg.projectTitle = initialModel.projectName;
       currentSheetId = saved.id || null;
     }
 
@@ -956,6 +1141,10 @@
             <label class="cc-sh-chk"><input type="checkbox" id="cc-sh-cutlist"${cfg.showCutList ? ' checked' : ''} /> Cut List / Part Dimensions Table</label>
             <label class="cc-sh-chk"><input type="checkbox" id="cc-sh-iso" checked /> Shaded Isometric View</label>
             <label class="cc-sh-chk"><input type="checkbox" id="cc-sh-center" /> View Centerlines</label>
+            <label class="cc-sh-chk" title="Show the parts flown apart in an exploded isometric view with numbered balloons matching the parts list"><input type="checkbox" id="cc-sh-exploded" checked /> Exploded View (isometric + balloons)</label>
+            <label class="cc-sh-field" id="cc-sh-explode-amt-wrap"><span>Explode Amount <b id="cc-sh-explode-val">75%</b></span>
+              <input type="range" id="cc-sh-explode-amt" min="0" max="100" step="5" value="75" />
+            </label>
 
             <div class="cc-sh-sec">Title Block</div>
             <label class="cc-sh-field"><span>Project Name</span>
@@ -1044,6 +1233,8 @@
     $id('cc-sh-cutlist').onchange = (e) => { cfg.showCutList = e.target.checked; refreshPreview(); };
     $id('cc-sh-iso').onchange = (e) => { cfg.shadedIso = e.target.checked; refreshPreview(); };
     $id('cc-sh-center').onchange = (e) => { cfg.showCenterlines = e.target.checked; refreshPreview(); };
+    $id('cc-sh-exploded').onchange = (e) => { cfg.explodedView = e.target.checked; refreshPreview(); };
+    $id('cc-sh-explode-amt').oninput = (e) => { cfg.explodePct = Number(e.target.value); const v = $id('cc-sh-explode-val'); if (v) v.textContent = cfg.explodePct + '%'; refreshPreview(); };
     $id('cc-sh-proj').oninput = (e) => { cfg.projectTitle = e.target.value; refreshPreview(); };
     $id('cc-sh-part').oninput = (e) => { cfg.partTitle = e.target.value; refreshPreview(); };
     $id('cc-sh-by').oninput = (e) => {
@@ -1074,7 +1265,8 @@
       const chk = (id, v) => { const el = $id(id); if (el) el.checked = !!v; };
       set('cc-sh-scope', cfg.scope); set('cc-sh-paper', cfg.paper); set('cc-sh-orient', cfg.orientation);
       set('cc-sh-units', cfg.units); set('cc-sh-scale', String(cfg.scale));
-      chk('cc-sh-dims', cfg.showDims); chk('cc-sh-cutlist', cfg.showCutList); chk('cc-sh-iso', cfg.shadedIso); chk('cc-sh-center', cfg.showCenterlines);
+      chk('cc-sh-dims', cfg.showDims); chk('cc-sh-cutlist', cfg.showCutList); chk('cc-sh-iso', cfg.shadedIso); chk('cc-sh-center', cfg.showCenterlines); chk('cc-sh-exploded', cfg.explodedView !== false);
+      set('cc-sh-explode-amt', cfg.explodePct == null ? 75 : cfg.explodePct); const evx = $id('cc-sh-explode-val'); if (evx) evx.textContent = (cfg.explodePct == null ? 75 : cfg.explodePct) + '%';
       set('cc-sh-proj', cfg.projectTitle); set('cc-sh-part', cfg.partTitle); set('cc-sh-by', cfg.drawnBy); set('cc-sh-date', cfg.date);
     }
     syncControlsFromCfg();

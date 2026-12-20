@@ -321,23 +321,269 @@
       trailMat.dashSize = Math.max(4, layout.diag * 0.012); trailMat.gapSize = trailMat.dashSize * 0.65;
     }
 
+    // ---------------- CC-149: Isolate Mode Explode View ----------------
+    // Smart assembly explosion of ONLY the isolated parts, driven from the Isolate pill.
+    // Shares the same applyObj() bookkeeping as the global Exploded View, so positions always
+    // return to the exact assembled transform at 0% / when leaving Isolate.
+    const ISO = { on: false, pct: 80, disp: 0, anim: null, playing: false, phase: 'idle', phaseT0: 0, key: '', lastSig: '' };
+    const isoVec = new THREE.Vector3();
+    function isoStateNow() { try { return C.getIsolateState ? C.getIsolateState() : null; } catch (_) { return null; } }
+    function isoActive() { const s = isoStateNow(); return !!(s && s.active && s.keep && s.keep.length); }
+
+    const isoUi = document.createElement('span');
+    isoUi.id = 'cv-iso-explode';
+    isoUi.className = 'cv-iso-explode';
+    isoUi.innerHTML = '<button type="button" id="cv-ixe-btn" title="Explode: fly the isolated parts apart so every joint is visible (click again to bring them back)">Explode</button>'
+      + '<input type="range" id="cv-ixe-slider" min="0" max="100" step="1" value="0" aria-label="Isolate explode amount" title="Explode amount: 0% assembled, 100% fully exploded">'
+      + '<span class="cv-ixe-val" id="cv-ixe-val">0%</span>'
+      + '<button type="button" id="cv-ixe-play" title="Play: explode out, hold so you can inspect the joints, then glide back together (loops until paused)">&#9654; Play</button>';
+    const isoCss = document.createElement('style');
+    isoCss.textContent = '.cv-iso-explode{display:inline-flex;align-items:center;gap:5px;flex-wrap:nowrap;white-space:nowrap;padding-left:8px;border-left:1px solid rgba(148,163,184,.35)}'
+      + '.cv-iso-explode button{border:1px solid rgba(148,163,184,.55)!important;background:rgba(30,41,59,.85)!important;color:#e2e8f0!important;border-radius:999px;font-size:11.5px;font-weight:700;padding:3px 9px!important;cursor:pointer}'
+      + '.cv-iso-explode button:hover{background:#334155!important}'
+      + '.cv-iso-explode button.active{background:#f59e0b!important;border-color:#f59e0b!important;color:#1c1917!important}'
+      + '.cv-iso-explode input[type=range]{width:84px;min-width:56px;height:14px;margin:0;accent-color:#f59e0b;cursor:pointer}'
+      + '.cv-ixe-val{font-size:11px;font-weight:600;color:#e2e8f0;min-width:30px;font-variant-numeric:tabular-nums}';
+    document.head.appendChild(isoCss);
+    function isoMountUi() {
+      const ip = document.getElementById('cv-iso-pill');
+      if (!ip || isoUi.parentElement === ip) return;
+      const un = ip.querySelector('#cv-iso-pill-btn');
+      if (un) ip.insertBefore(isoUi, un); else ip.appendChild(isoUi);
+    }
+    for (const ev of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'wheel', 'dblclick', 'click', 'contextmenu', 'keydown', 'keyup']) {
+      isoUi.addEventListener(ev, (e) => e.stopPropagation());
+    }
+    const isoSlider = isoUi.querySelector('#cv-ixe-slider');
+    const isoBtn = isoUi.querySelector('#cv-ixe-btn');
+    const isoPlayBtn = isoUi.querySelector('#cv-ixe-play');
+    const isoEase = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+    function isoAnimateTo(to, dur) {
+      ISO.anim = { from: ISO.disp, to, t0: performance.now(), dur: dur || 650 };
+    }
+    function isoStopPlay() { ISO.playing = false; ISO.phase = 'idle'; }
+    function isoSetPct(v, animate) {
+      v = Math.max(0, Math.min(100, Number(v) || 0));
+      isoStopPlay();
+      ISO.pct = v;
+      ISO.on = v > 0;
+      if (animate) isoAnimateTo(v / 100);
+      else { ISO.anim = null; ISO.disp = v / 100; }
+      isoSyncUi();
+    }
+    function isoToggle() {
+      if (!isoActive()) return;
+      if (ISO.on || ISO.disp > 0.001) isoSetPct(0, true);
+      else { ISO.pct = 80; ISO.on = true; isoStopPlay(); isoAnimateTo(0.8, 750); }
+      isoSyncUi();
+    }
+    function isoTogglePlay() {
+      if (!isoActive()) return ISO.playing;
+      if (ISO.playing) { isoStopPlay(); ISO.anim = null; ISO.pct = Math.round(ISO.disp * 100); ISO.on = ISO.pct > 0; }
+      else {
+        ISO.playing = true; ISO.on = true; ISO.anim = null;
+        ISO.phase = 'out'; ISO.phaseT0 = performance.now(); ISO.phaseFrom = ISO.disp;
+      }
+      isoSyncUi();
+      return ISO.playing;
+    }
+    function isoReset(animate) {
+      isoStopPlay();
+      ISO.on = false; ISO.pct = 80;
+      if (animate && ISO.disp > 0) isoAnimateTo(0, 300); else { ISO.anim = null; ISO.disp = 0; }
+      isoSyncUi();
+    }
+    isoBtn.addEventListener('click', isoToggle);
+    isoPlayBtn.addEventListener('click', isoTogglePlay);
+    isoSlider.addEventListener('input', () => isoSetPct(Number(isoSlider.value), false));
+
+    function isoStep(now) {
+      if (ISO.playing) {
+        const el = now - ISO.phaseT0;
+        if (ISO.phase === 'out') {
+          const dur = 1500 * Math.max(0.15, 1 - (ISO.phaseFrom || 0));
+          const t = Math.min(1, el / dur);
+          ISO.disp = (ISO.phaseFrom || 0) + (1 - (ISO.phaseFrom || 0)) * isoEase(t);
+          if (t >= 1) { ISO.phase = 'hold'; ISO.phaseT0 = now; }
+        } else if (ISO.phase === 'hold') {
+          ISO.disp = 1;
+          if (el >= 900) { ISO.phase = 'back'; ISO.phaseT0 = now; }
+        } else if (ISO.phase === 'back') {
+          const t = Math.min(1, el / 1700);
+          ISO.disp = 1 - isoEase(t);
+          if (t >= 1) { ISO.phase = 'rest'; ISO.phaseT0 = now; }
+        } else {
+          ISO.disp = 0;
+          if (el >= 500) { ISO.phase = 'out'; ISO.phaseT0 = now; ISO.phaseFrom = 0; }
+        }
+        ISO.pct = Math.round(ISO.disp * 100);
+        return;
+      }
+      if (ISO.anim) {
+        const t = Math.min(1, (now - ISO.anim.t0) / ISO.anim.dur);
+        ISO.disp = ISO.anim.from + (ISO.anim.to - ISO.anim.from) * isoEase(t);
+        if (t >= 1) { ISO.disp = ISO.anim.to; ISO.anim = null; }
+      } else {
+        ISO.disp = ISO.on ? ISO.pct / 100 : 0;
+      }
+    }
+    function isoSyncUi() {
+      const shown = Math.round(ISO.disp * 100);
+      if (document.activeElement !== isoSlider) isoSlider.value = String(shown);
+      isoUi.querySelector('#cv-ixe-val').textContent = shown + '%';
+      isoBtn.classList.toggle('active', ISO.on || ISO.disp > 0.001);
+      isoBtn.setAttribute('aria-pressed', ISO.on ? 'true' : 'false');
+      isoPlayBtn.classList.toggle('active', ISO.playing);
+      isoPlayBtn.innerHTML = ISO.playing ? '&#9208; Pause' : '&#9654; Play';
+    }
+
+    // Smart assembly offsets (world mm at 100%), keyed by part id.
+    let isoLayout = { sig: '', offs: new Map(), ids: [] };
+    function isoBoxOf(p, e) {
+      const b = new THREE.Box3();
+      const pos = e && e.positions;
+      if (pos && pos.length >= 3) {
+        for (let i = 0; i + 2 < pos.length; i += 3) b.expandByPoint(isoVec.set(pos[i], pos[i + 1], pos[i + 2]));
+        // geometry is stored in assembled coordinates; follow Interact base transform if any
+        if (e.mesh) { const base = baseOf(e.mesh); b.translate(base); }
+        return b;
+      }
+      return partBox(p, e);
+    }
+    function computeIsoLayout(ids) {
+      const st = C.getState();
+      const parts = (st && st.parts) || [];
+      const pm = C.getPartMeshes();
+      const want = ids ? new Set(ids.map(String)) : null;
+      const iso = isoStateNow();
+      const keep = want || new Set(((iso && iso.keep) || []).map(String));
+      const sig = [...keep].sort().join(',') + '|' + parts.length + '|' + pm.size;
+      if (!want && sig === isoLayout.sig) return isoLayout;
+      const info = [];
+      const all = new THREE.Box3();
+      for (const p of parts) {
+        const id = String(p.id);
+        if (!keep.has(id)) continue;
+        const e = pm.get(p.id) || pm.get(id);
+        if (!e || !e.mesh) continue;
+        const b = isoBoxOf(p, e);
+        if (b.isEmpty()) continue;
+        info.push({ id, name: String(p.name || ''), box: b, c: b.getCenter(new THREE.Vector3()), s: b.getSize(new THREE.Vector3()) });
+        all.union(b);
+      }
+      const offs = new Map();
+      if (info.length < 2 || all.isEmpty()) {
+        for (const i of info) offs.set(i.id, new THREE.Vector3());
+        if (!want) isoLayout = { sig, offs, ids: info.map(i => i.id) };
+        return { sig, offs, ids: info.map(i => i.id) };
+      }
+      const Cc = all.getCenter(new THREE.Vector3());
+      const S = all.getSize(new THREE.Vector3());
+      const span = Math.max(1, S.x, S.y, S.z);
+      const half = [Math.max(1, S.x / 2), Math.max(1, S.y / 2), Math.max(1, S.z / 2)];
+      const thin = Math.min(S.x, S.y, S.z);
+      const flatGroup = thin < span * 0.2; // door / panel-like assembly: separate flat parts along thickness
+      const groups = new Map(); // axis*2+sign -> list
+      for (const i of info) {
+        const d = i.c.clone().sub(Cc);
+        const n = [d.x / half[0], d.y / half[1], d.z / half[2]];
+        let ax = 0;
+        for (let k = 1; k < 3; k++) if (Math.abs(n[k]) > Math.abs(n[ax])) ax = k;
+        // Panels separate along their own thickness (a drawer-front stile is thin front-to-back,
+        // so it flies forward with the rest of the drawer front instead of sideways).
+        const dm = [i.s.x, i.s.y, i.s.z];
+        let tn = 0;
+        for (let k = 1; k < 3; k++) if (dm[k] < dm[tn]) tn = k;
+        const srt = dm.slice().sort((a, b) => a - b);
+        if (srt[0] < srt[1] * 0.6 && !/pull|knob|handle/i.test(i.name)) ax = tn;
+        if (/pull|knob|handle/i.test(i.name)) ax = 1;
+        // Thin captured panel (drawer bottom) sitting low: drop it straight down.
+        const dims = [i.s.x, i.s.y, i.s.z];
+        const isThinPanel = dims[2] < Math.min(dims[0], dims[1]) * 0.35;
+        if ((/bottom/i.test(i.name) && !/rail|shelf/i.test(i.name) && isThinPanel && d.z <= 0) ) { ax = 2; i.forceNeg = true; }
+        let sg = i.forceNeg ? -1 : (n[ax] >= 0 ? 1 : -1);
+        if (Math.abs(n[ax]) < 0.04 && !i.forceNeg) { i.axis = -1; offs.set(i.id, new THREE.Vector3()); continue; }
+        if (flatGroup && ax !== 2 && Math.abs(n[2]) < 0.5 && /panel|glass/i.test(i.name) === false && false) {}
+        i.axis = ax; i.sign = sg; i.nd = Math.abs(n[ax]);
+        const key = ax * 2 + (sg > 0 ? 1 : 0);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(i);
+      }
+      const BASE = span * 0.24;
+      const STEP = span * 0.15;
+      for (const [key, list] of groups) {
+        const ax = key >> 1, sg = (key & 1) ? 1 : -1;
+        // Stacked parts on the same side: order by how far out they sit along that axis.
+        list.sort((a, b) => {
+          const pa = sg * a.c.getComponent(ax), pb = sg * b.c.getComponent(ax);
+          if (Math.abs(pa - pb) > 0.5) return pa - pb;
+          return a.nd - b.nd;
+        });
+        // Cluster parts that sit at (nearly) the same depth so side-by-side pieces move together.
+        let rank = -1, prev = null;
+        const ranks = [];
+        for (const i of list) {
+          const p = sg * i.c.getComponent(ax);
+          if (prev === null || Math.abs(p - prev) > span * 0.012) rank++;
+          ranks.push(rank); prev = p;
+        }
+        list.forEach((i, idx) => {
+          const v = new THREE.Vector3();
+          v.setComponent(ax, sg * (BASE + STEP * ranks[idx]));
+          offs.set(i.id, v);
+        });
+      }
+      const res = { sig, offs, ids: info.map(i => i.id), center: Cc, size: S };
+      if (!want) isoLayout = res;
+      return res;
+    }
+
+    function isoTick() {
+      isoMountUi();
+      const st = isoStateNow();
+      const active = !!(st && st.active && st.keep && st.keep.length);
+      const key = active ? (st.name || '') + '|' + st.keep.map(String).sort().join(',') : '';
+      if (key !== ISO.key) {
+        // Entered / left Isolate or switched isolated group: everything back to exact assembled positions.
+        ISO.key = key;
+        isoStopPlay(); ISO.anim = null; ISO.disp = 0; ISO.on = false; ISO.pct = 80;
+        isoLayout.sig = '';
+      }
+      if (!active) { if (ISO.disp !== 0) { ISO.disp = 0; } isoSyncUi(); return { active: false, f: 0, keep: null }; }
+      isoStep(performance.now());
+      isoSyncUi();
+      return { active: true, f: Math.max(0, Math.min(1, ISO.disp)), keep: new Set(st.keep.map(String)) };
+    }
+
     // ---------------- Frame update ----------------
     let wasActive = false;
+    let isoWas = false;
     function update() {
       const now = performance.now();
       stepAnim(now);
       if (!S.anim) S.disp = targetFactor();
-      const f = Math.max(0, Math.min(1, S.disp));
+      let f = Math.max(0, Math.min(1, S.disp));
       const pm = C.getPartMeshes();
-      if (f > 0) computeLayout();
+      const IT = isoTick();
+      const isoDrive = IT.active && (IT.f > 0 || ISO.anim || ISO.playing || isoWas);
+      let isoL = null;
+      if (isoDrive && IT.f > 0) isoL = computeIsoLayout(null);
+      if (!isoDrive && f > 0) computeLayout();
       appliedParts.clear();
       for (const [id, e] of pm) {
-        const off = partOffset(id, f);
+        let off;
+        if (isoDrive) {
+          off = new THREE.Vector3();
+          const v = isoL && IT.keep.has(String(id)) ? isoL.offs.get(String(id)) : null;
+          if (v) off.copy(v).multiplyScalar(IT.f);
+        } else off = partOffset(id, f);
         applyObj(e.mesh, off);
         if (e.edges) applyObj(e.edges, off);
         appliedParts.set(String(id), off);
       }
-      const active = f > 0;
+      const active = f > 0 || (isoDrive && (IT.f > 0 || isoWas));
+      isoWas = !!(isoDrive && IT.f > 0);
       if (active || wasActive) {
         if (!highlightGroup || !highlightGroup.parent) {
           const pm0 = C.getPartMeshes();
@@ -497,6 +743,32 @@
     syncUi();
 
     window.ChipCADExplode = {
+      // CC-149 Isolate Mode explode API (also used by the Drawing Sheet exploded view)
+      isolate: {
+        isActive: isoActive,
+        isOn: () => ISO.on,
+        isPlaying: () => ISO.playing,
+        setFactor: (t) => { t = Number(t) || 0; isoSetPct(t <= 1 ? t * 100 : t, false); return ISO.disp; },
+        getFactor: () => ISO.disp,
+        toggle: isoToggle,
+        togglePlay: isoTogglePlay,
+        reset: () => isoReset(false),
+      },
+      isIsolateActive: isoActive,
+      isPlaying: () => ISO.playing,
+      togglePlay: isoTogglePlay,
+      setIsolateFactor: (t) => { t = Number(t) || 0; isoSetPct(t <= 1 ? t * 100 : t, false); return ISO.disp; },
+      getIsolateFactor: () => ISO.disp,
+      // offsets (world mm at `factor`, default 1) for a list of part ids / parts; default = current isolated parts
+      getOffsets: (parts, factor) => {
+        let ids = null;
+        if (Array.isArray(parts) && parts.length) ids = parts.map(p => String(p && typeof p === 'object' ? p.id : p));
+        const L = computeIsoLayout(ids);
+        const f = factor == null ? 1 : Math.max(0, Math.min(1, Number(factor) > 1 ? Number(factor) / 100 : Number(factor)));
+        const o = {};
+        for (const id of L.ids) { const v = L.offs.get(id) || new THREE.Vector3(); o[id] = [v.x * f, v.y * f, v.z * f]; }
+        return o;
+      },
       getState: () => ({ enabled: S.enabled, factor: S.pct / 100, pct: S.pct, trails: S.trails, customOffsets: JSON.parse(JSON.stringify(S.custom)), displayed: S.disp, animating: !!S.anim }),
       setEnabled,
       setFactor: (f) => setPct(Number(f) <= 1 ? Number(f) * 100 : Number(f)),
