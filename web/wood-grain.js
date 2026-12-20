@@ -19,7 +19,7 @@ const MODE_IDS = new Set(GRAIN_MODES.map(m => m.id));
 // so an auto-grained cabinet part keeps exactly its own colour.
 export const WOOD_SPECIES = {
   cherry: { name: 'Red Cherry',   base: '#9B4435', dark: '#5E2018', light: '#B85A48', rough: 0.46, contrast: 0.34, rings: 7,  cathedral: 0.55, pores: 0.10, wave: 0.6 },
-  birch:  { name: 'Birch Plywood', base: '#DFC79C', dark: '#B08F5E', light: '#F0E2C4', rough: 0.56, contrast: 0.22, rings: 5,  cathedral: 0.35, pores: 0.05, wave: 0.9 },
+  birch:  { name: 'Birch Plywood', base: '#F0E5CE', dark: '#DCC9A6', light: '#F7EFDF', rough: 0.62, contrast: 0.08, rings: 5,  cathedral: 0.35, pores: 0.0, wave: 0.9, plywood: true },
   oak:    { name: 'White Oak',    base: '#C9A46E', dark: '#8A6636', light: '#E0C494', rough: 0.56, contrast: 0.40, rings: 9,  cathedral: 0.45, pores: 0.30, wave: 0.5, fleck: true },
   walnut: { name: 'Black Walnut', base: '#5C3C28', dark: '#2E1B10', light: '#7A5438', rough: 0.50, contrast: 0.42, rings: 7,  cathedral: 0.70, pores: 0.18, wave: 0.8 },
   maple:  { name: 'Hard Maple',   base: '#E5C69B', dark: '#C29A66', light: '#F2DCB8', rough: 0.50, contrast: 0.18, rings: 6,  cathedral: 0.25, pores: 0.04, wave: 0.5 },
@@ -191,10 +191,115 @@ function buildEndGrain(sp, tint) {
   return { map: toTexture(col, true) };
 }
 
+// CC-152: Baltic Birch face veneer - pale blond cream with very subtle, wide rotary-peeled figure.
+function buildBirchFace() {
+  const col = makeCanvas(), bmp = makeCanvas();
+  const cc = col.getContext('2d'), bc = bmp.getContext('2d');
+  const ci = cc.createImageData(SIZE, SIZE), bi = bc.createImageData(SIZE, SIZE);
+  const base = hexRgb('#F0E5CE'), warm = hexRgb('#E2D0AE'), light = hexRgb('#F8F1E2');
+  const seed = 5150;
+  for (let y = 0; y < SIZE; y++) {
+    const v = y / SIZE;
+    for (let x = 0; x < SIZE; x++) {
+      const u = x / SIZE;
+      // broad, soft rotary figure stretched along the grain (canvas X)
+      const broad = pfbm(u * 2, v * 3, 2, 3, seed, 3) - 0.5;
+      const wave = Math.sin(2 * Math.PI * (v * 2 + 0.35 * Math.sin(2 * Math.PI * u) + 0.6 * (pfbm(u * 2, v * 2, 2, 2, seed + 7, 2) - 0.5)));
+      const soft = pfbm(u * 3, v * 8, 3, 8, seed + 3, 2) - 0.5;
+      let d = broad * 1.1 + wave * 0.22 + soft * 0.35;
+      d = Math.max(-1, Math.min(1, d * 1.3));
+      const k = (y * SIZE + x) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        let c0 = base[ch];
+        if (d >= 0) c0 = c0 + (warm[ch] - c0) * d * 0.55;
+        else c0 = c0 + (light[ch] - c0) * (-d) * 0.6;
+        ci.data[k + ch] = c0;
+      }
+      ci.data[k + 3] = 255;
+      const hgt = 128 + d * 12;
+      bi.data[k] = hgt; bi.data[k + 1] = hgt; bi.data[k + 2] = hgt; bi.data[k + 3] = 255;
+    }
+  }
+  cc.putImageData(ci, 0, 0); bc.putImageData(bi, 0, 0);
+  return { map: toTexture(col, true), bump: toTexture(bmp, false), preview: col.toDataURL('image/png') };
+}
+
+// CC-152: Baltic Birch ply-edge atlas. Rows (top to bottom) hold 3, 5, 7, ... 17 plies stacked across
+// the panel thickness (canvas Y = across thickness). Odd plies are pale face-veneer plies, even plies
+// are slightly warmer cross-grain core plies, separated by hair-thin warm brown glue lines.
+export const PLY_ROWS = 8;
+export function plyCountForThickness(T) {
+  let n = Math.round(T / 1.46);
+  if (n % 2 === 0) n += 1; // plywood always has an odd ply count (symmetric layup)
+  return Math.max(3, Math.min(3 + 2 * (PLY_ROWS - 1), n));
+}
+let plyAtlasTex = null;
+function buildPlyAtlas() {
+  const W = 512, RH = 256, H = RH * PLY_ROWS;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const face = hexRgb('#F2E7D0'), faceAlt = hexRgb('#EADBBB');
+  const core = hexRgb('#D9BB8B'), coreAlt = hexRgb('#CDAA76');
+  const glue = hexRgb('#8E6436');
+  for (let row = 0; row < PLY_ROWS; row++) {
+    const n = 3 + 2 * row;
+    const ph = RH / n; // pixels per ply
+    for (let yy = 0; yy < RH; yy++) {
+      const y = row * RH + yy;
+      const pf = yy / ph;           // ply position
+      const pi = Math.min(n - 1, Math.floor(pf));
+      const frac = pf - pi;
+      const isCore = (pi % 2) === 1;
+      // distance in px to the nearest glue line (ply boundary), excluding the outer faces
+      const dTop = pi > 0 ? frac * ph : 1e9;
+      const dBot = pi < n - 1 ? (1 - frac) * ph : 1e9;
+      const dGlue = Math.min(dTop, dBot);
+      const glueW = Math.max(1.2, ph * 0.09);
+      const gMix = Math.max(0, Math.min(1, (glueW - dGlue) / 1.0 + 0.5));
+      for (let x = 0; x < W; x++) {
+        const u = x / W;
+        let col;
+        if (!isCore) {
+          // face-veneer ply edge: pale, faint long streaks along the edge
+          const s = pfbm(u * 3, pi * 0.37 + row * 0.11 + frac * 0.3, 3, 64, 71 + pi, 2) - 0.5;
+          const t = 0.5 + s * 0.5;
+          col = face.map((b, ch) => b + (faceAlt[ch] - b) * t * 0.6);
+        } else {
+          // cross-grain core ply: slightly warmer, fine end-grain flecks/pores
+          const s = pfbm(u * 40, pi * 1.7 + frac * 2.0 + row * 0.3, 40, 64, 131 + pi, 2) - 0.5;
+          const fleck = hashInt(x, y, 900 + pi) > 0.965 ? -0.25 : 0;
+          const t = Math.max(0, Math.min(1, 0.5 + s * 0.9 + fleck));
+          col = core.map((b, ch) => b + (coreAlt[ch] - b) * t);
+        }
+        if (gMix > 0) col = col.map((b, ch) => b + (glue[ch] - b) * gMix * 0.95);
+        const k = (y * W + x) * 4;
+        img.data[k] = col[0]; img.data[k + 1] = col[1]; img.data[k + 2] = col[2]; img.data[k + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+  t.flipY = false; // row 0 (3 plies) at V = 0
+  t.anisotropy = 8;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+export function getPlyAtlas() { if (!plyAtlasTex) plyAtlasTex = buildPlyAtlas(); return plyAtlasTex; }
+
 export function getSpeciesTextures(species, tint) {
   const key = species + (tint ? '|tint' : '|full');
   if (texCache.has(key)) return texCache.get(key);
   const sp = WOOD_SPECIES[species] || WOOD_SPECIES.cherry;
+  if (sp.plywood) {
+    // CC-152: birch plywood always shows its own pale blond veneer (not the part's tan display colour)
+    const bf = buildBirchFace();
+    const outp = { face: bf.map, bump: bf.bump, end: bf.map, preview: bf.preview, rough: sp.rough, plywood: true };
+    texCache.set(key, outp);
+    return outp;
+  }
   const face = buildFaceGrain(sp, tint);
   const end = buildEndGrain(sp, tint);
   const out = { face: face.map, bump: face.bump, end: end.map, preview: face.preview, rough: sp.rough };
@@ -284,10 +389,13 @@ export function applyGrainUVs(geom, part, mode) {
     }
   }
   const ext = partExtents(pos.array);
-  g.userData.grain = { groups: grp, extents: ext, partId: part.id, seedKey: part.id };
+  const fin = resolveWoodFinish(part, 'colors') || resolveWoodFinish(part, 'materials');
+  g.userData.grain = { groups: grp, extents: ext, partId: part.id, seedKey: part.id, plywood: !!(fin && fin.species === 'birch') };
   g.userData.triFaces = grp;
   g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2));
   g.setAttribute('grainEnd', new THREE.BufferAttribute(new Float32Array(pos.count), 1));
+  g.setAttribute('plyEdge', new THREE.BufferAttribute(new Float32Array(pos.count), 1));
+  g.setAttribute('plyV', new THREE.BufferAttribute(new Float32Array(pos.count), 1));
   mapGrainUVs(g, mode);
   return g;
 }
@@ -310,7 +418,17 @@ export function mapGrainUVs(geom, mode) {
   const pos = geom.getAttribute('position');
   const uv = geom.getAttribute('uv');
   const endAttr = geom.getAttribute('grainEnd');
+  const plyAttr = geom.getAttribute('plyEdge') || null;
+  const plyVAttr = geom.getAttribute('plyV') || null;
   const axis = resolveGrainAxis(mode, info.extents.size);
+  // CC-152: plywood thickness axis = shortest bounding-box dimension
+  const sz = info.extents.size;
+  let minAxis = 0;
+  if (sz[1] < sz[minAxis]) minAxis = 1;
+  if (sz[2] < sz[minAxis]) minAxis = 2;
+  const plyT = Math.max(1e-6, sz[minAxis]);
+  const plyN = plyCountForThickness(plyT);
+  const isPly = !!info.plywood && !!plyAttr && !!plyVAttr && sz[minAxis] < 0.5 * Math.min(...[0, 1, 2].filter(a => a !== minAxis).map(a => sz[a]));
   const h = hashString(info.seedKey);
   const offU = ((h & 0xffff) / 65535) * TILE_ALONG;
   const offV = (((h >>> 16) & 0xffff) / 65535) * TILE_ACROSS;
@@ -331,14 +449,18 @@ export function mapGrainUVs(geom, mode) {
     acc.set(k, a);
   }
   const endGroup = new Map();
+  const edgeGroup = new Map();
   for (const [k, n] of acc) {
     const l = Math.hypot(n[0], n[1], n[2]) || 1;
     endGroup.set(k, Math.abs(n[axis]) / l > 0.85);
+    // plywood edge = any face whose normal is not along the thickness axis (incl. dado walls, finger joints, dogbones)
+    edgeGroup.set(k, Math.abs(n[minAxis]) / l < 0.7);
   }
   const others = [0, 1, 2].filter(a => a !== axis);
   const P = [0, 0, 0];
   for (let t = 0; t < triCount; t++) {
     const isEnd = !!endGroup.get(grp[t]);
+    const isPlyEdge = isPly && !!edgeGroup.get(grp[t]);
     for (let j = 0; j < 3; j++) {
       const vi = t * 3 + j;
       P[0] = pos.getX(vi); P[1] = pos.getY(vi); P[2] = pos.getZ(vi);
@@ -358,10 +480,25 @@ export function mapGrainUVs(geom, mode) {
         uv.setXY(vi, (P[axis] + offU) / TILE_ALONG, (across + offV) / TILE_ACROSS);
       }
       endAttr.setX(vi, isEnd ? 1 : 0);
+      if (plyAttr) {
+        plyAttr.setX(vi, isPlyEdge ? 1 : 0);
+        // atlas row for this ply count; V across the row = position across the thickness (0..1)
+        const tv = Math.max(0, Math.min(1, (P[minAxis] - info.extents.min[minAxis]) / plyT));
+        const row = (plyN - 3) / 2;
+        plyVAttr.setX(vi, isPlyEdge ? (row + 0.004 + tv * 0.992) / PLY_ROWS : 0);
+        if (isPlyEdge) {
+          // along-edge coordinate for subtle streak variation
+          const o = [0, 1, 2].filter(a => a !== minAxis);
+          uv.setXY(vi, (P[o[0]] * 0.8 + P[o[1]] * 0.6 + offU) / 300, 0);
+        }
+      }
     }
   }
   uv.needsUpdate = true;
   endAttr.needsUpdate = true;
+  if (plyAttr) { plyAttr.needsUpdate = true; plyVAttr.needsUpdate = true; }
+  info.plyN = isPly ? plyN : 0;
+  info.minAxis = minAxis;
   info.axis = axis;
   info.mode = normalizeMode(mode);
   return axis;
@@ -371,25 +508,26 @@ export function mapGrainUVs(geom, mode) {
 export function makeWoodMaterial(part, finish, baseOpts) {
   const tx = getSpeciesTextures(finish.species, finish.tint);
   const mat = new THREE.MeshStandardMaterial(Object.assign({}, baseOpts, {
-    color: finish.tint ? new THREE.Color(part.color || '#cccccc') : new THREE.Color('#ffffff'),
+    color: (finish.tint && finish.species !== 'birch') ? new THREE.Color(part.color || '#cccccc') : new THREE.Color('#ffffff'),
     map: tx.face,
     bumpMap: tx.bump,
-    bumpScale: 0.12,
+    bumpScale: finish.species === 'birch' ? 0.03 : 0.12,
     roughness: tx.rough,
     metalness: 0.0,
   }));
   mat.userData.woodGrain = { species: finish.species, tint: finish.tint, endMap: tx.end, faceMap: tx.face };
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.grainEndMap = { value: tx.end };
+    shader.uniforms.plyEdgeMap = { value: getPlyAtlas() };
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float grainEnd;\nvarying float vGrainEnd;')
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvGrainEnd = grainEnd;');
+      .replace('#include <common>', '#include <common>\nattribute float grainEnd;\nvarying float vGrainEnd;\nattribute float plyEdge;\nattribute float plyV;\nvarying float vPlyEdge;\nvarying float vPlyV;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvGrainEnd = grainEnd;\nvPlyEdge = plyEdge;\nvPlyV = plyV;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D grainEndMap;\nvarying float vGrainEnd;')
+      .replace('#include <common>', '#include <common>\nuniform sampler2D grainEndMap;\nvarying float vGrainEnd;\nuniform sampler2D plyEdgeMap;\nvarying float vPlyEdge;\nvarying float vPlyV;')
       .replace('#include <map_fragment>',
-        '#ifdef USE_MAP\n\tvec4 sampledDiffuseColor = mix( texture2D( map, vMapUv ), texture2D( grainEndMap, vMapUv ), vGrainEnd );\n\tdiffuseColor *= sampledDiffuseColor;\n#endif');
+        '#ifdef USE_MAP\n\tvec4 sampledDiffuseColor = mix( texture2D( map, vMapUv ), texture2D( grainEndMap, vMapUv ), vGrainEnd );\n\tif ( vPlyEdge > 0.5 ) sampledDiffuseColor = texture2D( plyEdgeMap, vec2( vMapUv.x, vPlyV ) );\n\tdiffuseColor *= sampledDiffuseColor;\n#endif');
   };
-  mat.customProgramCacheKey = () => 'cc141-wood-grain';
+  mat.customProgramCacheKey = () => 'cc152-wood-grain-ply';
   return mat;
 }
 
