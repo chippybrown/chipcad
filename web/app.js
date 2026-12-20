@@ -8568,8 +8568,38 @@ async function cc71DuplicatePart(partId) {
   if (res) showToast('Duplicated ' + cc71PartName(partId));
 }
 
+// CC-160: single-part eye (Hide part / Show part) and viewport right-click Hide: flip visibility in
+// memory, update the existing meshes in place (no 6-7 MB state download, no applyState/rebuildScene),
+// and persist with a background PATCH whose response body is ignored.
+async function cc160ToggleSinglePartVisible(partId, forceVisible) {
+  const part = appState?.parts.find(p => p.id === partId);
+  if (!part) return;
+  if (isoState.active) {
+    // Isolate is a temporary client-only view: the eye edits the saved (pre-isolate) visibility and the
+    // server copy, while the isolate view itself stays as it is (same as the old path, whose applyState
+    // re-imposed isolate). preVisible is updated so Unisolate restores the new choice.
+    const saved = (isoState.preVisible && isoState.preVisible[partId] !== undefined) ? !!isoState.preVisible[partId] : !!part.visible;
+    // Same value the old handler sent: !part.visible (the isolate-view state the eye icon reflects).
+    const nextSaved = (forceVisible === undefined) ? !part.visible : !!forceVisible;
+    if (isoState.preVisible) isoState.preVisible[partId] = nextSaved;
+    if (nextSaved !== saved) cc153SyncVisibilityBg({ [partId]: nextSaved });
+    return;
+  }
+  const nextVis = (forceVisible === undefined) ? !part.visible : !!forceVisible;
+  if (!!part.visible === nextVis) return;
+  part.visible = nextVis;
+  if (!applyVisibilityInstant()) {
+    // Mesh data for a part that must be drawn is not on the client: fall back to the server path.
+    await apiCall('/api/parts/' + encodeURIComponent(partId), { method: 'PATCH', body: { visible: nextVis } });
+    renderPartsList(); renderInspector();
+    return;
+  }
+  cc153SyncVisibilityBg({ [partId]: nextVis });
+  renderPartsList(); renderInspector();
+}
+
 function cc71HidePart(partId) {
-  apiCall('/api/parts/' + partId, { method: 'PATCH', body: { visible: false } });
+  cc160ToggleSinglePartVisible(partId, false);
   if (selectedFace?.partId === partId) { selectedFace = null; selectedFaces = []; }
   selectedEdges = selectedEdges.filter(x => x.partId !== partId);
   if (selectedVertex?.partId === partId) selectedVertex = null;
@@ -9828,7 +9858,7 @@ function renderPartsList() {
     visBtn.textContent = part.visible ? '👁' : '🚫';
     visBtn.onclick = (e) => {
       e.stopPropagation();
-      apiCall(`/api/parts/${part.id}`, { method: 'PATCH', body: { visible: !part.visible } });
+      cc160ToggleSinglePartVisible(part.id);
     };
 
     row.onclick = (e) => {
