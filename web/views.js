@@ -74,7 +74,7 @@ function init(C) {
   scenesPanel.setAttribute('aria-label', 'Scenes');
   scenesPanel.innerHTML = [
     '<div class="cvp-head cvp-scenes-head" id="cvp-scenes-head" title="Collapse / expand Scenes">',
-    '  <span class="cvp-title">Scenes <span class="cvp-scenes-count" id="cvp-scenes-count">(0)</span></span>',
+    '  <span class="cvp-title">Scenes <span class="cvp-scenes-count" id="cvp-scenes-count">(0)</span><span class="cvp-scene-edit-badge hidden" id="cvp-scene-edit-badge">Editing Scene</span></span>',
     '  <span class="cvp-scenes-actions">',
     '    <button type="button" class="cvp-save" id="cvp-save" title="Capture the current camera, eye toggles and part visibility as a new scene">+ Capture</button>',
     '    <button type="button" class="cvp-collapse" id="cvp-scenes-collapse" title="Collapse / expand Scenes" aria-label="Collapse / expand Scenes">&#9662;</button>',
@@ -101,6 +101,39 @@ function init(C) {
     '#cv-scenes-panel.collapsed .cvp-body { display: none; }',
     '#cv-scenes-panel .cvp-saved-list { max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }',
     '#cv-view-panel.collapsed ~ #cv-scenes-panel .cvp-saved-list { max-height: min(58vh, 480px); }',
+    // CC-145: Scene Edit Mode, drag reorder, context menu.
+    '#cv-scenes-panel .cvp-scene-edit-badge { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 7px; font-size: 9.5px; font-weight: 700; text-transform: none; letter-spacing: 0; background: var(--accent, #2563eb); color: #fff; vertical-align: middle; }',
+    '#cv-scenes-panel .cvp-scene-edit-badge.hidden { display: none; }',
+    '#cv-scenes-panel.cvp-editing #cvp-save, #cv-scenes-panel.cvp-editing #cvp-scenes-count, #cv-scenes-panel.cvp-editing #cvp-save-form { display: none; }',
+    '#cv-scenes-panel .cvp-scene-edit { display: flex; flex-direction: column; gap: 5px; padding: 3px 1px 2px; }',
+    '#cv-scenes-panel .cvp-scene-edit-orig { font-size: 10.5px; color: var(--muted, #64748b); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '#cv-scenes-panel .cvp-scene-edit-orig b { color: var(--text); font-weight: 600; }',
+    '#cv-scenes-panel .cvp-scene-edit-lbl { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted, #64748b); }',
+    '#cv-scenes-panel .cvp-scene-edit-input { width: 100%; box-sizing: border-box; font-size: 11.5px; padding: 3px 5px; border: 1px solid var(--accent, #2563eb); border-radius: 4px; background: var(--panel, #fff); color: var(--text); }',
+    '#cv-scenes-panel .cvp-scene-edit-hint { font-size: 10.5px; line-height: 1.3; color: var(--muted, #64748b); }',
+    '#cv-scenes-panel .cvp-scene-edit-btns { display: flex; gap: 5px; }',
+    '#cv-scenes-panel .cvp-scene-edit-btns button { flex: 1; font-size: 11px; padding: 3px 4px; border-radius: 4px; cursor: pointer; border: 1px solid var(--border, #cbd5e1); background: transparent; color: var(--text); }',
+    '#cv-scenes-panel .cvp-scene-edit-btns .cvp-scene-edit-save { background: var(--accent, #2563eb); border-color: var(--accent, #2563eb); color: #fff; font-weight: 600; }',
+    '#cv-scenes-panel .cvp-scene-edit-btns .cvp-scene-edit-save:hover { filter: brightness(1.08); }',
+    '#cv-scenes-panel .cvp-scene-edit-btns .cvp-scene-edit-cancel:hover { background: var(--accent-soft, #eff6ff); }',
+    '#cv-scenes-panel .cvp-saved-row { position: relative; }',
+    '#cv-scenes-panel .cvp-saved-row[draggable="true"] { cursor: grab; }',
+    '#cv-scenes-panel .cvp-drag-handle { flex: none; width: 8px; font-size: 10px; line-height: 1; letter-spacing: -1px; color: var(--muted, #94a3b8); opacity: 0.55; cursor: grab; user-select: none; }',
+    '#cv-scenes-panel .cvp-saved-row:hover .cvp-drag-handle { opacity: 1; }',
+    '#cv-scenes-panel .cvp-saved-row.cvp-dragging { opacity: 0.45; }',
+    '#cv-scenes-panel .cvp-saved-row.cvp-drop-before::before, #cv-scenes-panel .cvp-saved-row.cvp-drop-after::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; border-radius: 1px; background: #2563eb; box-shadow: 0 0 3px rgba(37, 99, 235, 0.7); pointer-events: none; }',
+    '#cv-scenes-panel .cvp-saved-row.cvp-drop-before::before { top: -1px; }',
+    '#cv-scenes-panel .cvp-saved-row.cvp-drop-after::after { bottom: -1px; }',
+    '#cv-scenes-panel .cvp-saved-row.cvp-flash .cvp-saved-name { background: var(--accent-soft, #dbeafe); color: var(--accent, #2563eb); font-weight: 600; }',
+    '.cvp-scene-menu { position: fixed; z-index: 10050; min-width: 138px; padding: 4px; border-radius: 6px; border: 1px solid var(--border, #cbd5e1); background: var(--panel, #fff); color: var(--text, #0f172a); box-shadow: 0 6px 18px rgba(15, 23, 42, 0.18); font-size: 11.5px; display: flex; flex-direction: column; }',
+    '.cvp-scene-menu button { display: block; width: 100%; text-align: left; border: none; background: transparent; color: inherit; font: inherit; padding: 4px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }',
+    '.cvp-scene-menu button:hover, .cvp-scene-menu button:focus-visible { background: var(--accent-soft, #eff6ff); color: var(--accent, #2563eb); outline: none; }',
+    '.cvp-scene-menu button.danger { color: #dc2626; }',
+    '.cvp-scene-menu button.danger:hover, .cvp-scene-menu button.danger:focus-visible { background: #fee2e2; color: #b91c1c; }',
+    '.cvp-scene-menu .cvp-scene-menu-sep { height: 1px; margin: 3px 4px; background: rgba(100, 116, 139, 0.25); }',
+    'html:is([data-theme="dark"], [data-theme="slate-blue"]) .cvp-scene-menu { background: #1e293b; border-color: rgba(148, 163, 184, 0.3); color: #e2e8f0; }',
+    'html:is([data-theme="dark"], [data-theme="slate-blue"]) .cvp-scene-menu button:hover { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }',
+    'html:is([data-theme="dark"], [data-theme="slate-blue"]) .cvp-scene-menu button.danger:hover { background: rgba(220, 38, 38, 0.25); color: #fca5a5; }',
   ].join('\n');
   document.head.appendChild(splitStyle);
 
@@ -633,24 +666,27 @@ function init(C) {
 
   let renamingId = null;
   let lastListSig = null;
+  // CC-145: Scene Edit Mode state ({ id, wasViewCollapsed, wasScenesCollapsed, original }).
+  let sceneEdit = null;
   function renderSavedViews(force) {
     const list = getSavedViews();
-    const sig = JSON.stringify(list.map(v => v.id + ':' + v.name)) + '|' + renamingId;
+    if (sceneEdit && !list.some(v => v.id === sceneEdit.id)) finishSceneEditUi(); // edited scene vanished
+    const sig = JSON.stringify(list.map(v => v.id + ':' + v.name)) + '|' + renamingId + '|' + (sceneEdit ? 'edit:' + sceneEdit.id : '');
     if (!force && sig === lastListSig) return;
     lastListSig = sig;
     const box = $('cvp-saved-list');
     updateScenesCount();
     requestAnimationFrame(fitScenesList);
+    if (sceneEdit) { renderSceneEditPanel(box, list.find(v => v.id === sceneEdit.id)); return; }
     if (!list.length) { box.innerHTML = '<div class="cvp-empty">No scenes yet</div>'; return; }
-    box.innerHTML = list.map(v => {
+    box.innerHTML = list.map((v, i) => {
       if (v.id === renamingId) {
         return '<div class="cvp-saved-row renaming"><input type="text" class="cvp-rename-input" data-cv-rename-id="' + esc(v.id) + '" maxlength="40" value="' + esc(v.name) + '" autocomplete="off" spellcheck="false"></div>';
       }
-      return '<div class="cvp-saved-row">' +
-        '<button type="button" class="cvp-saved-name" data-cv-restore="' + esc(v.id) + '" title="Restore this scene (camera, eye toggles, part visibility). Double-click to rename.">' + esc(v.name) + '</button>' +
-        '<button type="button" class="cvp-saved-act" data-cv-update="' + esc(v.id) + '" title="Update scene with current view &amp; visibility">' + ICON_UPDATE + '</button>' +
-        '<button type="button" class="cvp-saved-act" data-cv-rename="' + esc(v.id) + '" title="Rename scene">' + ICON_RENAME + '</button>' +
-        '<button type="button" class="cvp-saved-del" data-cv-del="' + esc(v.id) + '" title="Delete scene">&times;</button>' +
+      return '<div class="cvp-saved-row" draggable="true" data-cv-scene-id="' + esc(v.id) + '" data-cv-index="' + i + '">' +
+        '<span class="cvp-drag-handle" title="Drag to reorder (or right-click for scene options)" aria-hidden="true">&#8942;&#8942;</span>' +
+        '<button type="button" class="cvp-saved-name" data-cv-restore="' + esc(v.id) + '" title="Restore this scene (camera, eye toggles, part visibility). Double-click to rename. Right-click for more options.">' + esc(v.name) + '</button>' +
+        '<button type="button" class="cvp-saved-act" data-cv-rename="' + esc(v.id) + '" title="Edit scene (name, View toggles, camera)">' + ICON_RENAME + '</button>' +
         '</div>';
     }).join('');
     if (renamingId) {
@@ -678,6 +714,9 @@ function init(C) {
       section: window.ChipCADSection ? window.ChipCADSection.capture() : undefined,
       isolateFade: C.getIsolateState ? C.getIsolateState().fade : undefined,
       explode: window.ChipCADExplode ? window.ChipCADExplode.capture() : undefined,
+      // CC-145: display style (Edges eye toggle + Colors / Materials mode).
+      edges: edgesOn(),
+      displayMode: displayMode(),
     };
   }
 
@@ -745,6 +784,8 @@ function init(C) {
     if (typeof v.hideBack === 'boolean') view.hideBack = v.hideBack;
     if (typeof v.grid === 'boolean' && v.grid !== gridOn()) document.getElementById('toggle-grid')?.click();
     if (typeof v.axes === 'boolean' && v.axes !== axesOn()) document.getElementById('toggle-axes')?.click();
+    if (typeof v.edges === 'boolean' && v.edges !== edgesOn()) document.getElementById('toggle-edges')?.click();
+    if (typeof v.displayMode === 'string' && v.displayMode !== displayMode()) document.querySelector('[data-dmode="' + v.displayMode + '"]')?.click();
     persistLocal(); syncUi();
     if (typeof v.isolateFade === 'number' && Number.isFinite(v.isolateFade) && C.setIsolateFade) { C.setIsolateFade(v.isolateFade); syncIsolateUi(); }
     if (v.section && window.ChipCADSection) { try { window.ChipCADSection.restore(v.section); } catch (_) {} }
@@ -795,9 +836,7 @@ function init(C) {
     const upd = e.target.closest('[data-cv-update]');
     if (upd) { updateScene(upd.dataset.cvUpdate); return; }
     const ren = e.target.closest('[data-cv-rename]');
-    if (ren) { renamingId = ren.dataset.cvRename; renderSavedViews(true); return; }
-    const del = e.target.closest('[data-cv-del]');
-    if (del) { deleteView(del.dataset.cvDel); return; }
+    if (ren) { editScene(ren.dataset.cvRename); return; }
     const r = e.target.closest('[data-cv-restore]');
     if (r) restoreView(r.dataset.cvRestore);
   });
@@ -816,6 +855,261 @@ function init(C) {
   listBox.addEventListener('focusout', (e) => {
     const inp = e.target.closest && e.target.closest('.cvp-rename-input');
     if (inp && renamingId === inp.dataset.cvRenameId) renameScene(inp.dataset.cvRenameId, inp.value);
+  });
+
+  // ---------------- CC-145: Scene Edit Mode, right-click menu, drag reorder ----------------
+  function renderSceneEditPanel(box, v) {
+    if (!v) return;
+    const existing = box.querySelector('#cvp-scene-edit-name');
+    if (existing && existing.dataset.cvEditId === String(v.id)) return; // keep what the user is typing
+    box.innerHTML = '<div class="cvp-scene-edit" id="cvp-scene-edit">' +
+      '<div class="cvp-scene-edit-orig" title="' + esc(v.name) + '">Editing <b>' + esc(v.name) + '</b></div>' +
+      '<label class="cvp-scene-edit-lbl" for="cvp-scene-edit-name">Name</label>' +
+      '<input type="text" class="cvp-scene-edit-input" id="cvp-scene-edit-name" data-cv-edit-id="' + esc(v.id) + '" maxlength="40" value="' + esc(v.name) + '" autocomplete="off" spellcheck="false">' +
+      '<div class="cvp-scene-edit-hint">Adjust View toggles or camera above, then Save.</div>' +
+      '<div class="cvp-scene-edit-btns">' +
+        '<button type="button" class="cvp-scene-edit-save" id="cvp-scene-edit-save" title="Recapture & Save: save the name and the current view, toggles and camera into this scene (Enter)">Save</button>' +
+        '<button type="button" class="cvp-scene-edit-cancel" id="cvp-scene-edit-cancel" title="Discard changes (Esc)">Cancel</button>' +
+      '</div>' +
+    '</div>';
+    const inp = box.querySelector('#cvp-scene-edit-name');
+    if (inp) setTimeout(() => { try { inp.focus(); inp.select(); } catch (_) {} }, 0);
+  }
+  function setViewCollapsedRaw(c) { view.collapsed = !!c; syncUi(); } // temporary, not remembered
+  function setSceneEditChrome(on) {
+    scenesPanel.classList.toggle('cvp-editing', !!on);
+    const badge = $('cvp-scene-edit-badge');
+    if (badge) badge.classList.toggle('hidden', !on);
+  }
+  function flashScene(id) {
+    requestAnimationFrame(() => {
+      const row = listBox.querySelector('.cvp-saved-row[data-cv-scene-id="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
+      if (!row) return;
+      try { row.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+      row.classList.add('cvp-flash');
+      setTimeout(() => row.classList.remove('cvp-flash'), 2200);
+    });
+  }
+  // Leave edit mode UI and put View / Scenes collapse states back the way they were.
+  function finishSceneEditUi() {
+    const ed = sceneEdit;
+    sceneEdit = null;
+    setSceneEditChrome(false);
+    if (ed) {
+      if (!!view.collapsed !== !!ed.wasViewCollapsed) setViewCollapsedRaw(ed.wasViewCollapsed);
+      if (view.scenesCollapsed !== !!ed.wasScenesCollapsed) setScenesCollapsed(ed.wasScenesCollapsed, false);
+    }
+    renderSavedViews(true);
+    if (ed) flashScene(ed.id);
+    return ed;
+  }
+
+  async function editScene(id) {
+    closeSceneMenu();
+    const v = getSavedViews().find(x => x.id === id);
+    if (!v) return false;
+    if (sceneEdit) {
+      if (sceneEdit.id === id) return true;
+      await cancelSceneEdit();
+    }
+    renamingId = null;
+    closeForm();
+    sceneEdit = {
+      id,
+      wasViewCollapsed: !!view.collapsed,
+      wasScenesCollapsed: !!view.scenesCollapsed,
+      original: JSON.parse(JSON.stringify(v)),
+    };
+    setSceneEditChrome(true);
+    if (view.scenesCollapsed) setScenesCollapsed(false, false);
+    if (view.collapsed) setViewCollapsedRaw(false); // auto-expand View so its toggles are right there
+    renderSavedViews(true);
+    await restoreView(id);
+    return true;
+  }
+
+  async function saveSceneEdit(name) {
+    if (!sceneEdit) return false;
+    const id = sceneEdit.id;
+    const inp = $('cvp-scene-edit-name');
+    let nm = String(name != null ? name : (inp ? inp.value : '')).trim();
+    const list = getSavedViews();
+    const i = list.findIndex(x => x.id === id);
+    if (i < 0) { finishSceneEditUi(); return false; }
+    if (!nm) nm = list[i].name;
+    list[i] = captureView(nm, id);
+    await writeSavedViews(list);
+    finishSceneEditUi();
+    if (C.showToast) C.showToast('Saved scene "' + nm + '"');
+    return true;
+  }
+
+  async function cancelSceneEdit() {
+    if (!sceneEdit) return false;
+    const ed = sceneEdit;
+    const list = getSavedViews();
+    const i = list.findIndex(x => x.id === ed.id);
+    if (i >= 0 && ed.original) { list[i] = JSON.parse(JSON.stringify(ed.original)); await writeSavedViews(list); }
+    finishSceneEditUi();
+    if (i >= 0) await restoreView(ed.id); // put the scene's original settings back on screen
+    return true;
+  }
+
+  listBox.addEventListener('click', (e) => {
+    if (e.target.closest('#cvp-scene-edit-save')) { saveSceneEdit(); return; }
+    if (e.target.closest('#cvp-scene-edit-cancel')) { cancelSceneEdit(); }
+  });
+  for (const ev of ['keydown', 'keyup', 'keypress']) {
+    listBox.addEventListener(ev, (e) => {
+      const inp = e.target.closest && e.target.closest('#cvp-scene-edit-name');
+      if (!inp) return;
+      e.stopPropagation();
+      if (ev !== 'keydown') return;
+      if (e.key === 'Enter') { e.preventDefault(); saveSceneEdit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancelSceneEdit(); }
+    });
+  }
+
+  // ---- Reordering ----
+  async function reorderScene(fromIndex, toIndex) {
+    const list = getSavedViews();
+    fromIndex = Number(fromIndex); toIndex = Number(toIndex);
+    if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex)) return false;
+    if (fromIndex < 0 || fromIndex >= list.length) return false;
+    toIndex = Math.max(0, Math.min(list.length - 1, toIndex));
+    if (fromIndex === toIndex) return true;
+    const [moved] = list.splice(fromIndex, 1);
+    list.splice(toIndex, 0, moved);
+    await writeSavedViews(list);
+    renderSavedViews(true);
+    return true;
+  }
+  async function moveSceneToTop(id) {
+    const from = getSavedViews().findIndex(v => v.id === id);
+    if (from < 0) return false;
+    const ok = await reorderScene(from, 0);
+    if (ok && from > 0 && C.showToast) C.showToast('Moved scene to top');
+    return ok;
+  }
+
+  let dragId = null;
+  function clearDropMarks() {
+    listBox.querySelectorAll('.cvp-drop-before, .cvp-drop-after, .cvp-dragging').forEach(el => el.classList.remove('cvp-drop-before', 'cvp-drop-after', 'cvp-dragging'));
+  }
+  listBox.addEventListener('dragstart', (e) => {
+    const row = e.target.closest && e.target.closest('.cvp-saved-row[draggable="true"]');
+    if (!row || sceneEdit) { e.preventDefault(); return; }
+    closeSceneMenu();
+    dragId = row.dataset.cvSceneId;
+    row.classList.add('cvp-dragging');
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId); } catch (_) {}
+  });
+  listBox.addEventListener('dragover', (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'move'; } catch (_) {}
+    const row = e.target.closest && e.target.closest('.cvp-saved-row[draggable="true"]');
+    listBox.querySelectorAll('.cvp-drop-before, .cvp-drop-after').forEach(el => { if (el !== row) el.classList.remove('cvp-drop-before', 'cvp-drop-after'); });
+    if (!row) return;
+    const r = row.getBoundingClientRect();
+    const after = e.clientY > r.top + r.height / 2;
+    row.classList.toggle('cvp-drop-after', after);
+    row.classList.toggle('cvp-drop-before', !after);
+  });
+  listBox.addEventListener('dragleave', (e) => {
+    if (e.target === listBox) listBox.querySelectorAll('.cvp-drop-before, .cvp-drop-after').forEach(el => el.classList.remove('cvp-drop-before', 'cvp-drop-after'));
+  });
+  listBox.addEventListener('drop', (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    const fromId = dragId;
+    dragId = null;
+    const row = e.target.closest && e.target.closest('.cvp-saved-row[draggable="true"]');
+    let target = null;
+    if (row) {
+      const r = row.getBoundingClientRect();
+      target = { id: row.dataset.cvSceneId, after: e.clientY > r.top + r.height / 2 };
+    } else {
+      const rows = [...listBox.querySelectorAll('.cvp-saved-row[draggable="true"]')];
+      if (rows.length) target = { id: rows[rows.length - 1].dataset.cvSceneId, after: true };
+    }
+    clearDropMarks();
+    if (!target || target.id === fromId) return;
+    const list = getSavedViews();
+    const from = list.findIndex(v => v.id === fromId);
+    if (from < 0) return;
+    const [moved] = list.splice(from, 1);
+    let ti = list.findIndex(v => v.id === target.id);
+    if (ti < 0) { list.splice(from, 0, moved); return; }
+    if (target.after) ti += 1;
+    list.splice(ti, 0, moved);
+    writeSavedViews(list).then(() => renderSavedViews(true));
+  });
+  listBox.addEventListener('dragend', () => { dragId = null; clearDropMarks(); });
+
+  // ---- Right-click context menu ----
+  let sceneMenu = null;
+  function closeSceneMenu() {
+    if (!sceneMenu) return;
+    sceneMenu.remove();
+    sceneMenu = null;
+    document.removeEventListener('pointerdown', onMenuOutside, true);
+    document.removeEventListener('keydown', onMenuKey, true);
+    window.removeEventListener('scroll', closeSceneMenu, true);
+    window.removeEventListener('wheel', closeSceneMenu, true);
+    window.removeEventListener('resize', closeSceneMenu);
+  }
+  function onMenuOutside(e) { if (sceneMenu && !sceneMenu.contains(e.target)) closeSceneMenu(); }
+  function onMenuKey(e) { if (e.key === 'Escape') { e.stopPropagation(); closeSceneMenu(); } }
+  function openSceneMenu(id, x, y) {
+    closeSceneMenu();
+    const v = getSavedViews().find(s => s.id === id);
+    if (!v) return;
+    const m = document.createElement('div');
+    m.className = 'cvp-scene-menu';
+    m.id = 'cvp-scene-menu';
+    m.setAttribute('role', 'menu');
+    m.dataset.cvSceneId = id;
+    m.innerHTML =
+      '<button type="button" role="menuitem" data-cv-menu="edit">Edit Scene</button>' +
+      '<button type="button" role="menuitem" data-cv-menu="recapture">Recapture View</button>' +
+      '<button type="button" role="menuitem" data-cv-menu="top">Move to Top</button>' +
+      '<div class="cvp-scene-menu-sep"></div>' +
+      '<button type="button" role="menuitem" class="danger" data-cv-menu="delete">Delete Scene</button>';
+    document.body.appendChild(m);
+    const w = m.offsetWidth, h = m.offsetHeight;
+    m.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 4)) + 'px';
+    m.style.top = Math.max(4, Math.min(y, window.innerHeight - h - 4)) + 'px';
+    for (const ev of ['pointerdown', 'mousedown', 'wheel', 'contextmenu']) m.addEventListener(ev, (e) => { e.stopPropagation(); if (ev === 'contextmenu') e.preventDefault(); });
+    m.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-cv-menu]');
+      if (!b) return;
+      const act = b.dataset.cvMenu;
+      closeSceneMenu();
+      if (act === 'edit') editScene(id);
+      else if (act === 'recapture') updateScene(id);
+      else if (act === 'top') moveSceneToTop(id);
+      else if (act === 'delete') {
+        await deleteView(id);
+        if (C.showToast) C.showToast('Deleted scene "' + v.name + '"');
+      }
+    });
+    sceneMenu = m;
+    setTimeout(() => {
+      if (sceneMenu !== m) return;
+      document.addEventListener('pointerdown', onMenuOutside, true);
+      document.addEventListener('keydown', onMenuKey, true);
+      window.addEventListener('scroll', closeSceneMenu, true);
+      window.addEventListener('wheel', closeSceneMenu, true);
+      window.addEventListener('resize', closeSceneMenu);
+    }, 0);
+  }
+  scenesPanel.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest && e.target.closest('.cvp-saved-row[data-cv-scene-id]');
+    if (!row || sceneEdit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openSceneMenu(row.dataset.cvSceneId, e.clientX, e.clientY);
   });
 
   syncUi();
@@ -842,6 +1136,13 @@ function init(C) {
     getCollapseState: () => ({ view: view.collapsed, scenes: view.scenesCollapsed }),
     updateScene,
     renameScene,
+    editScene,
+    saveSceneEdit,
+    cancelSceneEdit,
+    isSceneEditing: () => (sceneEdit ? sceneEdit.id : null),
+    reorderScene,
+    moveSceneToTop,
+    deleteScene: deleteView,
     labelInfo: () => labelEls().map(el => ({ text: el.textContent, occluded: el.classList.contains('cv-occluded'), point: [Number(el.dataset.lx), Number(el.dataset.ly), Number(el.dataset.lz)] })),
     updateOcclusion: () => updateOcclusion(true),
     isAnimating: () => !!camAnim,
