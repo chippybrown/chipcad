@@ -1,18 +1,20 @@
 // ChipCAD — non-destructive Exploded View.
 // Visually offsets part meshes outward from the model centre (Parts & Subparts fan out as
-// cohesive groups first, then individual panels), optional dashed assembly trails, per-part
-// custom explode offsets, and Scene capture/restore. Never touches backend CAD coordinates
-// or Undo history: only Three.js object transforms are changed, and they return to the exact
-// assembled transform when Exploded View is off or at 0%.
+// cohesive groups first, then individual panels with collision-aware air gaps), optional
+// dashed assembly trails, per-part custom explode offsets, and Scene capture/restore.
+// Never touches backend CAD coordinates or Undo history: only Three.js object transforms
+// are changed, and they return to the exact assembled transform when Exploded View is off or at 0%.
 (function () {
   'use strict';
 
   const LS_KEY = 'chipcad.explode';
   const EYE_ON = '<svg class="cvp-eye" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
   const EYE_OFF = '<svg class="cvp-eye cvp-eye-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
-  const DEFAULT_PCT = 60;
-  const GROUP_GAIN = 1.15;   // top-level subparts separate as cohesive groups
-  const PANEL_GAIN = 0.55;   // then panels inside a group separate a bit further
+  const MAX_PCT = 200;
+  const MAX_FACTOR = MAX_PCT / 100;
+  const DEFAULT_PCT = 100;
+  const GROUP_GAIN = 1.45;   // top-level subparts separate as cohesive groups
+  const PANEL_GAIN = 1.05;   // panels/parts inside a subpart separate cleanly past each other
   const SCENE_ANIM_MS = 420; // matches the View panel camera tween feel
 
   function boot() {
@@ -30,15 +32,16 @@
     const canvas = renderer.domElement;
     const saved = loadLocal();
 
+    function clampPct(v, dflt) { v = Number(v); return Number.isFinite(v) ? Math.max(0, Math.min(MAX_PCT, v)) : dflt; }
+
     const S = {
       enabled: false,
-      pct: clampPct(saved.pct, DEFAULT_PCT) || DEFAULT_PCT, // remembered explode percentage
+      pct: clampPct(saved.pct, DEFAULT_PCT) || DEFAULT_PCT, // remembered explode percentage (0..200)
       trails: !!saved.trails,
       custom: {},            // partId -> [dx, dy, dz] world mm
-      disp: 0,               // displayed factor 0..1 (animated)
+      disp: 0,               // displayed factor 0..2 (animated)
       anim: null,
     };
-    function clampPct(v, dflt) { v = Number(v); return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : dflt; }
     function persist() { try { localStorage.setItem(LS_KEY, JSON.stringify({ pct: S.pct, trails: S.trails })); } catch (_) {} }
 
     // ---------------- View panel row (single eyeball row) ----------------
@@ -67,7 +70,7 @@
     pill.setAttribute('role', 'group');
     pill.setAttribute('aria-label', 'Exploded View controls');
     pill.innerHTML = '<span class="cvx-pill-lbl">Explode:</span>'
-      + '<input type="range" id="cvx-slider" min="0" max="100" step="1" value="' + S.pct + '" aria-label="Explode amount" title="Explode amount: 0% assembled, 100% fully exploded">'
+      + '<input type="range" id="cvx-slider" min="0" max="' + MAX_PCT + '" step="1" value="' + S.pct + '" aria-label="Explode amount" title="Explode amount: 0% assembled, 100% full separation, up to 200% extra spread">'
       + '<span class="cvx-pill-val" id="cvx-val">' + Math.round(S.pct) + '%</span>'
       + '<button type="button" id="cvx-trails" title="Trails: show dashed assembly lines from each part back to its assembled position">Trails</button>'
       + '<button type="button" id="cvx-reset" title="Reset: clear custom per-part explode offsets (Shift-drag or arrow keys on the selected part) and return to the default explode">Reset</button>'
@@ -99,6 +102,75 @@
       pill.querySelector('#cvx-reset').title = n > 0
         ? 'Reset: clear ' + n + ' custom per-part explode offset' + (n === 1 ? '' : 's') + ' and return to the default explode'
         : 'Reset: clear custom per-part explode offsets (Shift-drag or arrow keys on the selected part) and return to the default explode';
+    }
+
+    // ---------------- Collision-aware AABB clearance solver ----------------
+    // Separates any overlapping part pairs (with target air gap mm) by nudging their
+    // 100% offset vectors apart along the cleanest axis while respecting assembled ordering.
+    function resolveClearance(items, gap, opts) {
+      if (!items || items.length < 2) return;
+      const maxIter = (opts && opts.maxIter) || 20;
+      const flatAx = (opts && opts.flatAx != null) ? opts.flatAx : -1;
+      const halfGap = Math.max(0, gap) * 0.5;
+      for (let iter = 0; iter < maxIter; iter++) {
+        let moved = 0;
+        for (let i = 0; i < items.length; i++) {
+          const A = items[i];
+          const aMinX = A.box.min.x + A.off.x - halfGap, aMaxX = A.box.max.x + A.off.x + halfGap;
+          const aMinY = A.box.min.y + A.off.y - halfGap, aMaxY = A.box.max.y + A.off.y + halfGap;
+          const aMinZ = A.box.min.z + A.off.z - halfGap, aMaxZ = A.box.max.z + A.off.z + halfGap;
+          for (let j = i + 1; j < items.length; j++) {
+            const B = items[j];
+            const ox = Math.min(aMaxX, B.box.max.x + B.off.x + halfGap) - Math.max(aMinX, B.box.min.x + B.off.x - halfGap);
+            if (ox <= 0.1) continue;
+            const oy = Math.min(aMaxY, B.box.max.y + B.off.y + halfGap) - Math.max(aMinY, B.box.min.y + B.off.y - halfGap);
+            if (oy <= 0.1) continue;
+            const oz = Math.min(aMaxZ, B.box.max.z + B.off.z + halfGap) - Math.max(aMinZ, B.box.min.z + B.off.z - halfGap);
+            if (oz <= 0.1) continue;
+
+            const ov = [ox, oy, oz];
+            const curD = [
+              (A.center.x + A.off.x) - (B.center.x + B.off.x),
+              (A.center.y + A.off.y) - (B.center.y + B.off.y),
+              (A.center.z + A.off.z) - (B.center.z + B.off.z),
+            ];
+            const asmD = [
+              A.center.x - B.center.x,
+              A.center.y - B.center.y,
+              A.center.z - B.center.z,
+            ];
+
+            // Pick minimum-penetration axis, keeping coplanar frame/panel parts in-plane
+            // when the assembly is flat (e.g. 5-piece cope-and-stick door).
+            let ax = 0;
+            let bestScore = Infinity;
+            for (let k = 0; k < 3; k++) {
+              let score = ov[k];
+              if (flatAx === k && Math.abs(asmD[k]) < 2.0) score += 1e5;
+              if (score < bestScore) { bestScore = score; ax = k; }
+            }
+            if (bestScore >= 1e5) {
+              ax = (ov[0] <= ov[1] && ov[0] <= ov[2]) ? 0 : (ov[1] <= ov[2] ? 1 : 2);
+            }
+
+            const delta = Math.abs(curD[ax]) > 0.1 ? curD[ax] : asmD[ax];
+            const sg = delta >= 0 ? 1 : -1;
+            const push = (ov[ax] + 0.5) * 0.5;
+            A.off.setComponent(ax, A.off.getComponent(ax) + sg * push);
+            B.off.setComponent(ax, B.off.getComponent(ax) - sg * push);
+            moved++;
+          }
+        }
+        if (!moved) break;
+      }
+    }
+
+    function detectFlatAxis(size) {
+      const dims = [size.x, size.y, size.z];
+      const span = Math.max(1, dims[0], dims[1], dims[2]);
+      let tn = 0;
+      for (let k = 1; k < 3; k++) if (dims[k] < dims[tn]) tn = k;
+      return dims[tn] < span * 0.22 ? tn : -1;
     }
 
     // ---------------- Layout: part centres, hierarchy ----------------
@@ -138,7 +210,13 @@
         if (!e || !e.mesh) continue;
         const b = partBox(p, e);
         if (b.isEmpty()) continue;
-        info.set(String(p.id), { id: String(p.id), box: b, center: b.getCenter(new THREE.Vector3()) });
+        info.set(String(p.id), {
+          id: String(p.id),
+          name: String(p.name || ''),
+          box: b,
+          center: b.getCenter(new THREE.Vector3()),
+          size: b.getSize(new THREE.Vector3()),
+        });
         model.union(b);
       }
       const mc = model.isEmpty() ? new THREE.Vector3() : model.getCenter(new THREE.Vector3());
@@ -163,6 +241,19 @@
         if (k.startsWith('p:')) { const i = info.get(k.slice(2)); return i ? i.center : mc; }
         const gb = groupBox.get(k); return gb && !gb.isEmpty() ? gb.getCenter(new THREE.Vector3()) : mc;
       };
+
+      // Detect a single top-level wrapper assembly (e.g. "Base Cabinet" wrapping all Subparts)
+      // so the real Subparts below it receive Stage 1 GROUP_GAIN separation instead of being
+      // demoted to depth 1.
+      const topNodes = new Set();
+      for (const [id] of info) {
+        let cur = 'p:' + id, p = parentOf(cur), guard = 0;
+        while (p && guard++ < 64) { cur = p; p = parentOf(cur); }
+        topNodes.add(cur);
+      }
+      const singleRootKey = (topNodes.size === 1) ? [...topNodes][0] : null;
+      const unwrapRoot = singleRootKey && singleRootKey.startsWith('a:') ? singleRootKey : null;
+
       // Sibling index for coincident-centre fallback directions.
       const sibIndex = new Map();
       const countSibs = (k) => { const par = parentOf(k) || ''; const n = sibIndex.get(par) || 0; sibIndex.set(par, n + 1); return n; };
@@ -170,11 +261,14 @@
       for (const a of H.assemblies) order['a:' + a.id] = countSibs('a:' + a.id);
       for (const id of info.keys()) order['p:' + id] = countSibs('p:' + id);
 
+      const byParent = new Map(); // immediate parentKey -> [inf]
       for (const [id, inf] of info) {
         // chain from top-level node down to the part
         const chain = ['p:' + id];
         let k = parentOf('p:' + id), guard = 0;
         while (k && guard++ < 64) { chain.unshift(k); k = parentOf(k); if (chain.includes(k)) break; }
+        if (unwrapRoot && chain.length > 1 && chain[0] === unwrapRoot) chain.shift();
+
         const off = new THREE.Vector3();
         let parentCenter = mc;
         chain.forEach((node, depth) => {
@@ -182,10 +276,16 @@
           let d = c.clone().sub(parentCenter);
           const gain = depth === 0 ? GROUP_GAIN : PANEL_GAIN;
           if (d.length() < diag * 0.01) {
-            // centred node: fan siblings out in a ring on the horizontal plane (up for a lone one)
             const n = sibIndex.get(parentOf(node) || '') || 1;
             if (n <= 1 && depth === 0) d.set(0, 0, 0);
-            else { const a = (order[node] || 0) / n * Math.PI * 2; d.set(Math.cos(a), Math.sin(a), 0).multiplyScalar(diag * 0.12); }
+            else if (depth > 0 && n > 1) {
+              // Coincident part inside a group (e.g. centred raised panel): keep centred while
+              // outer siblings pull away; clearance solver handles any residual overlap.
+              d.set(0, 0, 0);
+            } else {
+              const a = (order[node] || 0) / n * Math.PI * 2;
+              d.set(Math.cos(a), Math.sin(a), 0).multiplyScalar(diag * 0.12);
+            }
             off.addScaledVector(d, gain);
           } else {
             off.addScaledVector(d, gain);
@@ -193,7 +293,31 @@
           parentCenter = c;
         });
         inf.dir = off; // offset at 100%
+
+        const immParent = parentOf('p:' + id) || '__root__';
+        if (!byParent.has(immParent)) byParent.set(immParent, []);
+        byParent.get(immParent).push(inf);
       }
+
+      // Stage 3a: Within-Subpart collision-aware separation so nested parts (5-piece door
+      // stiles/rails/raised panel, drawer boxes, carcass dadoes) pull cleanly past each other.
+      for (const [pkey, list] of byParent) {
+        if (list.length < 2) continue;
+        const gb = groupBox.get(pkey);
+        const gSize = gb && !gb.isEmpty() ? gb.getSize(new THREE.Vector3()) : size;
+        const gSpan = Math.max(1, gSize.x, gSize.y, gSize.z);
+        const flatAx = detectFlatAxis(gSize);
+        const gap = Math.max(16, Math.min(gSpan * 0.055, 36));
+        const items = list.map(inf => ({ id: inf.id, box: inf.box, center: inf.center, size: inf.size, off: inf.dir }));
+        resolveClearance(items, gap, { maxIter: 22, flatAx });
+      }
+
+      // Stage 3b: Global collision-aware clearance pass so parts from different Subparts
+      // never overlap or cover each other at 100%.
+      const allItems = [...info.values()].map(inf => ({ id: inf.id, box: inf.box, center: inf.center, size: inf.size, off: inf.dir }));
+      const globalGap = Math.max(14, Math.min(diag * 0.016, 26));
+      resolveClearance(allItems, globalGap, { maxIter: 22, flatAx: -1 });
+
       layout = { sig, parts: info, modelCenter: mc, radius, diag };
       return layout;
     }
@@ -238,6 +362,38 @@
       const c = S.custom[String(id)];
       if (Array.isArray(c)) v.add(new THREE.Vector3(Number(c[0]) || 0, Number(c[1]) || 0, Number(c[2]) || 0).multiplyScalar(Math.min(1, f * 4)));
       return v;
+    }
+
+    // Gently pull the camera back along its current viewing ray if the exploded model at factor f
+    // would clip outside the viewport (keeps the user's exact orbit angle).
+    function frameExplodedIfNeeded(f) {
+      if (!camera || !controls || f <= 0.01) return;
+      computeLayout();
+      const box = new THREE.Box3();
+      for (const [id, inf] of layout.parts) {
+        const b = inf.box.clone().translate(partOffset(id, f));
+        box.union(b);
+      }
+      if (box.isEmpty()) return;
+      const sph = box.getBoundingSphere(new THREE.Sphere());
+      if (!sph || sph.radius <= 0) return;
+      const target = controls.target || layout.modelCenter;
+      const ray = camera.position.clone().sub(target);
+      const curDist = ray.length();
+      if (curDist < 1e-3) return;
+      if (camera.isPerspectiveCamera) {
+        const vFov = THREE.MathUtils.degToRad(camera.fov);
+        const aspect = Math.max(0.4, (canvas.clientWidth || 1) / Math.max(1, canvas.clientHeight || 1));
+        const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
+        const minHalfFov = Math.min(vFov, hFov) * 0.5;
+        const effRadius = sph.radius + sph.center.distanceTo(target);
+        const needDist = (effRadius / Math.max(0.15, Math.sin(minHalfFov))) * 1.15;
+        if (needDist > curDist * 1.05) {
+          camera.position.copy(target).addScaledVector(ray.normalize(), needDist);
+          if (camera.far < needDist * 6) { camera.far = needDist * 6; camera.updateProjectionMatrix(); }
+          if (controls.update) controls.update();
+        }
+      }
     }
 
     // Highlight overlays (selected / hovered faces) are built in assembled coordinates; follow the part.
@@ -325,7 +481,7 @@
     // Smart assembly explosion of ONLY the isolated parts, driven from the Isolate pill.
     // Shares the same applyObj() bookkeeping as the global Exploded View, so positions always
     // return to the exact assembled transform at 0% / when leaving Isolate.
-    const ISO = { on: false, pct: 80, disp: 0, anim: null, playing: false, phase: 'idle', phaseT0: 0, key: '', lastSig: '' };
+    const ISO = { on: false, pct: 100, disp: 0, anim: null, playing: false, phase: 'idle', phaseT0: 0, key: '', lastSig: '' };
     const isoVec = new THREE.Vector3();
     function isoStateNow() { try { return C.getIsolateState ? C.getIsolateState() : null; } catch (_) { return null; } }
     function isoActive() { const s = isoStateNow(); return !!(s && s.active && s.keep && s.keep.length); }
@@ -334,7 +490,7 @@
     isoUi.id = 'cv-iso-explode';
     isoUi.className = 'cv-iso-explode';
     isoUi.innerHTML = '<button type="button" id="cv-ixe-btn" title="Explode: fly the isolated parts apart so every joint is visible (click again to bring them back)">Explode</button>'
-      + '<input type="range" id="cv-ixe-slider" min="0" max="100" step="1" value="0" aria-label="Isolate explode amount" title="Explode amount: 0% assembled, 100% fully exploded">'
+      + '<input type="range" id="cv-ixe-slider" min="0" max="' + MAX_PCT + '" step="1" value="0" aria-label="Isolate explode amount" title="Explode amount: 0% assembled, 100% full separation, up to 200% extra spread">'
       + '<span class="cv-ixe-val" id="cv-ixe-val">0%</span>'
       + '<button type="button" id="cv-ixe-play" title="Play: explode out, hold so you can inspect the joints, then glide back together (loops until paused)">&#9654; Play</button>';
     const isoCss = document.createElement('style');
@@ -343,7 +499,7 @@
       + '.cv-iso-explode button:hover{background:#334155!important}'
       + '.cv-iso-explode button.active{background:#f59e0b!important;border-color:#f59e0b!important;color:#1c1917!important}'
       + '.cv-iso-explode input[type=range]{width:84px;min-width:56px;height:14px;margin:0;accent-color:#f59e0b;cursor:pointer}'
-      + '.cv-ixe-val{font-size:11px;font-weight:600;color:#e2e8f0;min-width:30px;font-variant-numeric:tabular-nums}';
+      + '.cv-ixe-val{font-size:11px;font-weight:600;color:#e2e8f0;min-width:34px;font-variant-numeric:tabular-nums}';
     document.head.appendChild(isoCss);
     function isoMountUi() {
       const ip = document.getElementById('cv-iso-pill');
@@ -364,7 +520,7 @@
     }
     function isoStopPlay() { ISO.playing = false; ISO.phase = 'idle'; }
     function isoSetPct(v, animate) {
-      v = Math.max(0, Math.min(100, Number(v) || 0));
+      v = Math.max(0, Math.min(MAX_PCT, Number(v) || 0));
       isoStopPlay();
       ISO.pct = v;
       ISO.on = v > 0;
@@ -375,7 +531,7 @@
     function isoToggle() {
       if (!isoActive()) return;
       if (ISO.on || ISO.disp > 0.001) isoSetPct(0, true);
-      else { ISO.pct = 80; ISO.on = true; isoStopPlay(); isoAnimateTo(0.8, 750); }
+      else { ISO.pct = 100; ISO.on = true; isoStopPlay(); isoAnimateTo(1.0, 750); }
       isoSyncUi();
     }
     function isoTogglePlay() {
@@ -390,7 +546,7 @@
     }
     function isoReset(animate) {
       isoStopPlay();
-      ISO.on = false; ISO.pct = 80;
+      ISO.on = false; ISO.pct = 100;
       if (animate && ISO.disp > 0) isoAnimateTo(0, 300); else { ISO.anim = null; ISO.disp = 0; }
       isoSyncUi();
     }
@@ -402,9 +558,10 @@
       if (ISO.playing) {
         const el = now - ISO.phaseT0;
         if (ISO.phase === 'out') {
-          const dur = 1500 * Math.max(0.15, 1 - (ISO.phaseFrom || 0));
+          const from = ISO.phaseFrom || 0;
+          const dur = 1500 * Math.max(0.15, Math.abs(1 - from));
           const t = Math.min(1, el / dur);
-          ISO.disp = (ISO.phaseFrom || 0) + (1 - (ISO.phaseFrom || 0)) * isoEase(t);
+          ISO.disp = from + (1 - from) * isoEase(t);
           if (t >= 1) { ISO.phase = 'hold'; ISO.phaseT0 = now; }
         } else if (ISO.phase === 'hold') {
           ISO.disp = 1;
@@ -482,36 +639,55 @@
       const S = all.getSize(new THREE.Vector3());
       const span = Math.max(1, S.x, S.y, S.z);
       const half = [Math.max(1, S.x / 2), Math.max(1, S.y / 2), Math.max(1, S.z / 2)];
-      const thin = Math.min(S.x, S.y, S.z);
-      const flatGroup = thin < span * 0.2; // door / panel-like assembly: separate flat parts along thickness
+      const flatAx = detectFlatAxis(S); // e.g. Y (1) for a flat 5-piece door or face frame
       const groups = new Map(); // axis*2+sign -> list
       for (const i of info) {
         const d = i.c.clone().sub(Cc);
         const n = [d.x / half[0], d.y / half[1], d.z / half[2]];
+        const isPull = /pull|knob|handle/i.test(i.name);
+        const isHinge = /hinge/i.test(i.name);
+
         let ax = 0;
-        for (let k = 1; k < 3; k++) if (Math.abs(n[k]) > Math.abs(n[ax])) ax = k;
-        // Panels separate along their own thickness (a drawer-front stile is thin front-to-back,
-        // so it flies forward with the rest of the drawer front instead of sideways).
-        const dm = [i.s.x, i.s.y, i.s.z];
-        let tn = 0;
-        for (let k = 1; k < 3; k++) if (dm[k] < dm[tn]) tn = k;
-        const srt = dm.slice().sort((a, b) => a - b);
-        if (srt[0] < srt[1] * 0.6 && !/pull|knob|handle/i.test(i.name)) ax = tn;
-        if (/pull|knob|handle/i.test(i.name)) ax = 1;
+        if (flatAx >= 0 && !isPull && !isHinge) {
+          // Flat frame/panel assembly (e.g. 5-piece cope-and-stick door): separate stiles,
+          // rails, and panels along the two IN-PLANE axes rather than all along thickness.
+          let bestVal = -1;
+          for (let k = 0; k < 3; k++) {
+            if (k === flatAx) continue;
+            if (Math.abs(n[k]) > bestVal) { bestVal = Math.abs(n[k]); ax = k; }
+          }
+          if (bestVal < 0.08) {
+            // Centred raised panel stays at center while stiles/rails pull cleanly outward!
+            i.axis = -1;
+            offs.set(i.id, new THREE.Vector3());
+            continue;
+          }
+        } else {
+          for (let k = 1; k < 3; k++) if (Math.abs(n[k]) > Math.abs(n[ax])) ax = k;
+          // In a 3D box assembly (e.g. drawer box or cabinet box), thin panels separate along
+          // their own thickness unless that axis is the overall assembly's flat axis.
+          const dm = [i.s.x, i.s.y, i.s.z];
+          let tn = 0;
+          for (let k = 1; k < 3; k++) if (dm[k] < dm[tn]) tn = k;
+          const srt = dm.slice().sort((a, b) => a - b);
+          if (srt[0] < srt[1] * 0.6 && !isPull && !isHinge && tn !== flatAx) ax = tn;
+          if (isPull) ax = flatAx >= 0 ? flatAx : 1;
+        }
+
         // Thin captured panel (drawer bottom) sitting low: drop it straight down.
         const dims = [i.s.x, i.s.y, i.s.z];
         const isThinPanel = dims[2] < Math.min(dims[0], dims[1]) * 0.35;
-        if ((/bottom/i.test(i.name) && !/rail|shelf/i.test(i.name) && isThinPanel && d.z <= 0) ) { ax = 2; i.forceNeg = true; }
+        if (/bottom/i.test(i.name) && !/rail|shelf/i.test(i.name) && isThinPanel && d.z <= 0) { ax = 2; i.forceNeg = true; }
+
         let sg = i.forceNeg ? -1 : (n[ax] >= 0 ? 1 : -1);
         if (Math.abs(n[ax]) < 0.04 && !i.forceNeg) { i.axis = -1; offs.set(i.id, new THREE.Vector3()); continue; }
-        if (flatGroup && ax !== 2 && Math.abs(n[2]) < 0.5 && /panel|glass/i.test(i.name) === false && false) {}
         i.axis = ax; i.sign = sg; i.nd = Math.abs(n[ax]);
         const key = ax * 2 + (sg > 0 ? 1 : 0);
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(i);
       }
-      const BASE = span * 0.24;
-      const STEP = span * 0.15;
+      const BASE = span * 0.28;
+      const STEP = span * 0.16;
       for (const [key, list] of groups) {
         const ax = key >> 1, sg = (key & 1) ? 1 : -1;
         // Stacked parts on the same side: order by how far out they sit along that axis.
@@ -534,6 +710,17 @@
           offs.set(i.id, v);
         });
       }
+
+      // Collision-aware clearance pass so every isolated piece (including 5-piece doors
+      // and drawer boxes) has clean air gaps and 0 overlaps at 100%.
+      const isoGap = Math.max(18, Math.min(span * 0.06, 40));
+      const items = info.map(i => {
+        let v = offs.get(i.id);
+        if (!v) { v = new THREE.Vector3(); offs.set(i.id, v); }
+        return { id: i.id, box: i.box, center: i.c, size: i.s, off: v };
+      });
+      resolveClearance(items, isoGap, { maxIter: 24, flatAx });
+
       const res = { sig, offs, ids: info.map(i => i.id), center: Cc, size: S };
       if (!want) isoLayout = res;
       return res;
@@ -547,13 +734,13 @@
       if (key !== ISO.key) {
         // Entered / left Isolate or switched isolated group: everything back to exact assembled positions.
         ISO.key = key;
-        isoStopPlay(); ISO.anim = null; ISO.disp = 0; ISO.on = false; ISO.pct = 80;
+        isoStopPlay(); ISO.anim = null; ISO.disp = 0; ISO.on = false; ISO.pct = 100;
         isoLayout.sig = '';
       }
       if (!active) { if (ISO.disp !== 0) { ISO.disp = 0; } isoSyncUi(); return { active: false, f: 0, keep: null }; }
       isoStep(performance.now());
       isoSyncUi();
-      return { active: true, f: Math.max(0, Math.min(1, ISO.disp)), keep: new Set(st.keep.map(String)) };
+      return { active: true, f: Math.max(0, Math.min(MAX_FACTOR, ISO.disp)), keep: new Set(st.keep.map(String)) };
     }
 
     // ---------------- Frame update ----------------
@@ -563,7 +750,7 @@
       const now = performance.now();
       stepAnim(now);
       if (!S.anim) S.disp = targetFactor();
-      let f = Math.max(0, Math.min(1, S.disp));
+      let f = Math.max(0, Math.min(MAX_FACTOR, S.disp));
       const pm = C.getPartMeshes();
       const IT = isoTick();
       const isoDrive = IT.active && (IT.f > 0 || ISO.anim || ISO.playing || isoWas);
@@ -622,13 +809,15 @@
       S.anim = { from: S.disp, to, t0: performance.now(), dur: dur || SCENE_ANIM_MS };
     }
     function setEnabled(on, opts) {
+      const prev = S.enabled;
       on = !!on;
       if (on && S.pct <= 0) S.pct = DEFAULT_PCT;
       S.enabled = on;
       if (opts && opts.animate) animateTo(targetFactor());
       else { S.anim = null; S.disp = targetFactor(); }
+      if (on && !prev && !(opts && opts.keepCamera)) frameExplodedIfNeeded(targetFactor());
       syncUi();
-      if (C.setHint && on) C.setHint('Exploded View: drag the top slider to fan parts apart. Shift-drag or arrow keys nudge the selected part; Reset clears custom offsets.');
+      if (C.setHint && on) C.setHint('Exploded View: drag the top slider (0–200%) to fan parts apart. Shift-drag or arrow keys nudge the selected part; Reset clears custom offsets.');
     }
     function setPct(v) { S.pct = clampPct(v, S.pct); S.anim = null; S.disp = targetFactor(); persist(); syncUi(); }
     function setTrails(on) { S.trails = !!on; persist(); syncUi(); }
@@ -654,7 +843,7 @@
         S.enabled = false;
       } else {
         S.enabled = !!st.enabled;
-        if (typeof st.factor === 'number' && Number.isFinite(st.factor)) S.pct = clampPct(st.factor <= 1 ? st.factor * 100 : st.factor, S.pct);
+        if (typeof st.factor === 'number' && Number.isFinite(st.factor)) S.pct = clampPct(st.factor <= MAX_FACTOR ? st.factor * 100 : st.factor, S.pct);
         else if (typeof st.pct === 'number') S.pct = clampPct(st.pct, S.pct);
         S.trails = !!st.trails;
         S.custom = {};
@@ -748,7 +937,7 @@
         isActive: isoActive,
         isOn: () => ISO.on,
         isPlaying: () => ISO.playing,
-        setFactor: (t) => { t = Number(t) || 0; isoSetPct(t <= 1 ? t * 100 : t, false); return ISO.disp; },
+        setFactor: (t) => { t = Number(t) || 0; isoSetPct(t <= MAX_FACTOR ? t * 100 : t, false); return ISO.disp; },
         getFactor: () => ISO.disp,
         toggle: isoToggle,
         togglePlay: isoTogglePlay,
@@ -757,21 +946,21 @@
       isIsolateActive: isoActive,
       isPlaying: () => ISO.playing,
       togglePlay: isoTogglePlay,
-      setIsolateFactor: (t) => { t = Number(t) || 0; isoSetPct(t <= 1 ? t * 100 : t, false); return ISO.disp; },
+      setIsolateFactor: (t) => { t = Number(t) || 0; isoSetPct(t <= MAX_FACTOR ? t * 100 : t, false); return ISO.disp; },
       getIsolateFactor: () => ISO.disp,
-      // offsets (world mm at `factor`, default 1) for a list of part ids / parts; default = current isolated parts
+      // offsets (world mm at factor, default 1) for a list of part ids / parts; default = current isolated parts
       getOffsets: (parts, factor) => {
         let ids = null;
         if (Array.isArray(parts) && parts.length) ids = parts.map(p => String(p && typeof p === 'object' ? p.id : p));
         const L = computeIsoLayout(ids);
-        const f = factor == null ? 1 : Math.max(0, Math.min(1, Number(factor) > 1 ? Number(factor) / 100 : Number(factor)));
+        const f = factor == null ? 1 : Math.max(0, Math.min(MAX_FACTOR, Number(factor) > MAX_FACTOR ? Number(factor) / 100 : Number(factor)));
         const o = {};
         for (const id of L.ids) { const v = L.offs.get(id) || new THREE.Vector3(); o[id] = [v.x * f, v.y * f, v.z * f]; }
         return o;
       },
       getState: () => ({ enabled: S.enabled, factor: S.pct / 100, pct: S.pct, trails: S.trails, customOffsets: JSON.parse(JSON.stringify(S.custom)), displayed: S.disp, animating: !!S.anim }),
       setEnabled,
-      setFactor: (f) => setPct(Number(f) <= 1 ? Number(f) * 100 : Number(f)),
+      setFactor: (f) => setPct(Number(f) <= MAX_FACTOR ? Number(f) * 100 : Number(f)),
       setPercent: setPct,
       setTrails,
       setPartOffset,
