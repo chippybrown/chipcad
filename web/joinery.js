@@ -259,12 +259,25 @@
     placePanel();
   }
   function placePanel() {
+    // CC-163: dock the Cabinet Joinery popover in the upper-left corner of the 3D viewport
+    // (below the top pill row), clear of the model. The shared HUD layout in app.js refines
+    // the vertical offset so it never overlaps other upper-left pop-ups.
     if (!panel || !pill) return;
-    const r = pill.getBoundingClientRect();
-    const w = panel.offsetWidth || 250;
-    let left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left));
-    panel.style.left = left + 'px';
-    panel.style.top = (r.bottom + 8) + 'px';
+    const vp = document.getElementById('viewport-wrap');
+    const vr = vp ? vp.getBoundingClientRect() : { left: 0, top: 0 };
+    let top = 12;
+    const bar = document.getElementById('cv-mode-bar');
+    if (bar) {
+      for (const c of bar.children) {
+        if (c.classList.contains('hidden') || getComputedStyle(c).display === 'none') continue;
+        const cr = c.getBoundingClientRect();
+        if (cr.height > 0) top = Math.max(top, cr.bottom - vr.top + 8);
+      }
+    }
+    panel.style.left = Math.round(vr.left + 12) + 'px';
+    panel.style.top = Math.round(vr.top + top) + 'px';
+    panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
   }
   function syncUi() {
     ensureUi();

@@ -16618,3 +16618,98 @@ Object.assign(window.ChipCAD, {
 
   window.ChipCADHudCleanup = { sync, watchActive, explodedActive };
 })();
+
+// CC-163: viewport HUD placement rule.
+// - The bottom of the 3D viewport stays clear.
+// - Floating tool pop-ups (Cabinet Joinery panel, contextual PART / FACE / EDGE tools stack,
+//   PolyPipe sketch-line bar, tool HUDs, toasts) dock in the upper-left corner of the 3D viewport.
+// - When a top horizontal mode pill (Isolate, Explode, Joinery, feature inspect, Watch It Build...)
+//   is visible, the upper-left stack starts below that top row so they never collide.
+// - Several upper-left pop-ups open at once are stacked vertically so they never overlap.
+(function cc163UpperLeftHud() {
+  const EDGE = 12, GAP = 8;
+  const vpWrap = () => document.getElementById('viewport-wrap');
+  function shown(el) {
+    if (!el || !el.isConnected || el.classList.contains('hidden')) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function topRowBottom(vr) {
+    let bottom = 0;
+    const bar = document.getElementById('cv-mode-bar');
+    if (bar) {
+      for (const c of bar.children) {
+        if (!shown(c)) continue;
+        bottom = Math.max(bottom, c.getBoundingClientRect().bottom - vr.top);
+      }
+    }
+    const wb = document.getElementById('cc143-walkthrough-bar');
+    if (shown(wb)) bottom = Math.max(bottom, wb.getBoundingClientRect().bottom - vr.top);
+    return bottom;
+  }
+  function setPos(el, leftVp, topVp, vr) {
+    const fixed = getComputedStyle(el).position === 'fixed';
+    let base = { left: 0, top: 0 };
+    if (!fixed) {
+      const op = el.offsetParent;
+      if (op && op !== document.body) {
+        const or = op.getBoundingClientRect();
+        base = { left: or.left + op.clientLeft, top: or.top + op.clientTop };
+      }
+    }
+    const left = Math.round(vr.left + leftVp - base.left) + 'px';
+    const top = Math.round(vr.top + topVp - base.top) + 'px';
+    if (el.style.left !== left) el.style.left = left;
+    if (el.style.top !== top) el.style.top = top;
+    if (el.style.right !== 'auto') el.style.right = 'auto';
+    if (el.style.bottom !== 'auto') el.style.bottom = 'auto';
+    if (el.style.transform !== 'none') el.style.transform = 'none';
+  }
+  let running = false;
+  function layout() {
+    if (running) return;
+    const vp = vpWrap();
+    if (!vp) return;
+    running = true;
+    try {
+      const vr = vp.getBoundingClientRect();
+      const tb = topRowBottom(vr);
+      let y = tb > 0 ? Math.max(EDGE, tb + GAP) : EDGE;
+      const items = [];
+      const cj = document.getElementById('cj-panel');
+      if (shown(cj)) items.push(cj);
+      document.querySelectorAll('.float-hud').forEach((h) => { if (shown(h)) items.push(h); });
+      const cb = document.getElementById('cad-context-bar');
+      if (shown(cb)) items.push(cb);
+      const sb = document.getElementById('pp-sketch-bar');
+      if (shown(sb)) items.push(sb);
+      document.querySelectorAll('.toast').forEach((t) => { if (shown(t) && vp.contains(t)) items.push(t); });
+      for (const el of items) {
+        setPos(el, EDGE, y, vr);
+        y += el.getBoundingClientRect().height + GAP;
+      }
+    } finally {
+      running = false;
+    }
+  }
+  let queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; layout(); });
+  }
+  function boot() {
+    layout();
+    const mo = new MutationObserver(schedule);
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+    window.addEventListener('resize', schedule);
+    if (window.ResizeObserver) new ResizeObserver(schedule).observe(vpWrap() || document.body);
+    for (const ev of ['click', 'pointerup', 'keyup', 'input', 'change']) document.addEventListener(ev, schedule, true);
+    setInterval(layout, 250);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+  window.ChipCADUpperLeftHud = { layout };
+})();

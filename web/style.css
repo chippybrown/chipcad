@@ -1284,15 +1284,19 @@ body.vc-orbiting { user-select: none; }
 
 /* Context-sensitive floating action bar */
 .cad-context-bar {
-  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
-  display: flex; align-items: center; gap: 3px;
-  padding: 5px 7px;
+  /* CC-163: compact vertical stack docked in the upper-left corner of the 3D viewport (was bottom-center). */
+  position: absolute; left: 12px; top: 12px; bottom: auto; transform: none;
+  display: flex; flex-direction: column; align-items: stretch; gap: 3px;
+  padding: 6px;
   background: rgba(255, 255, 255, 0.97);
   border: 1px solid #cbd5e1; border-radius: 12px;
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.08);
-  z-index: 60; user-select: none; max-width: calc(100% - 24px); flex-wrap: wrap; justify-content: center;
+  z-index: 60; user-select: none; width: max-content; min-width: 118px; max-width: 190px; max-height: calc(100% - 24px);
+  overflow-y: auto; overflow-x: hidden; flex-wrap: nowrap; justify-content: flex-start;
 }
 .cad-context-bar.hidden { display: none; }
+.cad-context-bar .cc-ctx-tag { margin-right: 0; margin-bottom: 2px; text-align: center; align-self: stretch; }
+.cad-context-bar .cc-ctx-btn { justify-content: flex-start; width: 100%; height: 28px; box-sizing: border-box; }
 .cc-ctx-tag {
   font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
   padding: 3px 7px; border-radius: 999px; margin-right: 3px;
@@ -3740,3 +3744,7 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-del-badge.ok {
 html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-del-badge.drop {
   color: #f87171;
 }
+
+/* CC-163: viewport HUD placement rule - bottom of the 3D viewport stays clear; floating tool pop-ups dock upper-left. */
+.toast { top: 12px; bottom: auto; left: 12px; transform: none; }
+#cj-panel.cj-panel { position: fixed; }
