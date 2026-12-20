@@ -48,6 +48,14 @@
       thumb: 'samples/polypipe-manifold.png',
       credit: 'PolyPipe by Eldon Brown, WA0UWH',
     },
+    {
+      id: 'woodwork-joinery',
+      title: 'CNC Woodwork Joinery Showcase',
+      badge: 'WOODWORK JOINERY GUIDE',
+      summary: 'How-to gallery of 5 joinery corners: dado & rabbet, hidden-dogbone corner, 5-finger box joint, 5-pin dovetail & cope-and-stick raised panel, with 0.010 in glue gaps, how-to labels, X-Ray, Exploded & Close-Up scenes.',
+      file: 'samples/woodwork-joinery-showcase.chipcad.json.gz',
+      thumb: 'samples/woodwork-joinery-showcase.png',
+    },
   ];
 
   function countWord(n) {
