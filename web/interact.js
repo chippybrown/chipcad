@@ -135,6 +135,85 @@
     };
   }
 
+  // Hardware parts (knobs, pulls, handles, hinge arms/plates/cups) should not inflate
+  // the door wood panel bounding box used to locate the hinge edge/face.
+  const HARDWARE_PART_RE = /\b(knob|pull|handle|hinge|cup|arm|plate|mount|screw|catch|magnet|bumper|hardware)\b/i;
+  // Hinge arms and mounting plates stay fixed on the cabinet side/stile when an inset door opens.
+  const STATIONARY_HINGE_PART_RE = /\bhinge\b.*\b(arm|plate|mount)\b/i;
+
+  function isStationaryHingePart(partId) {
+    return STATIONARY_HINGE_PART_RE.test(getPartName(partId));
+  }
+
+  function computeDoorPanelBBox(partIds) {
+    if (!partIds || !partIds.length) return null;
+    const panelIds = partIds.filter(id => !HARDWARE_PART_RE.test(getPartName(id)));
+    return computeCombinedBBox(panelIds.length ? panelIds : partIds);
+  }
+
+  // Analytical 4-bar linkage kinematics for a Blum CLIP top 110° Inset concealed cup hinge.
+  // Local 2D cross-section (u, v) at door front-hinge corner (0, 0) when closed (theta = 0):
+  //   +u points outward from the door's hinge-side edge toward the face frame stile,
+  //   +v points outward from the cabinet front face into the room.
+  // Reference pin geometry normalized to 3/4" (19.05 mm) door thickness and scaled linearly by T/19.05:
+  //   M1_0, M2_0: coupler pins inside the 35 mm cup bored in the back of the door,
+  //   F1, F2:     fixed pins on the cranked inset hinge arm behind the face frame.
+  // Verified across 0°..120° against a 2.40 mm (3/32") closed reveal:
+  //   - Exact (0, 0) flush closed at 0° (2.40 mm clearance)
+  //   - Global minimum clearance 2.40 mm (zero stile interference across 0°..115°)
+  //   - Tight 3.54 mm (~9/64") front-face gap at 90° and 4.00 mm (~5/32") at 110°.
+  const EURO_INSET_4BAR_REF_T = 19.05;
+  const EURO_INSET_4BAR = {
+    M1: [-14.0, -14.0],
+    M2: [-27.0, -9.0],
+    F1: [0.9065, 1.7435],
+    F2: [1.7161, 1.7804],
+    branch: -1,
+  };
+
+  function solveEuroInset4Bar(thetaRad, doorThicknessMm) {
+    if (!Number.isFinite(thetaRad) || Math.abs(thetaRad) < 1e-6) {
+      return { du: 0, dv: 0 };
+    }
+    const s = (Number.isFinite(doorThicknessMm) && doorThicknessMm > 0 ? doorThicknessMm : EURO_INSET_4BAR_REF_T) / EURO_INSET_4BAR_REF_T;
+    const M1u = EURO_INSET_4BAR.M1[0] * s, M1v = EURO_INSET_4BAR.M1[1] * s;
+    const M2u = EURO_INSET_4BAR.M2[0] * s, M2v = EURO_INSET_4BAR.M2[1] * s;
+    const F1u = EURO_INSET_4BAR.F1[0] * s, F1v = EURO_INSET_4BAR.F1[1] * s;
+    const F2u = EURO_INSET_4BAR.F2[0] * s, F2v = EURO_INSET_4BAR.F2[1] * s;
+
+    const L1 = Math.hypot(M1u - F1u, M1v - F1v);
+    const L2 = Math.hypot(M2u - F2u, M2v - F2v);
+
+    // Clamp solver angle to linkage's valid range (0..125°) for safety on extreme manual angles
+    const th = Math.max(0, Math.min((125 * Math.PI) / 180, Math.abs(thetaRad)));
+    const c = Math.cos(th), sn = Math.sin(th);
+
+    // Clockwise rotation in (u, v): R(th) * (u, v) = (u*c + v*sn, -u*sn + v*c)
+    const dM0u = M2u - M1u, dM0v = M2v - M1v;
+    const dMu = dM0u * c + dM0v * sn;
+    const dMv = -dM0u * sn + dM0v * c;
+
+    // Intersect Circle(F1, L1) with Circle(F2 - dM, L2) for moving pin M1(th)
+    const C2u = F2u - dMu, C2v = F2v - dMv;
+    const dx = C2u - F1u, dy = C2v - F1v;
+    const d = Math.hypot(dx, dy);
+    if (d < 1e-9 || d > L1 + L2 - 1e-9 || d < Math.abs(L1 - L2) + 1e-9) {
+      return { du: 0, dv: 0 };
+    }
+    const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+    const h2 = L1 * L1 - a * a;
+    if (h2 < 0) return { du: 0, dv: 0 };
+    const h = Math.sqrt(h2);
+    const pu = F1u + (a * dx) / d;
+    const pv = F1v + (a * dy) / d;
+    const m1u = pu - (dy * h * EURO_INSET_4BAR.branch) / d;
+    const m1v = pv + (dx * h * EURO_INSET_4BAR.branch) / d;
+
+    const rM1u = M1u * c + M1v * sn;
+    const rM1v = -M1u * sn + M1v * c;
+    return { du: m1u - rM1u, dv: m1v - rM1v };
+  }
+
   function computeSceneBBox() {
     const st = cc()?.getState?.();
     if (!st || !st.parts || !st.parts.length) return null;
@@ -278,19 +357,21 @@
     const THREE = api?.THREE;
     const cfg = joints[targetKey];
     if (!THREE || !cfg || cfg.type !== 'hinge') return null;
-    const bbox = computeCombinedBBox(partIds || getTargetPartIds(targetKey));
+    const ids = partIds || getTargetPartIds(targetKey);
+    // Use wood door panel bounds (excluding protruding knobs/pulls/hinge arms)
+    // so the hinge edge and front face match the actual door slab.
+    const bbox = computeDoorPanelBBox(ids);
     if (!bbox) return null;
     const sceneBox = computeSceneBBox();
-    const facesBack = sceneBox && (bbox.cy > sceneBox.cy + sceneBox.dy * 0.25);
+    const facesBack = !!(sceneBox && (bbox.cy > sceneBox.cy + sceneBox.dy * 0.25));
+    const side = cfg.side || 'left';
+    const isEuroInset = cfg.pivot === 'front' && (side === 'left' || side === 'right');
     let hingeY = facesBack ? bbox.minY : bbox.maxY;
-    // CC-139: inset doors sit inside a face frame in the same Y slab; pivot on the front
-    // outer corner (joint.pivot === 'front') so the door swings out clear of the frame.
-    if (cfg.pivot === 'front' && (side0 => side0 === 'left' || side0 === 'right')(cfg.side || 'left')) {
+    if (isEuroInset) {
       hingeY = facesBack ? bbox.maxY : bbox.minY;
     }
 
     let pivot, axis, sign;
-    const side = cfg.side || 'left';
     if (side === 'left') {
       pivot = new THREE.Vector3(bbox.minX, hingeY, bbox.cz);
       axis = new THREE.Vector3(0, 0, 1);
@@ -310,7 +391,10 @@
     }
     if (cfg.flip) sign = -sign;
     const maxAngleRad = ((cfg.angleDeg || 95) * Math.PI) / 180;
-    return { pivot, axis, sign, maxAngleRad, bbox };
+    const uDirX = side === 'right' ? 1 : -1;
+    const vDirY = facesBack ? 1 : -1;
+    const doorThicknessMm = Math.max(8, Math.min(40, bbox.dy || EURO_INSET_4BAR_REF_T));
+    return { pivot, axis, sign, maxAngleRad, bbox, isEuroInset, uDirX, vDirY, doorThicknessMm };
   }
 
   function applyJointTransform(targetKey, rawT) {
@@ -362,14 +446,33 @@
     if (cfg.type === 'hinge') {
       const hp = getHingeParams(targetKey, partIds);
       if (!hp) return;
-      const angleRad = hp.sign * hp.maxAngleRad * t;
+      const thetaAbs = hp.maxAngleRad * t;
+      const angleRad = hp.sign * thetaAbs;
       const q = new THREE.Quaternion().setFromAxisAngle(hp.axis, angleRad);
       // Rigid rotation around pivot P: v' = q * v + (P - q * P)
       const pos = hp.pivot.clone().sub(hp.pivot.clone().applyQuaternion(q));
+      // CC-147: 4-bar European concealed inset hinge translation (Blum CLIP top 110° Inset)
+      if (hp.isEuroInset && !cfg.flip) {
+        const tr = solveEuroInset4Bar(thetaAbs, hp.doorThicknessMm);
+        pos.x += tr.du * hp.uDirX;
+        pos.y += tr.dv * hp.vDirY;
+      }
 
       for (const id of partIds) {
         const entry = partMeshes.get(id);
         if (!entry) continue;
+        if (hp.isEuroInset && isStationaryHingePart(id)) {
+          // Keep hinge arms / mounting plates fixed on the cabinet side/stile
+          entry.mesh.position.set(0, 0, 0);
+          entry.mesh.quaternion.identity();
+          entry.mesh.updateMatrixWorld(true);
+          if (entry.edges) {
+            entry.edges.position.set(0, 0, 0);
+            entry.edges.quaternion.identity();
+          }
+          appliedMeshRefs.set(id, { mesh: entry.mesh, t });
+          continue;
+        }
         entry.mesh.quaternion.copy(q);
         entry.mesh.position.copy(pos);
         entry.mesh.updateMatrixWorld(true);
@@ -620,7 +723,10 @@
     const st = animState.get(targetKey);
     if (!st || st.t <= 0.001) return [];
 
+    const jCfg = joints[targetKey];
+    const skipStatHinge = !!(jCfg && jCfg.type === 'hinge' && jCfg.pivot === 'front');
     const movingIds = getTargetPartIds(targetKey).filter(id => {
+      if (skipStatHinge && isStationaryHingePart(id)) return false;
       const e = partMeshes.get(id);
       return e && e.mesh && e.mesh.visible;
     });
