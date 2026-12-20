@@ -587,6 +587,7 @@ name = "chipcad"
 version = "0.1.41"
 dependencies = [
  "base64 0.22.1",
+ "earcutr",
  "serde",
  "serde_json",
  "solidcraft-geom",
@@ -594,6 +595,7 @@ dependencies = [
  "solidcraft-kernel",
  "solidcraft-sketch",
  "tiny_http",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -1019,6 +1021,16 @@ dependencies = [
  "sha2 0.10.9",
  "signature",
  "zeroize",
+]
+
+[[package]]
+name = "earcutr"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79127ed59a85d7687c409e9978547cffb7dc79675355ed22da6b66fd5f6ead01"
+dependencies = [
+ "itertools",
+ "num-traits",
 ]
 
 [[package]]
@@ -1529,6 +1541,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "itertools"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1c173a5686ce8bfa551b3563d0c2170bf24ca44da99c7ca4bfdab5418c3fe57"
+dependencies = [
+ "either",
 ]
 
 [[package]]
