@@ -16520,3 +16520,71 @@ Object.assign(window.ChipCAD, {
   getWheelStepLadder: () => cc130Ladder(),
   getVisibleHeightMm: () => cc130VisibleHeightMm(),
 });
+
+// CC-155: clean up the viewport HUD during Watch It Build playback and Exploded View.
+// - Watch It Build active: hide the bottom contextual action bar (PART / FACE / EDGE), hide the
+//   top feature-inspect pill, and trim the keyboard/scroll hint line off the player bar.
+// - Exploded View on (View -> Exploded View) or Isolate Explode > 0%: hide the bottom contextual
+//   action bar, even when a part is clicked while exploded.
+// Implemented purely as body-class + CSS overrides, so each bar's own show/hide state is untouched
+// and everything comes back exactly as it was when the mode ends.
+(function cc155HudCleanup() {
+  const CSS_ID = 'cc155-hud-css';
+  function injectCss() {
+    if (document.getElementById(CSS_ID)) return;
+    const css = document.createElement('style');
+    css.id = CSS_ID;
+    css.textContent = [
+      'body.cc155-watch-on #cad-context-bar, body.cc155-exploded-on #cad-context-bar { display: none !important; }',
+      'body.cc155-watch-on #cv-feat-pill { display: none !important; }',
+      'body.cc155-watch-on #cc143-walkthrough-bar .cc143-hint { display: none !important; }',
+      'body.cc155-watch-on #cc143-walkthrough-bar { gap: 5px; padding: 7px 12px; }',
+    ].join('\n');
+    document.head.appendChild(css);
+  }
+
+  function watchActive() {
+    if (document.body.classList.contains('cc143-walkthrough-on')) return true;
+    try { return !!window.ChipCADWalkthrough?.isActive?.(); } catch (_) { return false; }
+  }
+
+  function explodedActive() {
+    const X = window.ChipCADExplode;
+    if (!X) return false;
+    try { if (X.getState && X.getState().enabled) return true; } catch (_) {}
+    try {
+      const iso = X.isolate;
+      const isoActive = iso && iso.isActive ? iso.isActive() : (X.isIsolateActive ? X.isIsolateActive() : false);
+      if (isoActive) {
+        const f = X.getIsolateFactor ? Number(X.getIsolateFactor()) || 0 : 0;
+        const playing = iso && iso.isPlaying ? !!iso.isPlaying() : false;
+        if (f > 0.001 || playing) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function sync() {
+    injectCss();
+    const b = document.body;
+    const w = watchActive();
+    const x = explodedActive();
+    if (b.classList.contains('cc155-watch-on') !== w) b.classList.toggle('cc155-watch-on', w);
+    if (b.classList.contains('cc155-exploded-on') !== x) b.classList.toggle('cc155-exploded-on', x);
+  }
+
+  function boot() {
+    injectCss();
+    sync();
+    // Catch mode changes right after any user input (clicks, keys, slider drags).
+    for (const ev of ['click', 'pointerup', 'keyup', 'input', 'change']) {
+      document.addEventListener(ev, () => { sync(); requestAnimationFrame(sync); }, true);
+    }
+    // Catch programmatic / animated changes (play loops, scene restore, API calls).
+    setInterval(sync, 150);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+
+  window.ChipCADHudCleanup = { sync, watchActive, explodedActive };
+})();
