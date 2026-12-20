@@ -1,5 +1,5 @@
 // ChipCAD CC-99: Built-in Sample Projects gallery.
-// File > Sample Projects... shows four flagship showcase projects bundled under web/samples/.
+// File > Sample Projects... shows the flagship showcase projects bundled under web/samples/.
 // Each sample was built through the ChipCAD UI and saved as a normal project file, so opening one
 // restores Parts/Subparts, catalog hardware, Drawing Sheets, Scenes, dimensions, labels, Interact
 // motion and History exactly as saved.
@@ -11,7 +11,7 @@
       id: 'base-cabinet',
       title: '2-Drawer, 2-Door Base Cabinet',
       badge: 'Woodworking & CNC Joinery',
-      summary: 'Inset face-frame base cabinet: 1x2 red-cherry face frame 1/4 in proud of a birch plywood carcass, recessed toe kick, flush inset 5-piece raised-panel doors & drawer fronts (3/32 in reveal), adjustable shelf with cherry edge banding & shelf pins, 90° inset Euro cup hinges, parametric resizing, Interact door swing and drawer pull-out.',
+      summary: 'Inset face-frame base cabinet: 1x2 red-cherry face frame 1/4 in proud of a birch plywood box, recessed toe kick, flush inset 5-piece raised-panel doors & drawer fronts (3/32 in reveal), adjustable shelf with cherry edge banding & shelf pins, 90° inset Euro cup hinges, parametric resizing, Interact door swing and drawer pull-out.',
       file: 'samples/base-cabinet-2drawer-2door.chipcad.json.gz',
       thumb: 'samples/base-cabinet-2drawer-2door.png',
     },
@@ -19,7 +19,7 @@
       id: 'upper-cabinet',
       title: 'Upper Cabinet (30×36×12)',
       badge: 'Face-Frame Inset Cabinetry',
-      summary: 'Wall cabinet with a 1×2 red-cherry face frame 1/4" proud of the birch plywood carcass, flush inset 5-piece raised-panel doors, 1/2" back with hanging nailers, 2 adjustable shelves with cherry edge banding on shelf pins in 32 mm hole columns, 90° inset Euro cup hinges, Interact door swing & parametric resizing.',
+      summary: 'Wall cabinet with a 1×2 red-cherry face frame 1/4" proud of the birch plywood box, flush inset 5-piece raised-panel doors, 1/2" back with hanging nailers, 2 adjustable shelves with cherry edge banding on shelf pins in 32 mm hole columns, 90° inset Euro cup hinges, Interact door swing & parametric resizing.',
       file: 'samples/upper-cabinet-30x36x12.chipcad.json.gz',
       thumb: 'samples/upper-cabinet-30x36x12.png',
     },
@@ -49,6 +49,32 @@
       credit: 'PolyPipe by Eldon Brown, WA0UWH',
     },
   ];
+
+  function countWord(n) {
+    const words = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
+    return words[n] || String(n);
+  }
+
+  // CC-146: keep sample cards and thumbnails at full size (cards use overflow:hidden, so grid rows
+  // would otherwise squash them) and let the grid scroll vertically under a fixed header.
+  const LAYOUT_CSS = `
+.cc99-modal { max-height: min(88vh, calc(100vh - 24px)) !important; display: flex !important; flex-direction: column !important; overflow: hidden !important; }
+.cc99-head { flex: 0 0 auto !important; }
+.cc99-grid { flex: 1 1 auto !important; min-height: 0 !important; overflow-y: auto !important; overflow-x: hidden !important; grid-auto-rows: max-content !important; align-content: start !important; align-items: start !important; }
+.cc99-card { flex-shrink: 0 !important; min-height: max-content !important; height: auto !important; }
+.cc99-thumb { flex: 0 0 auto !important; flex-shrink: 0 !important; width: 100% !important; height: auto !important; aspect-ratio: 4 / 3 !important; min-height: 190px !important; }
+.cc99-thumb img { width: 100% !important; height: 100% !important; object-fit: contain !important; object-position: center !important; }
+.cc99-card-body { flex: 1 0 auto !important; }
+.cc99-status { flex: 0 0 auto !important; }
+`;
+  function installLayoutCss() {
+    if (document.getElementById('cc146-samples-layout')) return;
+    const st = document.createElement('style');
+    st.id = 'cc146-samples-layout';
+    st.textContent = LAYOUT_CSS;
+    document.head.appendChild(st);
+  }
+  installLayoutCss();
 
   let modal = null;
   let loadingId = null;
@@ -88,7 +114,7 @@
       '<div class="cc-modal cc99-modal" role="dialog" aria-modal="true" aria-label="Sample Projects">' +
         '<div class="cc-modal-head cc99-head">' +
           '<div><div class="cc-modal-title">Sample Projects</div>' +
-          '<div class="cc99-sub">Four flagship showcase models. Each opens in its own project tab, so your current work stays untouched.</div></div>' +
+          '<div class="cc99-sub">' + countWord(SAMPLES.length) + ' flagship showcase models. Each opens in its own project tab, so your current work stays untouched.</div></div>' +
           '<button type="button" class="cc-modal-x" id="cc99-close" title="Close (Esc)" aria-label="Close">\u2715</button>' +
         '</div>' +
         '<div class="cc99-grid">' + SAMPLES.map(cardHtml).join('') + '</div>' +
