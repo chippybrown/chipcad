@@ -1,4 +1,33 @@
-// ChipCAD Interact Mode — Clickable & Draggable Hinges & Drawer Slides + Live Collision Alerts
+// ChipCAD Interact Mode — Clickable & Draggable Hinges, Slides & Mechanisms + Play Mode + Coupled Linkages
+//
+// Coupled Mechanical Linkages JSON Schema (scene_meta.joints + scene_meta.couplings):
+//   Joint types in scene_meta.joints[targetKey]:
+//     - "hinge":  { type:"hinge", side:"left"|"right"|"top"|"bottom", angleDeg:95, flip?:bool, pivot?:"front"|[x,y,z], axis?:[x,y,z] }
+//     - "slide":  { type:"slide", dir:"+x"|"-x"|"+y"|"-y"|"+z"|"-z", axis?:[x,y,z], distanceMm:300, offsetMm?:0 }
+//     - "rotate": { type:"rotate"|"revolute"|"spin", pivot?:[x,y,z], axis?:[x,y,z]|"x"|"y"|"z", angleDeg?:360,
+//                   offsetDeg?:0, flip?:bool, continuous?:true, periodSec?:4, rpm?:15, strokeAxis?:[x,y,z]|dir }
+//   Couplings may be declared in top-level scene_meta.couplings: [ ... ] OR inline on a driver joint as
+//   joint.coupled: [ ... ] / joint.slaves: [ ... ] (where driver defaults to that joint's key).
+//   Supported coupling types:
+//     1. "ratio" | "gear":
+//        { type:"gear", driver, slave, ratio?:number, z1?:number, z2?:number, offset?:0,
+//          mmPerRev?:number, offsetMm?:0, clamp?:bool, min?:0, max?:1 }
+//        - Gear/ratio: slave_t = offset + ratio * driver_t  (if z1 & z2 given without ratio: ratio = -z1 / z2)
+//        - Leadscrew:  deltaMm = offsetMm + mmPerRev * driver_revs  (for rotary driver -> slide slave)
+//     2. "crank_slider":
+//        { type:"crank_slider", driver, slave, r, L, e?:0, phaseDeg?:0, origin?:"tdc"|"center"|"absolute",
+//          output?:"piston"|"conrod", sign?:1, strokeSign?:1 }
+//        - x_abs(θ) = r*cos(θ) + sqrt(L² - (r*sin(θ) - e)²),  x(θ) = x_abs(θ) - x_abs(0) (tdc default)
+//        - φ(θ)     = -sign * asin((r*sin(θ) - e) / L)  (connecting rod oscillation angle)
+//        - Shorthand: may supply piston:"<key>" and/or conrod:"<key>" instead of a single slave.
+//     3. "oscillating_cylinder":
+//        { type:"oscillating_cylinder", driver, slave?, cylinder?, piston?, r, D, phaseDeg?:0, sign?:1, strokeSign?:1 }
+//        - α(θ) = sign * atan2(r*sin(θ), D - r*cos(θ))           (cylinder trunnion tilt angle)
+//        - s(θ) = strokeSign * (sqrt((D - r*cos(θ))² + (r*sin(θ))²) - D)  (piston stroke along cylinder axis)
+//        - Supports single slave with output:"cylinder"|"angle"|"piston"|"stroke", or shorthand cylinder/piston keys.
+//     4. "linear_map" | "follow":
+//        { type:"linear_map", driver, slave, scale?:1, offset?:0, min?:0, max?:1 }
+//        - slave_t = clamp(offset + scale * driver_t, min, max)
 (function () {
   'use strict';
 
@@ -6,10 +35,22 @@
   const ANIM_DURATION_MS = 420;
   const DRAG_THRESHOLD_PX = 5;
   const COLLISION_TOL_MM = 0.5;
+  const PLAY_SPEEDS = [0.25, 0.5, 1, 2, 4];
+  const DEFAULT_CONTINUOUS_PERIOD_SEC = 4.0;
+  const DEFAULT_BOUNDED_PERIOD_SEC = 3.6;
 
   let active = false;
-  let joints = {}; // { [targetKey]: { type: 'hinge'|'slide', side?, angleDeg?, flip?, dir?, distanceMm? } }
+  let joints = {}; // { [targetKey]: { type: 'hinge'|'slide'|'rotate', ... } }
   let jointsLoadedSig = null;
+  let couplings = []; // normalized kinematic coupling list
+  let explicitCouplings = null; // optional override set via setCouplings()
+  let couplingsLoadedSig = null;
+  const slaveKeys = new Set(); // targetKeys driven by another joint via couplings
+
+  // Play mode state
+  let playing = false;
+  let playSpeed = 1;
+  let playLastMs = 0;
 
   // Per-joint runtime animation state:
   // { open: bool, t: 0..1 (physical linear fraction), targetT: 0..1, animating: bool,
@@ -43,6 +84,54 @@
 
   function clamp01(v) {
     return v < 0 ? 0 : (v > 1 ? 1 : v);
+  }
+
+  function clampRange(v, mn, mx) {
+    return v < mn ? mn : (v > mx ? mx : v);
+  }
+
+  function isRotaryType(type) {
+    return type === 'rotate' || type === 'revolute' || type === 'spin';
+  }
+
+  function isSlideType(type) {
+    return type === 'slide' || type === 'prismatic' || type === 'linear';
+  }
+
+  function isContinuousJoint(cfg) {
+    if (!cfg) return false;
+    if (cfg.continuous === true || cfg.cyclic === true) return true;
+    if (isRotaryType(cfg.type) && cfg.continuous !== false && cfg.cyclic !== false) return true;
+    return false;
+  }
+
+  function getJointPeriodSec(cfg) {
+    if (cfg) {
+      const rpm = Number(cfg.rpm);
+      if (Number.isFinite(rpm) && rpm > 0) return 60 / rpm;
+      const p = Number(cfg.periodSec ?? cfg.cycleSec);
+      if (Number.isFinite(p) && p > 0) return p;
+    }
+    return isContinuousJoint(cfg) ? DEFAULT_CONTINUOUS_PERIOD_SEC : DEFAULT_BOUNDED_PERIOD_SEC;
+  }
+
+  function parseAxisVector(axisSpec, fallbackDir) {
+    const THREE = cc()?.THREE;
+    if (!THREE) return null;
+    if (Array.isArray(axisSpec) && axisSpec.length === 3) {
+      const v = new THREE.Vector3(Number(axisSpec[0]) || 0, Number(axisSpec[1]) || 0, Number(axisSpec[2]) || 0);
+      if (v.lengthSq() > 1e-12) return v.normalize();
+    }
+    if (typeof axisSpec === 'string') {
+      const s = axisSpec.trim().toLowerCase();
+      if (s === 'x' || s === '+x') return new THREE.Vector3(1, 0, 0);
+      if (s === '-x') return new THREE.Vector3(-1, 0, 0);
+      if (s === 'y' || s === '+y') return new THREE.Vector3(0, 1, 0);
+      if (s === '-y') return new THREE.Vector3(0, -1, 0);
+      if (s === 'z' || s === '+z') return new THREE.Vector3(0, 0, 1);
+      if (s === '-z') return new THREE.Vector3(0, 0, -1);
+    }
+    return dirVector(fallbackDir || '+z');
   }
 
   function ensureAnimState(targetKey) {
@@ -233,12 +322,24 @@
   function formatJointReading(targetKey, t) {
     const cfg = joints[targetKey];
     if (!cfg) return '';
-    const frac = clamp01(t);
+    const st = animState.get(targetKey);
+    const kin = st && st.kinematic;
+    if (isRotaryType(cfg.type)) {
+      const rawDeg = (kin && typeof kin.angleDeg === 'number')
+        ? kin.angleDeg
+        : ((Number(cfg.offsetDeg) || 0) + (Number(t) || 0) * (Number(cfg.angleDeg) || 360));
+      const normDeg = ((rawDeg % 360) + 360) % 360;
+      return Math.round(normDeg) + '°';
+    }
     if (cfg.type === 'hinge') {
-      const deg = (cfg.angleDeg || 95) * frac;
+      const deg = (kin && typeof kin.angleDeg === 'number')
+        ? kin.angleDeg
+        : (cfg.angleDeg || 95) * (isContinuousJoint(cfg) ? (Number(t) || 0) : clamp01(t));
       return Math.round(deg) + '°';
     }
-    const mm = (cfg.distanceMm || 300) * frac;
+    const mm = (kin && typeof kin.displacementMm === 'number')
+      ? kin.displacementMm
+      : (cfg.distanceMm || 300) * clamp01(t);
     const api = cc();
     const u = api?.getUnits ? api.getUnits() : 'mm';
     if (u === 'in') {
@@ -269,12 +370,319 @@
     }
   }
 
+  // ---- Coupled Mechanical Linkages ----
+  function pushNormalizedCoupling(list, raw, fallbackDriver) {
+    if (!raw || typeof raw !== 'object') return;
+    const driver = raw.driver || raw.from || fallbackDriver;
+    if (!driver) return;
+    const type = String(raw.type || 'ratio').toLowerCase();
+
+    // Shorthand expansion for oscillating_cylinder { cylinder, piston }
+    if (type === 'oscillating_cylinder' && !raw.slave && !raw.to && !raw.target && (raw.cylinder || raw.piston)) {
+      if (raw.cylinder) {
+        list.push({ ...raw, type, driver, slave: raw.cylinder, output: 'cylinder' });
+      }
+      if (raw.piston) {
+        list.push({ ...raw, type, driver, slave: raw.piston, output: 'piston' });
+      }
+      return;
+    }
+
+    // Shorthand expansion for crank_slider { piston, conrod }
+    if (type === 'crank_slider' && !raw.slave && !raw.to && !raw.target && (raw.piston || raw.conrod || raw.rod)) {
+      if (raw.piston) {
+        list.push({ ...raw, type, driver, slave: raw.piston, output: 'piston' });
+      }
+      const rodKey = raw.conrod || raw.rod;
+      if (rodKey) {
+        list.push({ ...raw, type, driver, slave: rodKey, output: 'conrod' });
+      }
+      return;
+    }
+
+    const slave = raw.slave || raw.to || raw.target;
+    if (!slave || slave === driver) return;
+    list.push({ ...raw, type, driver, slave });
+  }
+
+  function rebuildCouplings(metaCouplings) {
+    const next = [];
+    const topList = Array.isArray(explicitCouplings)
+      ? explicitCouplings
+      : (Array.isArray(metaCouplings) ? metaCouplings : []);
+    for (const item of topList) {
+      pushNormalizedCoupling(next, item, null);
+    }
+    for (const [k, cfg] of Object.entries(joints)) {
+      if (!cfg || typeof cfg !== 'object') continue;
+      for (const field of ['coupled', 'slaves']) {
+        const val = cfg[field];
+        if (!val) continue;
+        if (Array.isArray(val)) {
+          for (const item of val) pushNormalizedCoupling(next, item, k);
+        } else if (typeof val === 'object') {
+          pushNormalizedCoupling(next, val, k);
+        }
+      }
+    }
+    couplings = next;
+    slaveKeys.clear();
+    for (const c of couplings) {
+      if (c.slave) slaveKeys.add(c.slave);
+    }
+  }
+
+  function getDriverAngleRad(driverKey) {
+    const cfg = joints[driverKey];
+    const st = animState.get(driverKey);
+    if (st && st.kinematic && typeof st.kinematic.angleRad === 'number') {
+      return st.kinematic.angleRad;
+    }
+    const t = st ? (Number(st.t) || 0) : 0;
+    if (!cfg) return t * 2 * Math.PI;
+    const angleDeg = Number.isFinite(Number(cfg.angleDeg))
+      ? Number(cfg.angleDeg)
+      : (cfg.type === 'hinge' ? 95 : 360);
+    const offsetDeg = Number(cfg.offsetDeg) || 0;
+    const sign = cfg.flip ? -1 : 1;
+    return (((offsetDeg + t * angleDeg) * Math.PI) / 180) * sign;
+  }
+
+  function evaluateCoupling(c, driverKey) {
+    const driverSt = animState.get(driverKey);
+    const driverT = driverSt ? (Number(driverSt.t) || 0) : 0;
+    const slaveCfg = joints[c.slave];
+
+    if (c.type === 'ratio' || c.type === 'gear') {
+      const mmPerRevRaw = c.mmPerRev ?? c.mm_per_rev;
+      if (mmPerRevRaw != null && Number.isFinite(Number(mmPerRevRaw))) {
+        const mmPerRev = Number(mmPerRevRaw);
+        const offsetMm = Number(c.offsetMm ?? c.offset_mm ?? 0) || 0;
+        const driverAngleRad = getDriverAngleRad(driverKey);
+        const driverRevs = driverAngleRad / (2 * Math.PI);
+        let dispMm = offsetMm + mmPerRev * driverRevs;
+        const dist = (slaveCfg && Number.isFinite(Number(slaveCfg.distanceMm)) && Number(slaveCfg.distanceMm) > 0)
+          ? Number(slaveCfg.distanceMm)
+          : 100;
+        let slaveT = dispMm / dist;
+        if (c.clamp !== false && !isContinuousJoint(slaveCfg)) {
+          const mn = c.min != null ? Number(c.min) : 0;
+          const mx = c.max != null ? Number(c.max) : 1;
+          slaveT = clampRange(slaveT, mn, mx);
+          dispMm = slaveT * dist;
+        }
+        return {
+          t: slaveT,
+          kinematic: { displacementMm: dispMm, t: slaveT, driverRevs },
+        };
+      }
+
+      let ratio;
+      if (c.ratio != null && Number.isFinite(Number(c.ratio))) {
+        ratio = Number(c.ratio);
+      } else if (c.z1 != null && c.z2 != null && Number(c.z2) !== 0) {
+        ratio = -(Number(c.z1) / Number(c.z2));
+      } else if (c.driverTeeth != null && c.slaveTeeth != null && Number(c.slaveTeeth) !== 0) {
+        ratio = -(Number(c.driverTeeth) / Number(c.slaveTeeth));
+      } else {
+        ratio = 1;
+      }
+      const offset = Number(c.offset || 0) || 0;
+      let slaveT = offset + ratio * driverT;
+      if (c.clamp !== false && !isContinuousJoint(slaveCfg)) {
+        const mn = c.min != null ? Number(c.min) : 0;
+        const mx = c.max != null ? Number(c.max) : 1;
+        slaveT = clampRange(slaveT, mn, mx);
+      }
+      const kin = { t: slaveT, ratio };
+      if (slaveCfg && (isRotaryType(slaveCfg.type) || slaveCfg.type === 'hinge')) {
+        const sAngleDeg = Number.isFinite(Number(slaveCfg.angleDeg))
+          ? Number(slaveCfg.angleDeg)
+          : (slaveCfg.type === 'hinge' ? 95 : 360);
+        const sOffsetDeg = Number(slaveCfg.offsetDeg) || 0;
+        const deg = sOffsetDeg + slaveT * sAngleDeg;
+        kin.angleDeg = deg;
+        kin.angleRad = (deg * Math.PI) / 180;
+      } else if (slaveCfg && isSlideType(slaveCfg.type)) {
+        const dist = Number(slaveCfg.distanceMm) || 300;
+        kin.displacementMm = (Number(slaveCfg.offsetMm) || 0) + slaveT * dist;
+      }
+      return { t: slaveT, kinematic: kin };
+    }
+
+    if (c.type === 'crank_slider') {
+      const r = Number(c.r ?? c.crankRadius ?? 20);
+      const L = Math.max(Math.abs(r) + 1e-6, Number(c.L ?? c.rodLength ?? c.conrodLength ?? 80));
+      const e = Number(c.e ?? c.pinOffset ?? 0) || 0;
+      const phaseRad = ((Number(c.phaseDeg ?? c.phase ?? 0) || 0) * Math.PI) / 180;
+      const theta = getDriverAngleRad(driverKey) + phaseRad;
+      const sinTerm = r * Math.sin(theta) - e;
+      const radSq = Math.max(0, L * L - sinTerm * sinTerm);
+      const xAbs = r * Math.cos(theta) + Math.sqrt(radSq);
+      const x0 = r + Math.sqrt(Math.max(0, L * L - e * e));
+      const origin = String(c.origin || 'tdc').toLowerCase();
+      const x = origin === 'absolute' ? xAbs : (origin === 'center' ? (xAbs - L) : (xAbs - x0));
+      const phiSign = c.sign != null ? Number(c.sign) : 1;
+      const phi = -phiSign * Math.asin(clampRange(sinTerm / L, -1, 1));
+      const output = String(c.output || (isSlideType(slaveCfg?.type) ? 'piston' : 'conrod')).toLowerCase();
+
+      if (output === 'piston' || output === 'stroke' || output === 'slider') {
+        const strokeSign = c.strokeSign != null ? Number(c.strokeSign) : 1;
+        const dispMm = x * strokeSign;
+        const dist = (slaveCfg && Number(slaveCfg.distanceMm) > 0) ? Number(slaveCfg.distanceMm) : (2 * Math.abs(r) || 100);
+        return {
+          t: dispMm / dist,
+          kinematic: { displacementMm: dispMm, x, xAbs, phi, phiDeg: (phi * 180) / Math.PI, theta },
+        };
+      }
+      const phiDeg = (phi * 180) / Math.PI;
+      const sAngleDeg = (slaveCfg && Number(slaveCfg.angleDeg)) || 360;
+      return {
+        t: phiDeg / sAngleDeg,
+        kinematic: { angleRad: phi, angleDeg: phiDeg, x, xAbs, phi, phiDeg, theta },
+      };
+    }
+
+    if (c.type === 'oscillating_cylinder') {
+      const r = Number(c.r ?? c.crankRadius ?? 15);
+      const D = Number(c.D ?? c.d ?? c.pivotDistance ?? 60);
+      const phaseRad = ((Number(c.phaseDeg ?? c.phase ?? 0) || 0) * Math.PI) / 180;
+      const theta = getDriverAngleRad(driverKey) + phaseRad;
+      const alphaSign = c.sign != null ? Number(c.sign) : 1;
+      const strokeSign = c.strokeSign != null ? Number(c.strokeSign) : 1;
+      const dx = D - r * Math.cos(theta);
+      const dy = r * Math.sin(theta);
+      const alpha = alphaSign * Math.atan2(dy, dx);
+      const alphaDeg = (alpha * 180) / Math.PI;
+      const stroke = strokeSign * (Math.hypot(dx, dy) - D);
+      const output = String(c.output || (isSlideType(slaveCfg?.type) ? 'stroke' : 'cylinder')).toLowerCase();
+
+      if (output === 'cylinder' || output === 'tilt' || output === 'angle') {
+        const sAngleDeg = (slaveCfg && Number(slaveCfg.angleDeg)) || 360;
+        return {
+          t: alphaDeg / sAngleDeg,
+          kinematic: { angleRad: alpha, angleDeg: alphaDeg, alpha, alphaDeg, stroke, theta },
+        };
+      }
+      const dist = (slaveCfg && Number(slaveCfg.distanceMm) > 0) ? Number(slaveCfg.distanceMm) : (2 * Math.abs(r) || 100);
+      if (output === 'piston') {
+        return {
+          t: stroke / dist,
+          kinematic: {
+            angleRad: alpha,
+            angleDeg: alphaDeg,
+            strokeMm: stroke,
+            displacementMm: stroke,
+            alpha,
+            alphaDeg,
+            stroke,
+            theta,
+          },
+        };
+      }
+      return {
+        t: stroke / dist,
+        kinematic: { displacementMm: stroke, strokeMm: stroke, alpha, alphaDeg, stroke, theta },
+      };
+    }
+
+    if (c.type === 'linear_map' || c.type === 'follow') {
+      const scale = c.scale != null ? Number(c.scale) : (c.ratio != null ? Number(c.ratio) : 1);
+      const offset = Number(c.offset || 0) || 0;
+      const mn = c.min != null ? Number(c.min) : 0;
+      const mx = c.max != null ? Number(c.max) : 1;
+      const slaveT = clampRange(offset + scale * driverT, mn, mx);
+      return { t: slaveT, kinematic: { t: slaveT } };
+    }
+
+    return null;
+  }
+
+  function propagateCouplings(startDriverKey) {
+    if (!couplings.length) return false;
+    const queue = [];
+    const visited = new Set();
+    if (startDriverKey) {
+      queue.push(startDriverKey);
+      visited.add(startDriverKey);
+    } else {
+      for (const k of Object.keys(joints)) {
+        if (!slaveKeys.has(k)) {
+          queue.push(k);
+          visited.add(k);
+        }
+      }
+      if (!queue.length) {
+        for (const c of couplings) {
+          if (c.driver && !visited.has(c.driver)) {
+            queue.push(c.driver);
+            visited.add(c.driver);
+          }
+        }
+      }
+    }
+
+    let anyUpdated = false;
+    let steps = 0;
+    const maxSteps = Math.max(32, couplings.length * 4);
+    while (queue.length && steps < maxSteps) {
+      const drv = queue.shift();
+      steps++;
+      for (const c of couplings) {
+        if (c.driver !== drv) continue;
+        if (!joints[c.slave]) continue;
+        const res = evaluateCoupling(c, drv);
+        if (!res) continue;
+        const slaveSt = ensureAnimState(c.slave);
+        slaveSt.t = res.t;
+        slaveSt.targetT = res.t;
+        slaveSt.open = res.t > 0.5;
+        slaveSt.animating = false;
+        slaveSt.kinematic = res.kinematic || null;
+        applyJointTransform(c.slave, res.t, res.kinematic);
+        anyUpdated = true;
+        if (!visited.has(c.slave)) {
+          visited.add(c.slave);
+          queue.push(c.slave);
+        }
+      }
+    }
+    return anyUpdated;
+  }
+
+  function setCouplings(list) {
+    explicitCouplings = Array.isArray(list) ? list.map(x => ({ ...x })) : null;
+    const st = cc()?.getState?.();
+    rebuildCouplings(st && st.scene_meta && st.scene_meta.couplings);
+    propagateCouplings(null);
+    return couplings.map(c => ({ ...c }));
+  }
+
+  function getCouplings() {
+    return couplings.map(c => ({ ...c }));
+  }
+
+  function getJointState(targetKey) {
+    const cfg = joints[targetKey] || null;
+    const st = animState.get(targetKey) || null;
+    return {
+      key: targetKey,
+      exists: !!cfg,
+      t: st ? st.t : 0,
+      kinematic: st && st.kinematic ? { ...st.kinematic } : null,
+      isContinuous: isContinuousJoint(cfg),
+      isSlave: slaveKeys.has(targetKey),
+    };
+  }
+
   function syncFromState() {
     const api = cc();
     const st = api?.getState?.();
     if (!st) return;
     wireCanvasPointerEvents();
     const metaJoints = st.scene_meta && st.scene_meta.joints;
+    const metaCouplings = st.scene_meta && st.scene_meta.couplings;
+    let changed = false;
     if (metaJoints && typeof metaJoints === 'object') {
       const sig = JSON.stringify(metaJoints);
       if (sig !== jointsLoadedSig) {
@@ -283,12 +691,20 @@
         for (const k of [...animState.keys()]) {
           if (!joints[k]) animState.delete(k);
         }
+        changed = true;
       }
     } else if (jointsLoadedSig !== 'none') {
       jointsLoadedSig = 'none';
       joints = {};
       animState.clear();
       clearCollisionHighlights();
+      changed = true;
+    }
+    const cSig = JSON.stringify(metaCouplings || null);
+    if (changed || cSig !== couplingsLoadedSig) {
+      couplingsLoadedSig = cSig;
+      if (explicitCouplings && metaCouplings) explicitCouplings = null;
+      rebuildCouplings(metaCouplings);
     }
     pruneJoints();
     applyAllTransforms();
@@ -397,7 +813,29 @@
     return { pivot, axis, sign, maxAngleRad, bbox, isEuroInset, uDirX, vDirY, doorThicknessMm };
   }
 
-  function applyJointTransform(targetKey, rawT) {
+  function getRotaryParams(targetKey, partIds) {
+    const api = cc();
+    const THREE = api?.THREE;
+    const cfg = joints[targetKey];
+    if (!THREE || !cfg) return null;
+    const ids = partIds || getTargetPartIds(targetKey);
+    let pivot;
+    if (Array.isArray(cfg.pivot) && cfg.pivot.length === 3) {
+      pivot = new THREE.Vector3(Number(cfg.pivot[0]) || 0, Number(cfg.pivot[1]) || 0, Number(cfg.pivot[2]) || 0);
+    } else {
+      const bbox = computeCombinedBBox(ids);
+      pivot = bbox ? new THREE.Vector3(bbox.cx, bbox.cy, bbox.cz) : new THREE.Vector3(0, 0, 0);
+    }
+    const axis = parseAxisVector(cfg.axis, '+z');
+    const sign = cfg.flip ? -1 : 1;
+    const angleDeg = Number.isFinite(Number(cfg.angleDeg)) ? Number(cfg.angleDeg) : (cfg.type === 'hinge' ? 95 : 360);
+    const maxAngleRad = (angleDeg * Math.PI) / 180;
+    const offsetDeg = Number(cfg.offsetDeg) || 0;
+    const bbox = computeCombinedBBox(ids);
+    return { pivot, axis, sign, angleDeg, maxAngleRad, offsetDeg, bbox };
+  }
+
+  function applyJointTransform(targetKey, rawT, kinematicOverride) {
     const api = cc();
     if (!api) return;
     const THREE = api.THREE;
@@ -408,9 +846,11 @@
     if (!partIds.length) return;
 
     const cfg = joints[targetKey];
-    const t = clamp01(rawT);
+    const continuous = isContinuousJoint(cfg);
+    const hasKin = !!(kinematicOverride && typeof kinematicOverride === 'object');
+    const t = (continuous || hasKin) ? (Number(rawT) || 0) : clamp01(Number(rawT) || 0);
 
-    if (!cfg || t <= 0.0001) {
+    if (!cfg || (!hasKin && !continuous && Math.abs(t) <= 0.0001 && !(Number(cfg.offsetDeg) || 0) && !(Number(cfg.offsetMm) || 0))) {
       for (const id of partIds) {
         const entry = partMeshes.get(id);
         if (!entry) continue;
@@ -426,8 +866,12 @@
       return;
     }
 
-    if (cfg.type === 'slide') {
-      const v = dirVector(cfg.dir || '-y').multiplyScalar((cfg.distanceMm || 300) * t);
+    if (isSlideType(cfg.type)) {
+      const axisVec = cfg.axis ? parseAxisVector(cfg.axis, cfg.dir || '-y') : dirVector(cfg.dir || '-y');
+      const dispMm = (hasKin && typeof kinematicOverride.displacementMm === 'number')
+        ? kinematicOverride.displacementMm
+        : ((Number(cfg.offsetMm) || 0) + (Number(cfg.distanceMm) || 300) * t);
+      const v = axisVec.clone().multiplyScalar(dispMm);
       for (const id of partIds) {
         const entry = partMeshes.get(id);
         if (!entry) continue;
@@ -437,6 +881,33 @@
         if (entry.edges) {
           entry.edges.position.copy(v);
           entry.edges.quaternion.identity();
+        }
+        appliedMeshRefs.set(id, { mesh: entry.mesh, t });
+      }
+      return;
+    }
+
+    if (isRotaryType(cfg.type) || (cfg.type === 'hinge' && Array.isArray(cfg.pivot))) {
+      const rp = getRotaryParams(targetKey, partIds);
+      if (!rp) return;
+      const angleRad = (hasKin && typeof kinematicOverride.angleRad === 'number')
+        ? (kinematicOverride.angleRad * rp.sign)
+        : ((((rp.offsetDeg + t * rp.angleDeg) * Math.PI) / 180) * rp.sign);
+      const q = new THREE.Quaternion().setFromAxisAngle(rp.axis, angleRad);
+      const pos = rp.pivot.clone().sub(rp.pivot.clone().applyQuaternion(q));
+      if (hasKin && typeof kinematicOverride.strokeMm === 'number' && (cfg.strokeAxis || cfg.dir)) {
+        const strokeDir = parseAxisVector(cfg.strokeAxis || cfg.dir, '+z');
+        pos.add(strokeDir.applyQuaternion(q).multiplyScalar(kinematicOverride.strokeMm));
+      }
+      for (const id of partIds) {
+        const entry = partMeshes.get(id);
+        if (!entry) continue;
+        entry.mesh.quaternion.copy(q);
+        entry.mesh.position.copy(pos);
+        entry.mesh.updateMatrixWorld(true);
+        if (entry.edges) {
+          entry.edges.quaternion.copy(q);
+          entry.edges.position.copy(pos);
         }
         appliedMeshRefs.set(id, { mesh: entry.mesh, t });
       }
@@ -487,8 +958,17 @@
 
   function applyAllTransforms() {
     for (const k of Object.keys(joints)) {
+      if (slaveKeys.has(k)) continue;
       const st = animState.get(k);
-      applyJointTransform(k, st ? st.t : 0);
+      applyJointTransform(k, st ? st.t : 0, st && st.kinematic);
+    }
+    if (couplings.length) {
+      propagateCouplings(null);
+    } else {
+      for (const k of Object.keys(joints)) {
+        const st = animState.get(k);
+        applyJointTransform(k, st ? st.t : 0, st && st.kinematic);
+      }
     }
   }
 
@@ -910,24 +1390,176 @@
     return stopT;
   }
 
+  // ---- Play / Pause & Speed Control ----
+  function formatSpeedLabel(mult) {
+    const rounded = Math.round(mult * 100) / 100;
+    return rounded + '×';
+  }
+
+  function updatePlayUi() {
+    const playBtn = document.getElementById('ib-play');
+    if (playBtn) {
+      playBtn.textContent = playing ? '⏸ Pause' : '▶ Play';
+      playBtn.classList.toggle('is-playing', playing);
+      playBtn.classList.toggle('active', playing);
+      playBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+    }
+    const speedBtn = document.getElementById('ib-speed');
+    if (speedBtn) {
+      speedBtn.textContent = formatSpeedLabel(playSpeed);
+    }
+  }
+
+  function play() {
+    if (!Object.keys(joints).length) syncFromState();
+    if (!Object.keys(joints).length) return false;
+    cancelActiveDrag();
+    playing = true;
+    playLastMs = performance.now();
+    for (const k of Object.keys(joints)) {
+      if (slaveKeys.has(k)) continue;
+      const cfg = joints[k];
+      if (!cfg || cfg.playExclude) continue;
+      const st = ensureAnimState(k);
+      st.animating = false;
+      if (!isContinuousJoint(cfg)) {
+        const curT = clamp01(st.t);
+        const curWave = (typeof st.playPhase === 'number') ? (0.5 - 0.5 * Math.cos(st.playPhase)) : NaN;
+        if (!Number.isFinite(curWave) || Math.abs(curWave - curT) > 0.015) {
+          st.playPhase = Math.acos(clampRange(1 - 2 * curT, -1, 1));
+        }
+      }
+    }
+    updatePlayUi();
+    return true;
+  }
+
+  function pause() {
+    if (!playing) {
+      updatePlayUi();
+      return false;
+    }
+    playing = false;
+    for (const k of Object.keys(joints)) {
+      const st = animState.get(k);
+      if (!st) continue;
+      st.animating = false;
+      st.targetT = st.t;
+    }
+    updatePlayUi();
+    return true;
+  }
+
+  function togglePlay() {
+    return playing ? (pause(), false) : play();
+  }
+
+  function isPlaying() {
+    return playing;
+  }
+
+  function setSpeed(mult) {
+    const n = Number(mult);
+    if (!Number.isFinite(n) || n <= 0) return playSpeed;
+    playSpeed = clampRange(n, 0.05, 16);
+    updatePlayUi();
+    return playSpeed;
+  }
+
+  function getSpeed() {
+    return playSpeed;
+  }
+
+  function stepSpeed(delta) {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < PLAY_SPEEDS.length; i++) {
+      const d = Math.abs(PLAY_SPEEDS[i] - playSpeed);
+      if (d < bestDist) { bestDist = d; bestIdx = i; }
+    }
+    const nextIdx = clampRange(bestIdx + delta, 0, PLAY_SPEEDS.length - 1);
+    return setSpeed(PLAY_SPEEDS[nextIdx]);
+  }
+
+  function cycleSpeed() {
+    let idx = PLAY_SPEEDS.findIndex(v => Math.abs(v - playSpeed) < 0.01);
+    if (idx < 0) idx = 1;
+    return setSpeed(PLAY_SPEEDS[(idx + 1) % PLAY_SPEEDS.length]);
+  }
+
   // ---- Animation Tick & Joint Control ----
   function tick() {
     const partMeshes = cc()?.getPartMeshes?.();
     const now = performance.now();
     let anyChanged = false;
+    let driversChanged = false;
+
+    if (playing) {
+      const dtSec = Math.min(0.1, Math.max(0, (now - (playLastMs || now)) / 1000));
+      playLastMs = now;
+      if (dtSec > 0) {
+        const keys = Object.keys(joints);
+        for (const k of keys) {
+          if (slaveKeys.has(k)) continue;
+          const cfg = joints[k];
+          if (!cfg || cfg.playExclude) continue;
+          const st = ensureAnimState(k);
+          const periodSec = getJointPeriodSec(cfg);
+          if (isContinuousJoint(cfg)) {
+            st.t = (Number(st.t) || 0) + (dtSec * playSpeed) / periodSec;
+            st.targetT = st.t;
+            st.open = true;
+            st.animating = false;
+            st.kinematic = null;
+            applyJointTransform(k, st.t);
+            anyChanged = true;
+            driversChanged = true;
+          } else {
+            const prevT = st.t;
+            if (typeof st.playPhase !== 'number' || !Number.isFinite(st.playPhase)) {
+              st.playPhase = Math.acos(clampRange(1 - 2 * clamp01(st.t), -1, 1));
+            }
+            st.playPhase = (st.playPhase + (2 * Math.PI * dtSec * playSpeed) / periodSec) % (2 * Math.PI);
+            const nextT = clamp01(0.5 - 0.5 * Math.cos(st.playPhase));
+            st.t = nextT;
+            st.targetT = nextT;
+            st.open = nextT > 0.5;
+            st.animating = false;
+            st.kinematic = null;
+            applyJointTransform(k, nextT);
+            anyChanged = true;
+            driversChanged = true;
+
+            if (stopAtContact && active && nextT > prevT && nextT > 0.001) {
+              const hits = findCollisionsForJoint(k, null);
+              if (hits.length) {
+                const stopT = findContactStopT(k, prevT, nextT);
+                st.t = stopT;
+                st.targetT = stopT;
+                st.playPhase = (2 * Math.PI) - st.playPhase;
+                applyJointTransform(k, stopT);
+              }
+            }
+          }
+        }
+        if (driversChanged && couplings.length) {
+          propagateCouplings(null);
+        }
+      }
+    }
 
     for (const k of Object.keys(joints)) {
       const st = animState.get(k);
       if (!st) continue;
 
       // Detect if rebuildScene() replaced mesh instances underneath us and re-apply transform!
-      if (partMeshes && st.t > 0.0005) {
+      if (partMeshes && (Math.abs(st.t) > 0.0005 || st.kinematic)) {
         const pids = getTargetPartIds(k);
         for (const id of pids) {
           const entry = partMeshes.get(id);
           const rec = appliedMeshRefs.get(id);
           if (entry && entry.mesh && (!rec || rec.mesh !== entry.mesh)) {
-            applyJointTransform(k, st.t);
+            applyJointTransform(k, st.t, st.kinematic);
             anyChanged = true;
             break;
           }
@@ -939,13 +1571,17 @@
       const dur = Math.max(1, st.animDurMs || ANIM_DURATION_MS);
       const u = Math.min(1, Math.max(0, (now - st.animStartMs) / dur));
       const prevT = st.t;
-      const nextT = clamp01(st.animFrom + (st.animTo - st.animFrom) * easeInOutCubic(u));
+      const cfg = joints[k];
+      const interp = st.animFrom + (st.animTo - st.animFrom) * easeInOutCubic(u);
+      const nextT = isContinuousJoint(cfg) ? interp : clamp01(interp);
 
       st.t = nextT;
+      st.kinematic = null;
       applyJointTransform(k, nextT);
       anyChanged = true;
+      if (!slaveKeys.has(k) && couplings.length) driversChanged = true;
 
-      if (stopAtContact && active && nextT > 0.001) {
+      if (stopAtContact && active && !isContinuousJoint(cfg) && nextT > 0.001) {
         const movingOutward = Math.abs(st.animTo - prevT) > 0.0005 && (
           (st.animTo > st.animFrom) || (nextT > 0.002)
         );
@@ -980,6 +1616,10 @@
       }
     }
 
+    if (driversChanged && couplings.length && !playing) {
+      propagateCouplings(null);
+    }
+
     if (anyChanged && active) {
       updateCollisions();
     }
@@ -1009,14 +1649,17 @@
 
   function setJointProgress(targetKey, t) {
     if (!joints[targetKey]) return false;
+    const cfg = joints[targetKey];
     const st = ensureAnimState(targetKey);
-    const clamped = clamp01(Number(t) || 0);
-    st.t = clamped;
-    st.targetT = clamped;
-    st.open = clamped > 0.5;
+    const val = isContinuousJoint(cfg) ? (Number(t) || 0) : clamp01(Number(t) || 0);
+    st.t = val;
+    st.targetT = val;
+    st.open = val > 0.5;
     st.animating = false;
     st.stoppedByCollision = false;
-    applyJointTransform(targetKey, clamped);
+    st.kinematic = null;
+    applyJointTransform(targetKey, val);
+    if (couplings.length) propagateCouplings(targetKey);
     if (active) updateCollisions();
     return true;
   }
@@ -1063,22 +1706,28 @@
     ensureJointsSynced();
     const out = {};
     for (const k of Object.keys(joints)) {
+      const cfg = joints[k];
       const st = animState.get(k);
       // If a joint is mid-animation, record where it is heading (the user's intent).
       let t = st ? (st.animating ? st.animTo : st.t) : 0;
-      t = clamp01(Number(t) || 0);
-      if (t < 0.0005) t = 0;
+      if (isContinuousJoint(cfg) || slaveKeys.has(k)) {
+        t = Number(t) || 0;
+        if (Math.abs(t) < 0.0005) t = 0;
+      } else {
+        t = clamp01(Number(t) || 0);
+        if (t < 0.0005) t = 0;
+      }
       out[k] = Math.round(t * 1e6) / 1e6;
     }
     return { joints: out };
   }
 
-  function jointValueOf(v) {
-    if (typeof v === 'number' && Number.isFinite(v)) return clamp01(v);
+  function jointValueOf(v, allowUnbounded) {
+    if (typeof v === 'number' && Number.isFinite(v)) return allowUnbounded ? v : clamp01(v);
     if (typeof v === 'boolean') return v ? 1 : 0;
     if (v && typeof v === 'object') {
       for (const f of ['t', 'value', 'progress']) {
-        if (typeof v[f] === 'number' && Number.isFinite(v[f])) return clamp01(v[f]);
+        if (typeof v[f] === 'number' && Number.isFinite(v[f])) return allowUnbounded ? v[f] : clamp01(v[f]);
       }
       if (typeof v.open === 'boolean') return v.open ? 1 : 0;
     }
@@ -1096,18 +1745,21 @@
     else if (snapshot.values && typeof snapshot.values === 'object') src = snapshot.values;
     for (const [k, v] of Object.entries(src)) {
       if (v && typeof v === 'object' && typeof v.type === 'string' && v.t === undefined && v.value === undefined && v.progress === undefined) continue;
-      const t = jointValueOf(v);
+      const allowUnbounded = isContinuousJoint(joints[k]) || slaveKeys.has(k);
+      const t = jointValueOf(v, allowUnbounded);
       if (t != null) out[k] = t;
     }
     return out;
   }
 
   function driveJointTo(targetKey, target, immediate) {
+    const cfg = joints[targetKey];
     const st = ensureAnimState(targetKey);
-    target = clamp01(target);
+    target = isContinuousJoint(cfg) ? (Number(target) || 0) : clamp01(target);
     st.targetT = target;
     st.open = target > 0.5;
     st.stoppedByCollision = false;
+    st.kinematic = null;
     if (immediate || Math.abs(target - st.t) <= 0.0005) {
       st.t = target;
       st.animating = false;
@@ -1126,12 +1778,17 @@
   // Interact mode is ON or OFF. opts.immediate applies instantly instead of gliding.
   function restoreJoints(snapshot, opts) {
     ensureJointsSynced();
+    pause();
     try { cancelActiveDrag(); } catch (_) {}
     const immediate = !!(opts && opts.immediate);
     const map = normalizeJointSnapshot(snapshot);
     for (const k of Object.keys(joints)) {
+      if (slaveKeys.has(k)) continue;
       const want = Object.prototype.hasOwnProperty.call(map, k) ? map[k] : 0;
       driveJointTo(k, want, immediate);
+    }
+    if (couplings.length) {
+      propagateCouplings(null);
     }
     if (immediate) {
       applyAllTransforms();
@@ -1332,6 +1989,8 @@
     e.stopImmediatePropagation();
     e.preventDefault();
 
+    if (playing) pause();
+
     const prevControlsEnabled = api.controls ? api.controls.enabled : true;
     if (api.controls) api.controls.enabled = false;
 
@@ -1358,8 +2017,8 @@
       screenDirY: 0,
     };
 
-    if (cfg.type === 'slide') {
-      const dir = dirVector(cfg.dir || '-y').normalize();
+    if (isSlideType(cfg.type)) {
+      const dir = (cfg.axis ? parseAxisVector(cfg.axis, cfg.dir || '-y') : dirVector(cfg.dir || '-y')).normalize();
       ds.dir = dir;
       ds.distanceMm = cfg.distanceMm || 300;
       const binormal = new THREE.Vector3().crossVectors(dir, camDir);
@@ -1375,8 +2034,10 @@
         ds.screenDirX = (s1.x - s0.x) / 100;
         ds.screenDirY = (s1.y - s0.y) / 100;
       }
-    } else if (cfg.type === 'hinge') {
-      const hp = getHingeParams(hit.targetKey);
+    } else if (cfg.type === 'hinge' || isRotaryType(cfg.type)) {
+      const hp = (isRotaryType(cfg.type) || Array.isArray(cfg.pivot))
+        ? getRotaryParams(hit.targetKey)
+        : getHingeParams(hit.targetKey);
       if (!hp) {
         if (api.controls) api.controls.enabled = prevControlsEnabled;
         return;
@@ -1427,7 +2088,7 @@
     const dx = e.clientX - ds.startClientX;
     const dy = e.clientY - ds.startClientY;
 
-    if (ds.cfg.type === 'slide') {
+    if (isSlideType(ds.cfg.type)) {
       let deltaMm = null;
       if (!ds.useScreenFallback && ds.dragPlane) {
         const rc = getPointerRay(e);
@@ -1443,7 +2104,8 @@
       return clamp01(ds.startT + deltaMm / ds.distanceMm);
     }
 
-    if (ds.cfg.type === 'hinge') {
+    if (ds.cfg.type === 'hinge' || isRotaryType(ds.cfg.type)) {
+      const cont = isContinuousJoint(ds.cfg);
       if (!ds.useScreenFallback && ds.rotPlane) {
         const rc = getPointerRay(e);
         const hitPt = new THREE.Vector3();
@@ -1458,14 +2120,16 @@
               ds.accumSignedRad += stepRad * ds.sign;
               ds.lastR.copy(rCur);
             }
-            return clamp01(ds.startT + ds.accumSignedRad / ds.maxAngleRad);
+            const raw = ds.startT + ds.accumSignedRad / ds.maxAngleRad;
+            return cont ? raw : clamp01(raw);
           }
         }
       }
       const lenSq = ds.screenDirX * ds.screenDirX + ds.screenDirY * ds.screenDirY;
       const arcMm = lenSq > 1e-6 ? ((dx * ds.screenDirX + dy * ds.screenDirY) / lenSq) : (dx * 1.5);
       const deltaRad = arcMm / (ds.radiusMm || 200);
-      return clamp01(ds.startT + deltaRad / ds.maxAngleRad);
+      const raw = ds.startT + deltaRad / ds.maxAngleRad;
+      return cont ? raw : clamp01(raw);
     }
 
     return ds.startT;
@@ -1485,9 +2149,11 @@
     const prevT = st.t;
 
     st.t = candT;
+    st.kinematic = null;
     applyJointTransform(ds.targetKey, candT);
+    if (couplings.length) propagateCouplings(ds.targetKey);
 
-    if (stopAtContact && candT > 0.001) {
+    if (stopAtContact && !isContinuousJoint(ds.cfg) && candT > 0.001) {
       const hits = findCollisionsForJoint(ds.targetKey, null);
       if (hits.length) {
         const movingAway = Math.abs(candT - ds.lastSafeT) < Math.abs(prevT - ds.lastSafeT);
@@ -1504,6 +2170,7 @@
     st.t = candT;
     st.targetT = candT;
     st.open = candT > 0.5;
+    if (couplings.length) propagateCouplings(ds.targetKey);
     updateCollisions();
     updateDragTooltip(e.clientX, e.clientY, ds.targetKey, st.t);
 
@@ -1578,9 +2245,63 @@
     }
   }
 
+  function ensurePlayStyle() {
+    if (document.getElementById('cc-interact-play-style')) return;
+    const style = document.createElement('style');
+    style.id = 'cc-interact-play-style';
+    style.textContent = [
+      '.interact-banner .ib-play {',
+      '  background: rgba(14, 165, 233, 0.24);',
+      '  border-color: rgba(56, 189, 248, 0.5);',
+      '  color: #e0f2fe;',
+      '  font-weight: 600;',
+      '}',
+      '.interact-banner .ib-play:hover {',
+      '  background: rgba(14, 165, 233, 0.38);',
+      '}',
+      '.interact-banner .ib-play.is-playing {',
+      '  background: rgba(16, 185, 129, 0.3);',
+      '  border-color: rgba(52, 211, 153, 0.65);',
+      '  color: #d1fae5;',
+      '}',
+      '.interact-banner .ib-speed-group {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 1px;',
+      '  border-radius: 6px;',
+      '  overflow: hidden;',
+      '  border: 1px solid rgba(255, 255, 255, 0.16);',
+      '  background: rgba(255, 255, 255, 0.06);',
+      '}',
+      '.interact-banner .ib-speed-group .ib-btn {',
+      '  border: none;',
+      '  border-radius: 0;',
+      '  margin: 0;',
+      '  background: transparent;',
+      '}',
+      '.interact-banner .ib-speed-group .ib-btn:hover {',
+      '  background: rgba(255, 255, 255, 0.18);',
+      '}',
+      '.interact-banner .ib-speed-step {',
+      '  padding-left: 5px;',
+      '  padding-right: 5px;',
+      '  font-weight: 700;',
+      '}',
+      '.interact-banner .ib-speed-val {',
+      '  min-width: 34px;',
+      '  padding-left: 4px;',
+      '  padding-right: 4px;',
+      '  text-align: center;',
+      '  font-variant-numeric: tabular-nums;',
+      '}',
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(style);
+  }
+
   function ensureViewportOverlay() {
     const wrap = document.getElementById('viewport-wrap');
     if (!wrap) return;
+    ensurePlayStyle();
     if (!bannerEl) {
       bannerEl = document.createElement('div');
       bannerEl.id = 'interact-banner';
@@ -1590,6 +2311,12 @@
         '<span class="ib-text">Interact Mode</span>' +
         '<span id="ib-count" class="ib-count">0 joints</span>' +
         '<span id="ib-collision" class="ib-collision hidden" title=""></span>' +
+        '<button type="button" id="ib-play" class="ib-btn ib-play" aria-pressed="false" title="Play / Pause mechanism animation">▶ Play</button>' +
+        '<span class="ib-speed-group" title="Playback speed">' +
+          '<button type="button" id="ib-speed-down" class="ib-btn ib-speed-step" title="Slower">−</button>' +
+          '<button type="button" id="ib-speed" class="ib-btn ib-speed-val" title="Cycle speed (0.25×, 0.5×, 1×, 2×, 4×)">1×</button>' +
+          '<button type="button" id="ib-speed-up" class="ib-btn ib-speed-step" title="Faster">+</button>' +
+        '</span>' +
         '<button type="button" id="ib-stop-contact" class="ib-btn ib-toggle" aria-pressed="false" title="Stop at contact: halt doors and drawers when they collide with another part">Stop</button>' +
         '<button type="button" id="ib-open-all" class="ib-btn">Open All</button>' +
         '<button type="button" id="ib-close-all" class="ib-btn">Close All</button>' +
@@ -1598,11 +2325,16 @@
       const modeBar = document.getElementById('cv-mode-bar');
       (modeBar || wrap).appendChild(bannerEl);
       bannerEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+      bannerEl.querySelector('#ib-play').onclick = () => togglePlay();
+      bannerEl.querySelector('#ib-speed-down').onclick = () => stepSpeed(-1);
+      bannerEl.querySelector('#ib-speed').onclick = () => cycleSpeed();
+      bannerEl.querySelector('#ib-speed-up').onclick = () => stepSpeed(1);
       bannerEl.querySelector('#ib-stop-contact').onclick = () => setStopAtContact(!stopAtContact);
-      bannerEl.querySelector('#ib-open-all').onclick = () => openAll();
-      bannerEl.querySelector('#ib-close-all').onclick = () => closeAll();
+      bannerEl.querySelector('#ib-open-all').onclick = () => { pause(); openAll(); };
+      bannerEl.querySelector('#ib-close-all').onclick = () => { pause(); closeAll(); };
       bannerEl.querySelector('#ib-autodetect').onclick = () => autoDetectDoorsAndDrawers();
       bannerEl.querySelector('#ib-exit').onclick = () => setActive(false);
+      updatePlayUi();
     }
     if (!tooltipEl) {
       tooltipEl = document.createElement('div');
@@ -1643,6 +2375,7 @@
         cc()?.setHint?.('Interact Mode: Drag any door or drawer by hand, or click to toggle open/close · Esc to exit.');
       }
     } else {
+      pause();
       cancelActiveDrag();
       clearHoverHighlight();
       clearCollisionHighlights();
@@ -2141,6 +2874,18 @@
     openAll,
     closeAll,
     getJointProgress,
+    // Play / Pause & Speed control
+    play,
+    pause,
+    togglePlay,
+    isPlaying,
+    setSpeed,
+    getSpeed,
+    // Coupled mechanical linkages
+    getCouplings,
+    setCouplings,
+    propagateCouplings,
+    getJointState,
     // CC-166: Saved Scenes joint capture / restore.
     captureJoints,
     restoreJoints,
