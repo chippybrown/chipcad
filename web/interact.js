@@ -1051,6 +1051,103 @@
     return st ? st.t : 0;
   }
 
+  // ---- CC-166: Scene capture / restore of joint positions ----
+  // Snapshot shape: { joints: { [targetKey]: t } } with t = normalized 0..1 progress
+  // (hinge open fraction, drawer slide extension). Keys are the stable joint keys
+  // ("a:<assemblyId>" / "p:<partId>") used by scene_meta.joints.
+  function ensureJointsSynced() {
+    if (!Object.keys(joints).length) { try { syncFromState(); } catch (_) {} }
+  }
+
+  function captureJoints() {
+    ensureJointsSynced();
+    const out = {};
+    for (const k of Object.keys(joints)) {
+      const st = animState.get(k);
+      // If a joint is mid-animation, record where it is heading (the user's intent).
+      let t = st ? (st.animating ? st.animTo : st.t) : 0;
+      t = clamp01(Number(t) || 0);
+      if (t < 0.0005) t = 0;
+      out[k] = Math.round(t * 1e6) / 1e6;
+    }
+    return { joints: out };
+  }
+
+  function jointValueOf(v) {
+    if (typeof v === 'number' && Number.isFinite(v)) return clamp01(v);
+    if (typeof v === 'boolean') return v ? 1 : 0;
+    if (v && typeof v === 'object') {
+      for (const f of ['t', 'value', 'progress']) {
+        if (typeof v[f] === 'number' && Number.isFinite(v[f])) return clamp01(v[f]);
+      }
+      if (typeof v.open === 'boolean') return v.open ? 1 : 0;
+    }
+    return null;
+  }
+
+  // Accepts null / undefined / {} (= everything closed), { joints: {...} },
+  // { values: {...} }, or a flat { [key]: t | {t} } map. Definition objects from
+  // scene_meta.joints (which carry a "type") are ignored, never read as positions.
+  function normalizeJointSnapshot(snapshot) {
+    const out = {};
+    if (!snapshot || typeof snapshot !== 'object') return out;
+    let src = snapshot;
+    if (snapshot.joints && typeof snapshot.joints === 'object') src = snapshot.joints;
+    else if (snapshot.values && typeof snapshot.values === 'object') src = snapshot.values;
+    for (const [k, v] of Object.entries(src)) {
+      if (v && typeof v === 'object' && typeof v.type === 'string' && v.t === undefined && v.value === undefined && v.progress === undefined) continue;
+      const t = jointValueOf(v);
+      if (t != null) out[k] = t;
+    }
+    return out;
+  }
+
+  function driveJointTo(targetKey, target, immediate) {
+    const st = ensureAnimState(targetKey);
+    target = clamp01(target);
+    st.targetT = target;
+    st.open = target > 0.5;
+    st.stoppedByCollision = false;
+    if (immediate || Math.abs(target - st.t) <= 0.0005) {
+      st.t = target;
+      st.animating = false;
+      applyJointTransform(targetKey, target);
+    } else {
+      st.animFrom = st.t;
+      st.animTo = target;
+      st.animStartMs = performance.now();
+      st.animDurMs = Math.max(120, Math.round(ANIM_DURATION_MS * Math.min(1, Math.abs(target - st.t))));
+      st.animating = true;
+    }
+  }
+
+  // Restore a saved joint snapshot. Joints missing from the snapshot (or every joint
+  // when the snapshot is null/empty) go back to 0 = closed / home. Works whether
+  // Interact mode is ON or OFF. opts.immediate applies instantly instead of gliding.
+  function restoreJoints(snapshot, opts) {
+    ensureJointsSynced();
+    try { cancelActiveDrag(); } catch (_) {}
+    const immediate = !!(opts && opts.immediate);
+    const map = normalizeJointSnapshot(snapshot);
+    for (const k of Object.keys(joints)) {
+      const want = Object.prototype.hasOwnProperty.call(map, k) ? map[k] : 0;
+      driveJointTo(k, want, immediate);
+    }
+    if (immediate) {
+      applyAllTransforms();
+      if (active) updateCollisions();
+    }
+    return captureJoints();
+  }
+
+  function jointsSettled() {
+    for (const k of Object.keys(joints)) {
+      const st = animState.get(k);
+      if (st && st.animating) return false;
+    }
+    return true;
+  }
+
   // ---- Hover Highlighting & Tooltip ----
   function clearHoverHighlight() {
     const partMeshes = cc()?.getPartMeshes?.();
@@ -2044,6 +2141,12 @@
     openAll,
     closeAll,
     getJointProgress,
+    // CC-166: Saved Scenes joint capture / restore.
+    captureJoints,
+    restoreJoints,
+    capture: captureJoints,
+    restore: restoreJoints,
+    jointsSettled,
     getCollisions: () => activeCollisions.map(c => ({ ...c })),
     getStopAtContact: () => stopAtContact,
     setStopAtContact,

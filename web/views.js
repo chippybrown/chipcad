@@ -717,7 +717,46 @@ function init(C) {
       // CC-145: display style (Edges eye toggle + Colors / Materials mode).
       edges: edgesOn(),
       displayMode: displayMode(),
+      // CC-166: Interact joint positions (door hinge angles, drawer slide extension)
+      // so the scene comes back exactly as it was captured.
+      interact: captureInteractJoints(),
     };
+  }
+
+  // CC-166: snapshot of every Interact joint's current position ({ joints: { key: t } }).
+  function captureInteractJoints() {
+    const I = window.ChipCADInteract;
+    if (!I) return undefined;
+    try {
+      if (typeof I.captureJoints === 'function') return I.captureJoints();
+      if (typeof I.capture === 'function') return I.capture();
+    } catch (_) {}
+    return undefined;
+  }
+
+  // CC-166: read a scene's saved joint positions. Scenes captured before joint
+  // positions were saved have no field, which means "everything closed".
+  function sceneInteractSnapshot(v) {
+    if (!v || typeof v !== 'object') return null;
+    if (v.interact != null) return v.interact;
+    if (v.jointPositions != null) return v.jointPositions;
+    if (v.interactJoints != null) return v.interactJoints;
+    if (v.joints && typeof v.joints === 'object') {
+      // Only treat as positions if the values are numbers / {t}, not joint definitions ({type}).
+      const vals = Object.values(v.joints);
+      if (vals.length && vals.every(x => typeof x === 'number' || (x && typeof x === 'object' && typeof x.type !== 'string'))) return v.joints;
+    }
+    return null;
+  }
+
+  function restoreInteractJoints(v) {
+    const I = window.ChipCADInteract;
+    if (!I) return;
+    const snap = sceneInteractSnapshot(v);
+    try {
+      if (typeof I.restoreJoints === 'function') I.restoreJoints(snap);
+      else if (typeof I.restore === 'function') I.restore(snap);
+    } catch (_) {}
   }
 
   async function saveCurrentView(name) {
@@ -792,6 +831,10 @@ function init(C) {
     else if (!v.section && window.ChipCADSection && window.ChipCADSection.getState().enabled) { try { window.ChipCADSection.setEnabled(false); } catch (_) {} }
     // Exploded View: scenes saved before it existed restore as assembled (explode off).
     if (window.ChipCADExplode) { try { window.ChipCADExplode.restore(v.explode || null); } catch (_) {} }
+    // CC-166: put doors / drawers back where they were when this scene was captured
+    // (scenes without saved joint positions restore fully closed). Applied after the
+    // Exploded View restore; explode offsets are composed on top at render time.
+    restoreInteractJoints(v);
     if (v.camera && Array.isArray(v.camera.position) && Array.isArray(v.camera.target)) {
       animateCamera(new THREE.Vector3().fromArray(v.camera.position), new THREE.Vector3().fromArray(v.camera.target),
         Array.isArray(v.camera.up) ? new THREE.Vector3().fromArray(v.camera.up) : new THREE.Vector3(0, 0, 1));
@@ -810,7 +853,13 @@ function init(C) {
     e.stopPropagation();
     if (view.scenesCollapsed) setScenesCollapsed(false, true); // capturing needs the form visible
     form.classList.remove('hidden');
-    nameInp.value = 'Scene ' + (getSavedViews().length + 1);
+    // Scenes can be drag-reordered, so default names never carry a numeric prefix.
+    {
+      const taken = new Set(getSavedViews().map(v => String(v.name)));
+      let nm = 'New Scene', n = 2;
+      while (taken.has(nm)) nm = 'New Scene ' + (n++);
+      nameInp.value = nm;
+    }
     setTimeout(() => { nameInp.focus(); nameInp.select(); }, 0);
   });
   function closeForm() { form.classList.add('hidden'); }
