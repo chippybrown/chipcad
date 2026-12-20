@@ -610,13 +610,15 @@
     if (!part) return;
     if (isRollbackMode(part)) exitRollback();
     const row = document.querySelector('#hist-section .hist-row[data-hist-n="' + n + '"]');
-    if (row) {
-      // Dispatch a real bubbling click so both history.js/history-params.js AND any
-      // feature-specific click hooks (e.g. PolyPipe history-click edit mode) fire cleanly.
-      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-    } else {
-      openEditor(part, n);
+    // PolyPipe base step: open the PolyPipe pop-up in Edit Mode (CC-133) if available.
+    if (n === 1 && isPolyPipePart(part)) {
+      if (window.ChipCADPolyPipe?.openEdit) { window.ChipCADPolyPipe.openEdit(part.id); return; }
+      if (row) {
+        row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+        return;
+      }
     }
+    openEditor(part, n, row || null);
   }
 
   function openHistContextMenu(x, y, part, n, rowEl) {
