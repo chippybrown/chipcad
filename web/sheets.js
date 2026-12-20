@@ -260,7 +260,8 @@
       const stroke = opts.stroke || 'none';
       const sw = opts.strokeWidth || 0.25;
       const dash = opts.dash && opts.dash.length ? ` stroke-dasharray="${opts.dash.join(' ')}"` : '';
-      this.els.push(`<rect x="${fmtNum(x)}" y="${fmtNum(y)}" width="${fmtNum(w)}" height="${fmtNum(h)}" fill="${fill}" stroke="${stroke}" stroke-width="${fmtNum(sw)}"${dash}/>`);
+      const mk = opts.mark ? ` class="${opts.mark}"` + (opts.markAttrs || '') : '';
+      this.els.push(`<rect${mk} x="${fmtNum(x)}" y="${fmtNum(y)}" width="${fmtNum(w)}" height="${fmtNum(h)}" fill="${fill}" stroke="${stroke}" stroke-width="${fmtNum(sw)}"${dash}/>`);
     }
 
     line(x1, y1, x2, y2, opts = {}) {
@@ -425,7 +426,8 @@
       for (let i = 0; i < edges.length; i++) rawEdges.push(edges[i]);
       sheetParts.push({ id: part.id, name: part.name || 'Part', color: part.color || '#cbd5e1',
         edges: Array.from(edges), tris: [],
-        center: [(px0 + px1) / 2, (py0 + py1) / 2, (pz0 + pz1) / 2] });
+        center: [(px0 + px1) / 2, (py0 + py1) / 2, (pz0 + pz1) / 2],
+        bbox: [px0, py0, pz0, px1, py1, pz1], material: part.material || '' }); // CC-164
 
       // Collect triangles for shaded isometric (cap at ~18k tris for crisp fast PDFs)
       const idx = part.mesh.indices || [];
@@ -991,6 +993,757 @@
     return { W, H, scaleDenom };
   }
 
+
+  // =========================================================================
+  // CC-164: MULTI-PAGE SHOP DRAWING PACKET
+  // Overview & Sheet Index -> one sheet per Subpart (full cut list, clean balloons)
+  // -> Purchased Hardware / McMaster-Carr BOM. Self-contained viewer + print CSS.
+  // =========================================================================
+  const PT2MM_ = 25.4 / 72;
+  const PK_HW_RE = /\b(pulls?|handles?|knobs?|slides?|hinges?|shelf\s*pins?|pins?|bolts?|screws?|nuts?|washers?|fasteners?|brackets?|cast(?:er|ers)|latche?s?|catche?s?|magnets?|levelers?|glides?)\b/i;
+  const PK_WOOD_RE = /\b(spacer|blocking|filler|nailer|cleat|stretcher)\b/i;
+
+  function pkTextW(str, sizePt, bold) { return estTextWidthPt(str, sizePt, bold) * PT2MM_; }
+  function pkFit(str, sizePt, bold, maxW) {
+    let s = String(str == null ? '' : str);
+    if (pkTextW(s, sizePt, bold) <= maxW) return s;
+    while (s.length > 1 && pkTextW(s + '\u2026', sizePt, bold) > maxW) s = s.slice(0, -1);
+    return s + '\u2026';
+  }
+  function pkRound(v) { return Math.round(v * 10) / 10; }
+
+  // ---- hierarchy: top-level Subparts from scene_meta.partHierarchy -------------
+  function pkHierarchy(st, parts) {
+    const h = st && st.scene_meta && st.scene_meta.partHierarchy;
+    if (!h || !Array.isArray(h.assemblies) || !h.assemblies.length) return [];
+    const asm = new Map(h.assemblies.map(a => [String(a.id), a]));
+    const parents = h.parents || {};
+    const out = [];
+    const byId = new Map();
+    for (const p of parts) {
+      let cur = parents['p:' + p.id] ? String(parents['p:' + p.id]) : null;
+      const chain = [];
+      let guard = 0;
+      while (cur && cur.startsWith('a:') && guard++ < 32) {
+        const a = asm.get(cur.slice(2));
+        if (!a) break;
+        chain.push(a);
+        cur = a.parentId ? String(a.parentId) : null;
+      }
+      if (!chain.length) continue;
+      // chain[0] = direct parent, chain[last] = root. Top-level subpart = child of root.
+      const top = chain.length >= 2 ? chain[chain.length - 2] : null;
+      const direct = chain[0];
+      const key = top ? String(top.id) : '__root__';
+      const name = top ? String(top.name || 'Subpart') : 'Loose Parts';
+      let g = byId.get(key);
+      if (!g) { g = { key, name, parts: [], order: out.length }; byId.set(key, g); out.push(g); }
+      p.subpart = name;
+      p.subpartDirect = String(direct.name || name);
+      g.parts.push(p);
+    }
+    const orderIdx = new Map(h.assemblies.map((a, i) => [String(a.id), i]));
+    out.sort((a, b) => (orderIdx.has(a.key) ? orderIdx.get(a.key) : 1e9) - (orderIdx.has(b.key) ? orderIdx.get(b.key) : 1e9));
+    return out;
+  }
+
+  function pkIsHardware(p) {
+    const nm = String(p.name || '');
+    if (p.hardware === true || p.purchased === true) return true;
+    const tagStr = [p.catalog, p.kind, p.category, Array.isArray(p.tags) ? p.tags.join(' ') : p.tags].filter(Boolean).join(' ');
+    if (/hardware|mcmaster|purchased|catalog/i.test(tagStr)) return true;
+    if (/mcmaster/i.test(nm)) return true;
+    if (PK_WOOD_RE.test(nm)) return false; // wood slide spacers etc. are shop-made
+    if (PK_HW_RE.test(nm)) return true;
+    return false;
+  }
+
+  function pkNormName(n) {
+    return String(n || 'Part').replace(/\b(left|right)\b/gi, ' ').replace(/\s+/g, ' ').replace(/\s+([()])/g, ' $1').trim() || String(n || 'Part');
+  }
+  function pkPlural(s) {
+    if (/s$/i.test(s)) return s;
+    if (/[^aeiou]y$/i.test(s)) return s.slice(0, -1) + 'ies';
+    return s + 's';
+  }
+
+  function pkBBox(parts) {
+    const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (const p of parts) {
+      const q = p.bbox; if (!q) continue;
+      for (let i = 0; i < 3; i++) { if (q[i] < b[i]) b[i] = q[i]; if (q[i + 3] > b[i + 3]) b[i + 3] = q[i + 3]; }
+    }
+    if (!isFinite(b[0])) return { W: 0, D: 0, H: 0 };
+    return { W: Math.max(0, b[3] - b[0]), D: Math.max(0, b[4] - b[1]), H: Math.max(0, b[5] - b[2]) };
+  }
+
+  // Build a standalone model (views + iso) from a subset of sheet parts.
+  function pkSubsetModel(parts, projectName) {
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const p of parts) {
+      const b = p.bbox; if (!b) continue;
+      minX = Math.min(minX, b[0]); minY = Math.min(minY, b[1]); minZ = Math.min(minZ, b[2]);
+      maxX = Math.max(maxX, b[3]); maxY = Math.max(maxY, b[4]); maxZ = Math.max(maxZ, b[5]);
+    }
+    if (!isFinite(minX)) { minX = minY = minZ = 0; maxX = maxY = maxZ = 1; }
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
+    const INV_SQRT2 = 1 / Math.SQRT2, INV_SQRT6 = 1 / Math.sqrt(6), INV_SQRT3 = 1 / Math.sqrt(3);
+    const isoProj = (x, y, z) => { const dx = x - cx, dy = y - cy, dz = z - cz; return [(dx + dy) * INV_SQRT2, (-dx + dy + 2 * dz) * INV_SQRT6]; };
+    const raw = [];
+    for (const p of parts) for (let i = 0; i < p.edges.length; i++) raw.push(p.edges[i]);
+    function project(fn) {
+      const seen = new Set(); const out = [];
+      let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+      const q = (n) => Math.round(n * 20);
+      for (let i = 0; i + 5 < raw.length; i += 6) {
+        const p1 = fn(raw[i], raw[i + 1], raw[i + 2]);
+        const p2 = fn(raw[i + 3], raw[i + 4], raw[i + 5]);
+        if (Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 0.05) continue;
+        const a0 = q(p1[0]), a1 = q(p1[1]), b0 = q(p2[0]), b1 = q(p2[1]);
+        const key = (a0 < b0 || (a0 === b0 && a1 <= b1)) ? a0 + ',' + a1 + ',' + b0 + ',' + b1 : b0 + ',' + b1 + ',' + a0 + ',' + a1;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push([p1[0], p1[1], p2[0], p2[1]]);
+        uMin = Math.min(uMin, p1[0], p2[0]); uMax = Math.max(uMax, p1[0], p2[0]);
+        vMin = Math.min(vMin, p1[1], p2[1]); vMax = Math.max(vMax, p1[1], p2[1]);
+      }
+      if (!out.length) { uMin = -1; uMax = 1; vMin = -1; vMax = 1; }
+      return { segs: out, uMin, uMax, vMin, vMax, uw: uMax - uMin, vh: vMax - vMin };
+    }
+    const viewDir = [INV_SQRT3, -INV_SQRT3, INV_SQRT3];
+    const L = [0.45, -0.55, 0.70]; const ll = Math.hypot(L[0], L[1], L[2]);
+    const light = L.map(v => v / ll);
+    const isoTris = [];
+    for (const p of parts) {
+      for (const t of p.tris) {
+        const n = t[3];
+        if (n[0] * viewDir[0] + n[1] * viewDir[1] + n[2] * viewDir[2] <= 0.001) continue;
+        const pa = isoProj(t[0][0], t[0][1], t[0][2]), pb = isoProj(t[1][0], t[1][1], t[1][2]), pc = isoProj(t[2][0], t[2][1], t[2][2]);
+        const d3 = (x) => (x[0] - cx) * INV_SQRT3 - (x[1] - cy) * INV_SQRT3 + (x[2] - cz) * INV_SQRT3;
+        const ndl = Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]);
+        const shade = 0.74 + 0.24 * ndl;
+        const [r, g, b] = hexToRgb01(p.color);
+        const hex = '#' + [r, g, b].map(v => Math.round(Math.min(1, (0.38 + 0.62 * v) * shade) * 255).toString(16).padStart(2, '0')).join('');
+        isoTris.push({ pts: [pa, pb, pc], depth: (d3(t[0]) + d3(t[1]) + d3(t[2])) / 3, fill: hex });
+      }
+    }
+    isoTris.sort((a, b) => a.depth - b.depth);
+    const bb = pkBBox(parts);
+    return {
+      projectName, partCount: parts.length, selectedName: projectName,
+      W: Math.max(0.1, bb.W), D: Math.max(0.1, bb.D), H: Math.max(0.1, bb.H),
+      views: {
+        front: project((x, y, z) => [x - cx, z - cz]),
+        top: project((x, y, z) => [x - cx, y - cy]),
+        right: project((x, y, z) => [y - cy, z - cz]),
+        iso: project(isoProj),
+      },
+      isoTris, parts,
+      cutList: parts.map(p => ({ id: p.id, name: p.name, w: p.bbox[3] - p.bbox[0], d: p.bbox[4] - p.bbox[1], h: p.bbox[5] - p.bbox[2] })),
+    };
+  }
+
+  // ---- packet planning --------------------------------------------------------
+  function pkBuildPlan(model, cfg) {
+    const st = window.ChipCAD?.getState?.();
+    const parts = (model.parts || []).map(p => Object.assign({}, p));
+    if (cfg.scope === 'selected') return null;
+    const groups = pkHierarchy(st, parts);
+    const multiSub = groups.filter(g => g.parts.length).length >= 2;
+    if (!multiSub && parts.length <= 12) return null;
+
+    for (const p of parts) p.hw = pkIsHardware(p);
+    const hardware = parts.filter(p => p.hw);
+
+    let sheets = [];
+    if (multiSub) {
+      for (const g of groups) {
+        const wood = g.parts.filter(p => !p.hw);
+        if (!wood.length) continue;
+        let nm = g.name;
+        if (/^hardware$/i.test(nm)) nm = wood.every(p => /spacer/i.test(p.name)) ? 'Drawer Slide Spacers' : 'Shop-Made Hardware';
+        sheets.push({ name: nm, key: g.key, wood, all: g.parts.slice() });
+      }
+      const loose = parts.filter(p => !p.hw && !p.subpart);
+      if (loose.length) sheets.push({ name: 'Other Parts', key: '__loose__', wood: loose, all: loose });
+    } else {
+      const wood = parts.filter(p => !p.hw);
+      if (wood.length) sheets.push({ name: 'Parts', key: '__all__', wood, all: parts.slice() });
+    }
+    // Merge symmetric Left/Right twins (Left Door + Right Door -> Doors)
+    const merged = [];
+    const used = new Set();
+    for (let i = 0; i < sheets.length; i++) {
+      if (used.has(i)) continue;
+      const a = sheets[i];
+      const m = /^(left|right)\s+(.+)$/i.exec(a.name);
+      if (m) {
+        const base = m[2].trim();
+        const re = new RegExp('^(left|right)\\s+' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
+        const j = sheets.findIndex((b, k) => k !== i && !used.has(k) && re.test(b.name) && b.name.toLowerCase() !== a.name.toLowerCase());
+        if (j >= 0) {
+          used.add(i); used.add(j);
+          merged.push({ name: pkPlural(base), key: a.key, wood: a.wood.concat(sheets[j].wood), all: a.all.concat(sheets[j].all), members: [a.name, sheets[j].name] });
+          continue;
+        }
+      }
+      used.add(i);
+      merged.push(a);
+    }
+    sheets = merged;
+
+    // Wood parts that sat in a hardware-only group (e.g. slide spacers): attach to Cabinet Box / first sheet
+    if (!sheets.length && !hardware.length) return null;
+
+    const balloons = [];
+    if (multiSub) {
+      for (const g of groups) if (g.parts.length) balloons.push({ name: g.name, parts: g.parts });
+    } else {
+      for (const s of sheets) balloons.push({ name: s.name, parts: s.all });
+      if (hardware.length) balloons.push({ name: 'Hardware', parts: hardware });
+    }
+
+    const rollup = (list, nameFn) => {
+      const rows = [];
+      const idx = new Map();
+      for (const p of list) {
+        const b = p.bbox;
+        const dims = [b[3] - b[0], b[4] - b[1], b[5] - b[2]].map(pkRound).sort((x, y) => y - x).join('x');
+        const nm = nameFn(p);
+        const key = nm.toLowerCase() + '|' + dims;
+        let r = idx.get(key);
+        if (!r) {
+          r = { num: rows.length + 1, name: nm, qty: 0, w: b[3] - b[0], d: b[4] - b[1], h: b[5] - b[2], ids: [], material: p.material || '', usedIn: new Set() };
+          idx.set(key, r); rows.push(r);
+        }
+        r.qty++; r.ids.push(String(p.id));
+        r.usedIn.add(p.subpartDirect || p.subpart || '');
+      }
+      const numOf = new Map();
+      for (const r of rows) for (const id of r.ids) numOf.set(id, r.num);
+      return { rows, numOf };
+    };
+
+    const plan = [];
+    plan.push({ kind: 'overview', title: 'Overview & Sheet Index', short: 'Overview' });
+    for (const s of sheets) {
+      const ru = rollup(s.wood, p => pkNormName(p.name));
+      plan.push({ kind: 'subpart', title: s.name, short: s.name, sheet: s, rows: ru.rows, numOf: ru.numOf });
+    }
+    if (hardware.length) {
+      const ru = rollup(hardware, p => pkNormName(p.name).replace(/\s*\(mcmaster(?:-carr)?\)\s*/i, ' ').trim());
+      plan.push({ kind: 'hardware', title: 'Purchased Hardware / McMaster-Carr BOM', short: 'Hardware BOM', rows: ru.rows });
+    }
+    return { plan, groups, sheets, hardware, balloons, multiSub, parts };
+  }
+
+  function pkPaginate(plan, rowsPerPage, hwRowsPerPage) {
+    const out = [];
+    for (const pg of plan) {
+      if (pg.kind === 'overview') { out.push(pg); continue; }
+      const per = pg.kind === 'hardware' ? hwRowsPerPage : rowsPerPage;
+      const rows = pg.rows;
+      if (rows.length <= per) { out.push(pg); continue; }
+      let i = 0, c = 0;
+      while (i < rows.length) {
+        const chunk = rows.slice(i, i + per);
+        out.push(Object.assign({}, pg, { rows: chunk, cont: c > 0, title: c > 0 ? pg.title + ' (cont.)' : pg.title, short: c > 0 ? pg.short + ' (cont.)' : pg.short, contIdx: c }));
+        i += per; c++;
+      }
+    }
+    let n = 0;
+    let lastBase = '';
+    for (const pg of out) {
+      if (pg.cont) pg.label = lastBase + String.fromCharCode(65 + pg.contIdx);
+      else { n++; pg.label = String(n); lastBase = String(n); }
+    }
+    out.forEach((pg, i) => { pg.index = i; });
+    return out;
+  }
+
+  // ---- balloons: anti-collision perimeter placement ---------------------------
+  // Balloons sit on the left/right/top/bottom edges of `box`. Each label goes to the side it
+  // faces (bounded by side capacity), is sorted by its projected position along that side, and
+  // is spaced at least 2.2 x balloon radius from its neighbours.
+  function pkPlaceBalloons(ctx, labels, box, geo, R) {
+    if (!labels.length) return [];
+    const placed = [];
+    const minGap = 2.2 * R;
+    const inset = R + 0.8;
+    const sides = {
+      left:   { vert: true,  fixed: box.x0 + inset, a0: box.y0 + inset + 5, a1: box.y1 - inset },
+      right:  { vert: true,  fixed: box.x1 - inset, a0: box.y0 + inset + 5, a1: box.y1 - inset },
+      top:    { vert: false, fixed: box.y0 + inset + 5, a0: box.x0 + inset + 2 * R + 3, a1: box.x1 - inset - 2 * R - 3 },
+      bottom: { vert: false, fixed: box.y1 - inset, a0: box.x0 + inset + 2 * R + 3, a1: box.x1 - inset - 2 * R - 3 },
+    };
+    const cap = {};
+    for (const k in sides) cap[k] = Math.max(0, Math.floor((sides[k].a1 - sides[k].a0) / minGap) + 1);
+    // spread balloons around the perimeter instead of piling them on one edge
+    if (labels.length >= 3) {
+      const spread = Math.max(2, Math.ceil(labels.length / 3));
+      for (const k in cap) cap[k] = Math.min(cap[k], spread);
+    }
+    const gcx = (geo.x0 + geo.x1) / 2, gcy = (geo.y0 + geo.y1) / 2;
+    const gw = Math.max(1, geo.x1 - geo.x0), gh = Math.max(1, geo.y1 - geo.y0);
+    const prefs = labels.map(l => {
+      const dx = (l.x - gcx) / (gw / 2), dy = (l.y - gcy) / (gh / 2);
+      return { l, s: { left: -dx, right: dx, top: -dy * 0.9, bottom: dy * 0.9 } };
+    });
+    const assign = { left: [], right: [], top: [], bottom: [] };
+    const order = prefs.slice().sort((a, b) => Math.max(...Object.values(b.s)) - Math.max(...Object.values(a.s)));
+    for (const p of order) {
+      const ranked = Object.keys(p.s).sort((a, b) => p.s[b] - p.s[a]);
+      let chosen = ranked.find(k => assign[k].length < cap[k]);
+      if (!chosen) chosen = Object.keys(cap).sort((a, b) => (cap[b] - assign[b].length) - (cap[a] - assign[a].length))[0];
+      assign[chosen].push(p.l);
+    }
+    const drawOne = (l, bx, by) => {
+      const dx = l.x - bx, dy = l.y - by;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d > R + 1.2) ctx.line(bx + dx / d * R, by + dy / d * R, l.x, l.y, { stroke: '#475569', strokeWidth: 0.16 });
+      ctx.polygon(circlePts(l.x, l.y, 0.45, 10), { fill: '#475569' });
+      ctx.polygon(circlePts(bx, by, R), { fill: '#ffffff', stroke: '#0f172a', strokeWidth: 0.25 });
+      const txt = String(l.num);
+      ctx.text(txt, bx, by + (txt.length > 2 ? 0.75 : 0.95), { sizePt: txt.length > 2 ? 5.2 : 6.4, bold: true, align: 'center', color: '#0f172a' });
+      ctx.rect(bx - R, by - R, 2 * R, 2 * R, { mark: 'cc-pk-balloon', markAttrs: ' data-num="' + xmlEsc(txt) + '" data-cx="' + fmtNum(bx) + '" data-cy="' + fmtNum(by) + '" data-r="' + fmtNum(R) + '"', fill: 'none', stroke: 'none' });
+      placed.push({ x: bx, y: by, r: R, num: txt });
+    };
+    for (const k of Object.keys(assign)) {
+      const arr = assign[k];
+      if (!arr.length) continue;
+      const sd = sides[k];
+      const vert = sd.vert;
+      arr.sort((a, b) => (vert ? a.y - b.y : a.x - b.x));
+      const a0 = sd.a0, a1 = Math.max(sd.a0, sd.a1);
+      const n = arr.length;
+      const even = n > 1 ? (a1 - a0) / (n - 1) : minGap;
+      const gap = Math.max(Math.min(minGap, even), Math.min(minGap * 1.6, even));
+      const pos = arr.map(l => Math.max(a0, Math.min(a1, vert ? l.y : l.x)));
+      for (let i = 1; i < n; i++) if (pos[i] < pos[i - 1] + gap) pos[i] = pos[i - 1] + gap;
+      if (n && pos[n - 1] > a1) {
+        pos[n - 1] = a1;
+        for (let i = n - 2; i >= 0; i--) if (pos[i] > pos[i + 1] - gap) pos[i] = pos[i + 1] - gap;
+      }
+      if (n && pos[0] < a0 - 1e-6) {
+        for (let i = 0; i < n; i++) pos[i] = n === 1 ? (a0 + a1) / 2 : a0 + (a1 - a0) * i / (n - 1);
+      }
+      arr.forEach((l, i) => drawOne(l, vert ? sd.fixed : pos[i], vert ? pos[i] : sd.fixed));
+    }
+    return placed;
+  }
+
+  // ---- drawing helpers ---------------------------------------------------------
+  function pkPaper(cfg) {
+    const basePaper = PAPER_SIZES[cfg.paper] || PAPER_SIZES.letter;
+    const W = cfg.orientation === 'landscape' ? Math.max(basePaper.w, basePaper.h) : Math.min(basePaper.w, basePaper.h);
+    const H = cfg.orientation === 'landscape' ? Math.min(basePaper.w, basePaper.h) : Math.max(basePaper.w, basePaper.h);
+    return { W, H };
+  }
+
+  function pkFrame(ctx, W, H) {
+    ctx.rect(0, 0, W, H, { fill: '#ffffff' });
+    const m = 8.5;
+    ctx.rect(m, m, W - 2 * m, H - 2 * m, { stroke: '#0f172a', strokeWidth: 0.45 });
+    ctx.rect(m + 1.4, m + 1.4, W - 2 * (m + 1.4), H - 2 * (m + 1.4), { stroke: '#475569', strokeWidth: 0.18 });
+    const innerX = m + 1.4, innerY = m + 1.4;
+    const innerW = W - 2 * (m + 1.4), innerH = H - 2 * (m + 1.4);
+    const tbW = Math.min(104, innerW * 0.40), tbH = 26;
+    return { innerX, innerY, innerW, innerH, tbW, tbH, tbX: innerX + innerW - tbW, tbY: innerY + innerH - tbH };
+  }
+
+  function pkTitleBlock(ctx, F, cfg, model, info) {
+    const { tbX, tbY, tbW, tbH } = F;
+    ctx.rect(tbX, tbY, tbW, tbH, { fill: '#ffffff', stroke: '#0f172a', strokeWidth: 0.4 });
+    ctx.line(tbX, tbY + 9.5, tbX + tbW, tbY + 9.5, { stroke: '#334155', strokeWidth: 0.22 });
+    ctx.line(tbX, tbY + 18, tbX + tbW, tbY + 18, { stroke: '#334155', strokeWidth: 0.22 });
+    const c1 = tbX + tbW * 0.27, c2 = tbX + tbW * 0.52, c3 = tbX + tbW * 0.75;
+    for (const c of [c1, c2, c3]) ctx.line(c, tbY + 18, c, tbY + tbH, { stroke: '#334155', strokeWidth: 0.22 });
+    ctx.text('PROJECT', tbX + 2.2, tbY + 3.1, { sizePt: 5.5, bold: true, color: '#64748b' });
+    ctx.text(pkFit(cfg.projectTitle || model.projectName || 'ChipCAD Project', 9.5, true, tbW - 4.4), tbX + 2.2, tbY + 7.6, { sizePt: 9.5, bold: true, color: '#0f172a' });
+    ctx.text('SHEET TITLE', tbX + 2.2, tbY + 12.3, { sizePt: 5.5, bold: true, color: '#64748b' });
+    ctx.text(pkFit(info.title, 8, true, tbW - 26), tbX + 2.2, tbY + 16.3, { sizePt: 8, bold: true, color: '#1e293b' });
+    ctx.text('DRAWN BY', tbX + tbW - 2.2, tbY + 12.3, { sizePt: 5.5, bold: true, align: 'right', color: '#64748b' });
+    ctx.text(pkFit(cfg.drawnBy || 'ChipCAD', 6.6, false, 21), tbX + tbW - 2.2, tbY + 16.3, { sizePt: 6.6, align: 'right', color: '#334155' });
+    const scaleLabel = info.scaleDenom ? ('1:' + info.scaleDenom + (cfg.scale === 'auto' ? ' (Auto)' : '')) : 'NTS';
+    ctx.text('SCALE', tbX + 2.2, tbY + 20.8, { sizePt: 5.5, bold: true, color: '#64748b' });
+    ctx.text(scaleLabel, tbX + 2.2, tbY + 24.4, { sizePt: 7.2, bold: true, color: '#0f172a' });
+    ctx.text('UNITS', c1 + 2.2, tbY + 20.8, { sizePt: 5.5, bold: true, color: '#64748b' });
+    ctx.text(cfg.units === 'in' ? 'Inches (in)' : 'Millimeters (mm)', c1 + 2.2, tbY + 24.4, { sizePt: 7.0, bold: true, color: '#0f172a' });
+    ctx.text('DATE', c2 + 2.2, tbY + 20.8, { sizePt: 5.5, bold: true, color: '#64748b' });
+    ctx.text(cfg.date || new Date().toISOString().slice(0, 10), c2 + 2.2, tbY + 24.4, { sizePt: 7.0, color: '#0f172a' });
+    ctx.text('SHEET', c3 + 2.2, tbY + 20.8, { sizePt: 5.5, bold: true, color: '#64748b' });
+    ctx.text(info.label + ' OF ' + info.total, c3 + 2.2, tbY + 24.4, { sizePt: 7.6, bold: true, color: '#0f172a' });
+  }
+
+  // Third-angle TOP / FRONT / RIGHT block inside region; returns scale denom.
+  function pkOrthoBlock(ctx, model, cfg, region) {
+    const need = orthoNeed(model, cfg);
+    // CC-164: exact fit — view gaps and dimension margins are sheet mm, so evaluate each
+    // ladder scale in sheet space instead of mixing them with model mm.
+    let scaleDenom;
+    if (cfg.scale !== 'auto' && Number.isFinite(parseFloat(cfg.scale)) && parseFloat(cfg.scale) > 0) {
+      scaleDenom = parseFloat(cfg.scale);
+    } else {
+      const fits = (sc) => {
+        const kk = 1 / sc;
+        const w = need.mL + model.W * kk + LAY.gapX + model.D * kk + LAY.mR;
+        const h = LAY.mT + model.D * kk + LAY.lbl + LAY.gapY + model.H * kk + need.mB;
+        return w <= region.w && h <= region.h;
+      };
+      scaleDenom = STANDARD_SCALES.find(fits);
+      if (!scaleDenom) { scaleDenom = STANDARD_SCALES[STANDARD_SCALES.length - 1]; while (!fits(scaleDenom) && scaleDenom < 2000) scaleDenom += 10; }
+    }
+    const k = 1 / scaleDenom;
+    const fw = model.W * k, fh = model.H * k, td = model.D * k, rd = model.D * k;
+    const gapX = LAY.gapX, gapY = LAY.gapY + LAY.lbl;
+    const blockW = need.mL + fw + gapX + rd + LAY.mR;
+    const blockH = LAY.mT + td + gapY + fh + need.mB;
+    const blockX = region.x + Math.max(0, (region.w - blockW) * 0.5);
+    const startX = blockX + need.mL;
+    const startY = region.y + Math.max(0, (region.h - blockH) * 0.5) + LAY.mT;
+    const topCx = startX + fw / 2, topCy = startY + td / 2;
+    const frontCx = topCx, frontCy = startY + td + gapY + fh / 2;
+    const rightCx = startX + fw + gapX + rd / 2, rightCy = frontCy;
+    const view = (v, cx, cy, label, bw, bh) => {
+      const segs = v.segs.map(s => [cx + s[0] * k, cy - s[1] * k, cx + s[2] * k, cy - s[3] * k]);
+      if (cfg.showCenterlines) {
+        const pad = 3.5;
+        ctx.line(cx - bw / 2 - pad, cy, cx + bw / 2 + pad, cy, { stroke: '#94a3b8', strokeWidth: 0.14, dash: [3, 1.2, 0.8, 1.2] });
+        ctx.line(cx, cy - bh / 2 - pad, cx, cy + bh / 2 + pad, { stroke: '#94a3b8', strokeWidth: 0.14, dash: [3, 1.2, 0.8, 1.2] });
+      }
+      ctx.segments(segs, { stroke: '#0f172a', strokeWidth: 0.28 });
+      const labelY = cy + bh / 2 + (cfg.showDims && (label === 'FRONT' || label === 'RIGHT') ? 11.5 : 5.5);
+      ctx.text(label, cx, labelY, { sizePt: 7, bold: true, align: 'center', color: '#475569' });
+    };
+    ctx.pushClip(region.x, region.y, region.w, region.h);
+    view(model.views.top, topCx, topCy, 'TOP', fw, td);
+    view(model.views.front, frontCx, frontCy, 'FRONT', fw, fh);
+    view(model.views.right, rightCx, rightCy, 'RIGHT', rd, fh);
+    ctx.line(frontCx - fw / 2, topCy + td / 2 + 2.5, frontCx - fw / 2, frontCy - fh / 2 - 2.5, { stroke: '#cbd5e1', strokeWidth: 0.12, dash: [1.5, 1.5] });
+    ctx.line(frontCx + fw / 2, topCy + td / 2 + 2.5, frontCx + fw / 2, frontCy - fh / 2 - 2.5, { stroke: '#cbd5e1', strokeWidth: 0.12, dash: [1.5, 1.5] });
+    if (cfg.showDims) {
+      const u = cfg.units || 'mm';
+      drawHorizDim(ctx, frontCx - fw / 2, frontCx + fw / 2, frontCy + fh / 2, frontCy + fh / 2 + 6.5, formatDim(model.W, u));
+      drawVertDim(ctx, frontCx - fw / 2, frontCx - fw / 2 - 6.5, frontCy - fh / 2, frontCy + fh / 2, formatDim(model.H, u));
+      drawVertDim(ctx, topCx - fw / 2, topCx - fw / 2 - 6.5, topCy - td / 2, topCy + td / 2, formatDim(model.D, u));
+      drawHorizDim(ctx, rightCx - rd / 2, rightCx + rd / 2, rightCy + fh / 2, rightCy + fh / 2 + 6.5, formatDim(model.D, u));
+    }
+    ctx.popClip();
+    return scaleDenom;
+  }
+
+  function pkExploded(ctx, model, cfg, quad, opts) {
+    ctx.rect(quad.x, quad.y, quad.w, quad.h, { mark: 'cc-pk-exploded', fill: 'none', stroke: 'none' });
+    const pct = cfg.explodePct == null ? 75 : cfg.explodePct;
+    const parts = model.parts || [];
+    let ex = null;
+    if (parts.length >= 2 && cfg.explodedView !== false) ex = buildExplodedIso(model, pct);
+    ctx.text(opts.caption, quad.x + 1.5, quad.y + 3.6, { sizePt: 6.8, bold: true, align: 'left', color: '#475569' });
+    const R = opts.balloonR || 2.8;
+    const margin = 2 * R + 3.2;
+    const inner = { x0: quad.x + margin, y0: quad.y + margin + 3, x1: quad.x + quad.w - margin, y1: quad.y + quad.h - margin };
+    if (!ex) {
+      const v = model.views.iso;
+      const isoK = Math.min((inner.x1 - inner.x0) / Math.max(1, v.uw), (inner.y1 - inner.y0) / Math.max(1, v.vh));
+      const mu = (v.uMin + v.uMax) / 2, mv = (v.vMin + v.vMax) / 2;
+      const cx = (inner.x0 + inner.x1) / 2, cy = (inner.y0 + inner.y1) / 2;
+      if (cfg.shadedIso !== false) for (const t of model.isoTris) ctx.polygon(t.pts.map(p => [cx + (p[0] - mu) * isoK, cy - (p[1] - mv) * isoK]), { fill: t.fill });
+      ctx.segments(v.segs.map(g => [cx + (g[0] - mu) * isoK, cy - (g[1] - mv) * isoK, cx + (g[2] - mu) * isoK, cy - (g[3] - mv) * isoK]), { stroke: '#0f172a', strokeWidth: 0.24 });
+      return;
+    }
+    const exK = Math.min((inner.x1 - inner.x0) / Math.max(1, ex.uMax - ex.uMin), (inner.y1 - inner.y0) / Math.max(1, ex.vMax - ex.vMin));
+    const midU = (ex.uMin + ex.uMax) / 2, midV = (ex.vMin + ex.vMax) / 2;
+    const cx = (inner.x0 + inner.x1) / 2, cy = (inner.y0 + inner.y1) / 2;
+    const MX = (u) => cx + (u - midU) * exK;
+    const MY = (v) => cy - (v - midV) * exK;
+    ctx.pushClip(quad.x, quad.y, quad.w, quad.h);
+    if (cfg.shadedIso !== false) for (const t of ex.tris) ctx.polygon(t.pts.map(p => [MX(p[0]), MY(p[1])]), { fill: t.fill });
+    ctx.segments(ex.segs.map(g => [MX(g[0]), MY(g[1]), MX(g[2]), MY(g[3])]), { stroke: '#0f172a', strokeWidth: 0.22 });
+    ctx.popClip();
+    const geo = { x0: MX(ex.uMin), x1: MX(ex.uMax), y0: MY(ex.vMax), y1: MY(ex.vMin) };
+    const labels = [];
+    if (opts.groups) {
+      opts.groups.forEach((g, gi) => {
+        const ids = new Set(g.parts.map(p => String(p.id)));
+        let sx = 0, sy = 0, n = 0;
+        parts.forEach((p, i) => { if (ids.has(String(p.id)) && ex.labels[i]) { sx += MX(ex.labels[i].u); sy += MY(ex.labels[i].v); n++; } });
+        if (n) labels.push({ num: gi + 1, x: sx / n, y: sy / n });
+      });
+    } else if (opts.numOf) {
+      // one balloon per rolled-up cut-list row (identical twins share a number)
+      const byNum = new Map();
+      parts.forEach((p, i) => {
+        const num = opts.numOf.get(String(p.id));
+        if (num == null || !ex.labels[i]) return;
+        if (!byNum.has(num)) byNum.set(num, []);
+        byNum.get(num).push({ x: MX(ex.labels[i].u), y: MY(ex.labels[i].v) });
+      });
+      for (const [num, pts] of byNum) labels.push({ num, x: pts[0].x, y: pts[0].y });
+    }
+    pkPlaceBalloons(ctx, labels, { x0: quad.x, y0: quad.y, x1: quad.x + quad.w, y1: quad.y + quad.h }, geo, R);
+  }
+
+  function pkDimsStr(w, d, h, u) { return formatDim(w, u) + ' \u00d7 ' + formatDim(d, u) + ' \u00d7 ' + formatDim(h, u); }
+
+  function pkTable(ctx, x, y, w, cols, rows, o = {}) {
+    const rowH = o.rowH || 5.0, headH = o.headH || 5.8;
+    const h = headH + rows.length * rowH;
+    ctx.rect(x, y, w, h, { mark: o.mark || 'cc-pk-table', fill: '#ffffff', stroke: '#334155', strokeWidth: 0.3 });
+    ctx.rect(x, y, w, headH, { fill: '#f1f5f9', stroke: '#334155', strokeWidth: 0.25 });
+    const xs = []; let acc = x;
+    for (const c of cols) { xs.push(acc); acc += c.w * w; }
+    cols.forEach((c, i) => {
+      const cw = c.w * w;
+      const tx = c.align === 'right' ? xs[i] + cw - 2 : (c.align === 'center' ? xs[i] + cw / 2 : xs[i] + 2);
+      ctx.text(c.title, tx, y + headH - 1.8, { sizePt: 6.4, bold: true, align: c.align || 'left', color: '#0f172a' });
+    });
+    rows.forEach((r, ri) => {
+      const ry = y + headH + ri * rowH;
+      if (ri % 2 === 1) ctx.rect(x + 0.2, ry, w - 0.4, rowH, { fill: '#f8fafc' });
+      if (ri > 0) ctx.line(x, ry, x + w, ry, { stroke: '#e2e8f0', strokeWidth: 0.14 });
+      cols.forEach((c, i) => {
+        const cw = c.w * w;
+        const tx = c.align === 'right' ? xs[i] + cw - 2 : (c.align === 'center' ? xs[i] + cw / 2 : xs[i] + 2);
+        const val = r[c.key] == null ? '' : String(r[c.key]);
+        ctx.text(pkFit(val, c.size || 6.2, !!c.bold, cw - 3.4), tx, ry + rowH - 1.55, { sizePt: c.size || 6.2, bold: !!c.bold, align: c.align || 'left', color: c.color || '#0f172a' });
+      });
+      if (r._jump != null) ctx.rect(x, ry, w, rowH, { mark: 'cc-pk-jump', markAttrs: ' data-jump="' + r._jump + '" style="cursor:pointer" pointer-events="all"', fill: 'none', stroke: 'none' });
+    });
+    for (let i = 1; i < cols.length; i++) ctx.line(xs[i], y, xs[i], y + h, { stroke: '#e2e8f0', strokeWidth: 0.14 });
+    return h;
+  }
+
+  function pkFooter(ctx, F, text) {
+    ctx.text(text, F.innerX + 3, F.innerY + F.innerH - 3, { sizePt: 6.2, color: '#64748b' });
+  }
+
+  // ---- page renderers ------------------------------------------------------------
+  function pkRightCol(F) {
+    const rightW = Math.min(102, F.innerW * 0.37);
+    const rightX = F.tbX + F.tbW - rightW;
+    return { rightW, rightX, contentRight: rightX - 4 };
+  }
+
+  function pkRenderOverview(ctx, model, cfg, P, pages, pg, F) {
+    const u = cfg.units || 'mm';
+    const RC = pkRightCol(F);
+    const top = F.innerY + 2;
+    const bottom = F.innerY + F.innerH - 7;
+    const contentW = RC.contentRight - F.innerX;
+    const orthoW = contentW * 0.53;
+    const scaleDenom = pkOrthoBlock(ctx, model, cfg, { x: F.innerX + 1, y: top, w: orthoW - 2, h: bottom - top });
+    const qx = F.innerX + orthoW + 1;
+    const quad = { x: qx, y: top, w: RC.contentRight - qx, h: bottom - top };
+    pkExploded(ctx, model, cfg, quad, { caption: 'EXPLODED ISOMETRIC VIEW \u00b7 SUBPART BALLOONS', groups: P.balloons, balloonR: 3.2 });
+
+    const rows = [];
+    pages.forEach((p) => {
+      if (p.kind === 'overview') return;
+      let count = '', size = '';
+      if (p.kind === 'subpart') {
+        if (!p.cont) {
+          count = String(p.sheet.wood.length);
+          const bb = pkBBox(p.sheet.all);
+          size = pkDimsStr(bb.W, bb.D, bb.H, u);
+        } else { size = '(continued)'; }
+      } else if (!p.cont) {
+        count = String(P.hardware.length);
+        size = (pages.find(q => q.kind === 'hardware' && !q.cont) || p).rows.length + ' line items';
+      } else { size = '(continued)'; }
+      rows.push({ sheet: p.label, name: p.kind === 'hardware' && !p.cont ? 'Purchased Hardware BOM' : p.title, count, size, _jump: p.index });
+    });
+    const idxTop = F.innerY + 3;
+    ctx.text('SHEET INDEX', RC.rightX, idxTop + 3, { sizePt: 8, bold: true, color: '#0f172a' });
+    ctx.text('click a row to open', RC.rightX + RC.rightW, idxTop + 3, { sizePt: 5.6, align: 'right', color: '#94a3b8' });
+    const avail = F.tbY - 3 - (idxTop + 5.5);
+    const rowH = Math.max(4.2, Math.min(6.2, (avail - 6) / Math.max(1, rows.length)));
+    const tY = idxTop + 5.5;
+    pkTable(ctx, RC.rightX, tY, RC.rightW, [
+      { title: 'SHEET', w: 0.12, align: 'center', key: 'sheet', bold: true },
+      { title: 'SUBPART / SHEET', w: 0.36, key: 'name' },
+      { title: 'PARTS', w: 0.11, align: 'center', key: 'count' },
+      { title: 'OVERALL SIZE (W \u00d7 D \u00d7 H)', w: 0.41, align: 'right', key: 'size', size: 5.7 },
+    ], rows, { rowH, mark: 'cc-pk-table cc-pk-index' });
+    const keyY = tY + 5.8 + rows.length * rowH + 8;
+    if (P.balloons.length && keyY + P.balloons.length * 4.8 < F.tbY - 2) {
+      ctx.text('EXPLODED VIEW BALLOON KEY', RC.rightX, keyY, { sizePt: 6.6, bold: true, color: '#475569' });
+      P.balloons.forEach((b, i) => {
+        const y = keyY + 5.4 + i * 4.8;
+        ctx.polygon(circlePts(RC.rightX + 2.6, y - 0.9, 2.1), { fill: '#ffffff', stroke: '#0f172a', strokeWidth: 0.22 });
+        ctx.text(String(i + 1), RC.rightX + 2.6, y, { sizePt: 5.8, bold: true, align: 'center', color: '#0f172a' });
+        ctx.text(b.name + '  (' + b.parts.length + ' parts)', RC.rightX + 7, y, { sizePt: 6.4, color: '#0f172a' });
+      });
+    }
+    pkTitleBlock(ctx, F, cfg, model, { title: pg.title, label: pg.label, total: pages.length, scaleDenom });
+    pkFooter(ctx, F, 'THIRD-ANGLE PROJECTION \u00b7 OVERALL: ' + formatDim(model.W, u) + ' W \u00d7 ' + formatDim(model.D, u) + ' D \u00d7 ' + formatDim(model.H, u) + ' H \u00b7 ' + model.partCount + ' PARTS \u00b7 ChipCAD');
+    return scaleDenom;
+  }
+
+  function pkRenderSubpart(ctx, model, cfg, P, pages, pg, F) {
+    const u = cfg.units || 'mm';
+    const s = pg.sheet;
+    const sub = pkSubsetModel(s.all, s.name);
+    const RC = pkRightCol(F);
+    const top = F.innerY + 2;
+    const bottom = F.innerY + F.innerH - 7;
+    const contentW = RC.contentRight - F.innerX;
+    const orthoW = contentW * 0.52;
+    const scaleDenom = pkOrthoBlock(ctx, sub, cfg, { x: F.innerX + 1, y: top, w: orthoW - 2, h: bottom - top });
+    const qx = F.innerX + orthoW + 1;
+    const quad = { x: qx, y: top, w: RC.contentRight - qx, h: bottom - top };
+    const woodIds = new Set(s.wood.map(p => String(p.id)));
+    const numOf = new Map();
+    for (const [id, n] of pg.numOf) if (woodIds.has(id)) numOf.set(id, n);
+    pkExploded(ctx, sub, cfg, quad, { caption: pkFit('EXPLODED ISOMETRIC VIEW \u00b7 balloons = cut list #', 6.8, true, quad.w - 3), numOf, balloonR: 2.8 });
+
+    const bb = pkBBox(s.all);
+    const tblTop = F.innerY + 3;
+    ctx.text(pkFit(s.name.toUpperCase() + ' \u2014 CUT LIST', 8, true, RC.rightW - 22), RC.rightX, tblTop + 3, { sizePt: 8, bold: true, color: '#0f172a' });
+    const totalQty = s.wood.length;
+    ctx.text(pg.cont ? 'continued' : (totalQty + ' pcs'), RC.rightX + RC.rightW, tblTop + 3, { sizePt: 6.2, align: 'right', color: '#475569' });
+    const showMat = pg.rows.some(r => r.material);
+    const cols = [
+      { title: '#', w: 0.08, align: 'center', key: 'num', bold: true },
+      { title: 'QTY', w: 0.09, align: 'center', key: 'qty', bold: true },
+      { title: 'PART NAME', w: showMat ? 0.40 : 0.46, key: 'name' },
+    ];
+    if (showMat) cols.push({ title: 'MATERIAL', w: 0.15, key: 'material', size: 5.8 });
+    cols.push({ title: 'W \u00d7 D \u00d7 H', w: showMat ? 0.28 : 0.37, align: 'right', key: 'dims', size: 5.8 });
+    const rows = pg.rows.map(r => ({ num: r.num, qty: r.qty, name: r.name, material: r.material, dims: pkDimsStr(r.w, r.d, r.h, u) }));
+    const tH = pkTable(ctx, RC.rightX, tblTop + 5.5, RC.rightW, cols, rows, { rowH: 5.0, mark: 'cc-pk-table cc-pk-cutlist' });
+    const hwHere = s.all.filter(p => p.hw).length;
+    const noteY = tblTop + 5.5 + tH + 5;
+    if (hwHere && noteY < F.tbY - 2) {
+      ctx.text(hwHere + ' purchased hardware part' + (hwHere === 1 ? '' : 's') + ' in this subpart \u2192 see Hardware BOM', RC.rightX, noteY, { sizePt: 6, color: '#64748b' });
+    }
+    pkTitleBlock(ctx, F, cfg, model, { title: pg.title, label: pg.label, total: pages.length, scaleDenom });
+    pkFooter(ctx, F, s.name.toUpperCase() + ' \u00b7 OVERALL: ' + formatDim(bb.W, u) + ' W \u00d7 ' + formatDim(bb.D, u) + ' D \u00d7 ' + formatDim(bb.H, u) + ' H \u00b7 THIRD-ANGLE PROJECTION \u00b7 ChipCAD');
+    return scaleDenom;
+  }
+
+  function pkRenderHardware(ctx, model, cfg, P, pages, pg, F) {
+    const u = cfg.units || 'mm';
+    const x = F.innerX + 6;
+    const w = F.tbX - 6 - x > 0 ? (F.innerX + F.innerW - 6 - x) : F.innerW - 12;
+    let y = F.innerY + 5;
+    ctx.text('PURCHASED HARDWARE / McMASTER-CARR BOM', x, y + 4, { sizePt: 11, bold: true, color: '#0f172a' });
+    const tot = pg.rows.reduce((a, r) => a + r.qty, 0);
+    ctx.text(pg.rows.length + ' line items \u00b7 ' + tot + ' pieces' + (pg.cont ? ' (continued)' : ' to order / pull'), x + w, y + 4, { sizePt: 7.5, align: 'right', color: '#475569' });
+    y += 8;
+    const rows = pg.rows.map(r => ({
+      num: r.num, qty: r.qty + ' \u00d7', name: r.name,
+      spec: pkDimsStr(r.w, r.d, r.h, u),
+      used: Array.from(r.usedIn).filter(Boolean).sort().join(', ') || '\u2014',
+    }));
+    pkTable(ctx, x, y, w, [
+      { title: '#', w: 0.05, align: 'center', key: 'num', bold: true },
+      { title: 'QTY', w: 0.07, align: 'center', key: 'qty', bold: true },
+      { title: 'HARDWARE ITEM', w: 0.36, key: 'name', size: 7 },
+      { title: 'SIZE / SPEC (W \u00d7 D \u00d7 H)', w: 0.24, key: 'spec', size: 6.8 },
+      { title: 'USED IN', w: 0.28, key: 'used', size: 6.8 },
+    ], rows, { rowH: 5.6, headH: 6.2, mark: 'cc-pk-table cc-pk-hardware' });
+    pkTitleBlock(ctx, F, cfg, model, { title: pg.title, label: pg.label, total: pages.length, scaleDenom: null });
+    pkFooter(ctx, F, 'PURCHASED HARDWARE \u00b7 SIZES ARE OVERALL ENVELOPE DIMENSIONS \u00b7 ChipCAD');
+    return null;
+  }
+
+  // Returns { pages, P } or null when the project should stay a single sheet.
+  function pkMakePacket(model, cfg) {
+    let P = null;
+    try { P = pkBuildPlan(model, cfg); } catch (e) { console.warn('ChipCAD packet plan failed', e); P = null; }
+    if (!P) return null;
+    const pp = pkPaper(cfg);
+    const F = pkFrame({ rect() {}, line() {} }, pp.W, pp.H);
+    const rowsPerPage = Math.max(4, Math.floor((F.tbY - 3 - (F.innerY + 3 + 5.5) - 5.8) / 5.0));
+    const hwRows = Math.max(4, Math.floor((F.tbY - 3 - (F.innerY + 13) - 6.2) / 5.6));
+    const pages = pkPaginate(P.plan, rowsPerPage, hwRows);
+    return { pages, P };
+  }
+
+  function pkRenderPage(ctx, model, cfg, packet, i) {
+    const { W, H } = pkPaper(cfg);
+    const F = pkFrame(ctx, W, H);
+    const pg = packet.pages[Math.max(0, Math.min(packet.pages.length - 1, i | 0))];
+    let scaleDenom = null;
+    if (pg.kind === 'overview') scaleDenom = pkRenderOverview(ctx, model, cfg, packet.P, packet.pages, pg, F);
+    else if (pg.kind === 'subpart') scaleDenom = pkRenderSubpart(ctx, model, cfg, packet.P, packet.pages, pg, F);
+    else scaleDenom = pkRenderHardware(ctx, model, cfg, packet.P, packet.pages, pg, F);
+    return { W, H, scaleDenom, page: pg };
+  }
+
+  function pkMultiPagePdf(pageRenderers) {
+    const enc = new TextEncoder();
+    const objs = [];
+    const n = pageRenderers.length;
+    const kids = [];
+    let next = 5;
+    const pageObjs = [];
+    pageRenderers.forEach((r) => {
+      const pid = next++, cid = next++;
+      kids.push(pid + ' 0 R');
+      pageObjs.push({ pid, cid, r });
+    });
+    objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objs[2] = '<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + n + ' >>';
+    objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
+    objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>';
+    const streams = {};
+    for (const po of pageObjs) {
+      objs[po.pid] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + fmtNum(po.r.wPt) + ' ' + fmtNum(po.r.hPt) + '] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ' + po.cid + ' 0 R >>';
+      streams[po.cid] = enc.encode(po.r.ops.join('\n') + '\n');
+    }
+    const chunks = [];
+    let offset = 0;
+    const pushStr = (s) => { const b = enc.encode(s); chunks.push(b); offset += b.length; };
+    pushStr('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n');
+    const offsets = [0];
+    const total = next - 1;
+    for (let i = 1; i <= total; i++) {
+      offsets[i] = offset;
+      if (streams[i]) {
+        pushStr(i + ' 0 obj\n<< /Length ' + streams[i].length + ' >>\nstream\n');
+        chunks.push(streams[i]); offset += streams[i].length;
+        pushStr('\nendstream\nendobj\n');
+      } else {
+        pushStr(i + ' 0 obj\n' + objs[i] + '\nendobj\n');
+      }
+    }
+    const xrefOffset = offset;
+    pushStr('xref\n0 ' + (total + 1) + '\n0000000000 65535 f \n');
+    for (let i = 1; i <= total; i++) pushStr(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
+    pushStr('trailer\n<< /Size ' + (total + 1) + ' /Root 1 0 R >>\nstartxref\n' + xrefOffset + '\n%%EOF\n');
+    const out = new Uint8Array(offset);
+    let pos = 0;
+    for (const c of chunks) { out.set(c, pos); pos += c.length; }
+    return out;
+  }
+
+  function pkInjectStyles() {
+    if (document.getElementById('cc-pk-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'cc-pk-styles';
+    st.textContent = [
+      '.cc-pk-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 12px;border-bottom:1px solid rgba(100,116,139,.35);background:rgba(148,163,184,.08)}',
+      '.cc-pk-bar button{font:inherit;font-size:12px;line-height:1;padding:5px 9px;border-radius:999px;border:1px solid rgba(100,116,139,.45);background:transparent;color:inherit;cursor:pointer;white-space:nowrap}',
+      '.cc-pk-bar button:disabled{opacity:.4;cursor:default}',
+      '.cc-pk-bar button.cc-pk-active{background:#1d4ed8;border-color:#1d4ed8;color:#fff;font-weight:600}',
+      '.cc-pk-bar .cc-pk-pills{display:flex;flex-wrap:wrap;gap:4px;flex:1 1 auto;min-width:0}',
+      '.cc-pk-bar .cc-pk-print{border-radius:6px !important}',
+      '.cc-pk-bar .cc-pk-print-all{background:#0f766e !important;border-color:#0f766e !important;color:#fff !important}',
+      '#cc-pk-print-root{display:none}',
+      '@page cc-pk-land { size: landscape; margin: 0; }',
+      '@media print{',
+      ' html:has(body.cc-pk-printing), body.cc-pk-printing{height:auto !important;min-height:0 !important;max-height:none !important;overflow:visible !important;display:block !important;margin:0 !important;padding:0 !important}',
+      ' body.cc-pk-printing > *:not(#cc-pk-print-root){display:none !important}',
+      ' body.cc-pk-printing #cc-pk-print-root{display:block !important;position:static !important}',
+      ' #cc-pk-print-root .cc-pk-print-page{display:block;width:100%;page-break-after:always;break-after:page;overflow:hidden;page:cc-pk-land;height:auto !important}',
+      ' #cc-pk-print-root .cc-pk-print-page:last-child{page-break-after:auto;break-after:auto}',
+      ' #cc-pk-print-root svg{display:block;width:100%;height:auto;max-height:100vh}',
+      '}',
+    ].join('\n');
+    document.head.appendChild(st);
+  }
+
   // =========================================================================
   // 5. DRAWING SHEET COMPOSER MODAL
   // =========================================================================
@@ -1050,6 +1803,13 @@
       return;
     }
 
+    // CC-164: if the project itself is untitled, borrow the project title saved on its drawing sheets
+    try {
+      if (isUntitledName(initialModel.projectName)) {
+        const sv = savedSheets().find(x => x.cfg && x.cfg.projectTitle && !isUntitledName(x.cfg.projectTitle));
+        if (sv) initialModel.projectName = sv.cfg.projectTitle;
+      }
+    } catch (_) {}
     let cfg = {
       scope: 'all',
       paper: 'letter',
@@ -1091,6 +1851,7 @@
             <button type="button" id="cc-sheet-close" class="cc-modal-x" title="Close (Esc)">✕</button>
           </div>
         </div>
+        <div id="cc-pk-bar" class="cc-pk-bar" hidden></div>
         <div class="cc-sheet-body">
           <aside class="cc-sheet-sidebar">
             <div class="cc-sh-sec">Project Sheets</div>
@@ -1175,31 +1936,120 @@
     const $id = (id) => back.querySelector('#' + id);
     let currentModel = initialModel;
 
+    let pkPage = 0;
+    let pkPacket = null;
+    const pkBar = $id('cc-pk-bar');
+
+    function pkSvgFor(m, packet, i) {
+      const { W, H } = pkPaper(cfg);
+      const svg = new SvgRenderer(W, H);
+      const info = pkRenderPage(svg, m, cfg, packet, i);
+      return { str: svg.buildString(), info, W, H };
+    }
+
+    function pkRenderBar() {
+      if (!pkBar) return;
+      if (!pkPacket) { pkBar.hidden = true; pkBar.innerHTML = ''; return; }
+      pkBar.hidden = false;
+      const pages = pkPacket.pages;
+      let h = '<button type="button" data-pk="prev" title="Previous sheet"' + (pkPage <= 0 ? ' disabled' : '') + '>◀ Prev</button>';
+      h += '<button type="button" data-pk="next" title="Next sheet"' + (pkPage >= pages.length - 1 ? ' disabled' : '') + '>Next ▶</button>';
+      h += '<span class="cc-pk-pills">';
+      pages.forEach((p, i) => {
+        h += '<button type="button" data-pk-page="' + i + '" class="' + (i === pkPage ? 'cc-pk-active' : '') + '" title="' + xmlEsc('Sheet ' + p.label + ' — ' + p.title) + '">' + xmlEsc(p.label + ' ' + p.short) + '</button>';
+      });
+      h += '</span>';
+      h += '<button type="button" class="cc-pk-print cc-pk-print-all" data-pk="print-all" title="Print or save the whole packet as PDF — one landscape page per sheet">Print All Sheets</button>';
+      h += '<button type="button" class="cc-pk-print" data-pk="print-cur" title="Print only the sheet shown now">Print Current Sheet</button>';
+      pkBar.innerHTML = h;
+    }
+
+    function pkGoTo(i) {
+      if (!pkPacket) return;
+      pkPage = Math.max(0, Math.min(pkPacket.pages.length - 1, i));
+      refreshPreview();
+    }
+
+    function pkPrint(all) {
+      const m = gatherModelData(cfg.scope) || initialModel;
+      const packet = pkMakePacket(m, cfg);
+      let root = document.getElementById('cc-pk-print-root');
+      if (!root) { root = document.createElement('div'); root.id = 'cc-pk-print-root'; document.body.appendChild(root); }
+      const { W, H } = pkPaper(cfg);
+      let html = '';
+      if (packet) {
+        const idxs = all ? packet.pages.map((_, i) => i) : [Math.min(pkPage, packet.pages.length - 1)];
+        for (const i of idxs) html += '<div class="cc-pk-print-page">' + pkSvgFor(m, packet, i).str + '</div>';
+      } else {
+        const svg = new SvgRenderer(W, H);
+        renderDrawingSheet(svg, m, cfg);
+        html = '<div class="cc-pk-print-page">' + svg.buildString() + '</div>';
+      }
+      root.innerHTML = html;
+      let pg = document.getElementById('cc-pk-page-style');
+      if (!pg) { pg = document.createElement('style'); pg.id = 'cc-pk-page-style'; document.head.appendChild(pg); }
+      pg.textContent = '@media print { @page { size: ' + (W >= H ? 'landscape' : 'portrait') + '; margin: 0; } }';
+      document.body.classList.add('cc-pk-printing');
+      const cleanup = () => { document.body.classList.remove('cc-pk-printing'); window.removeEventListener('afterprint', cleanup); };
+      window.addEventListener('afterprint', cleanup);
+      setTimeout(() => { window.print(); }, 50);
+    }
+
+    if (pkBar) pkBar.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.pkPage != null) pkGoTo(Number(b.dataset.pkPage));
+      else if (b.dataset.pk === 'prev') pkGoTo(pkPage - 1);
+      else if (b.dataset.pk === 'next') pkGoTo(pkPage + 1);
+      else if (b.dataset.pk === 'print-all') pkPrint(true);
+      else if (b.dataset.pk === 'print-cur') pkPrint(false);
+    });
+
     function refreshPreview() {
       currentModel = gatherModelData(cfg.scope) || initialModel;
       const basePaper = PAPER_SIZES[cfg.paper] || PAPER_SIZES.letter;
       const W = cfg.orientation === 'landscape' ? Math.max(basePaper.w, basePaper.h) : Math.min(basePaper.w, basePaper.h);
       const H = cfg.orientation === 'landscape' ? Math.min(basePaper.w, basePaper.h) : Math.max(basePaper.w, basePaper.h);
-      const svg = new SvgRenderer(W, H);
-      const info = renderDrawingSheet(svg, currentModel, cfg);
+      pkPacket = pkMakePacket(currentModel, cfg);
+      let svgStr, info;
+      if (pkPacket) {
+        if (pkPage >= pkPacket.pages.length) pkPage = pkPacket.pages.length - 1;
+        const r = pkSvgFor(currentModel, pkPacket, pkPage);
+        svgStr = r.str; info = r.info;
+      } else {
+        pkPage = 0;
+        const svg = new SvgRenderer(W, H);
+        info = renderDrawingSheet(svg, currentModel, cfg);
+        svgStr = svg.buildString();
+      }
+      pkRenderBar();
       const previewEl = $id('cc-sheet-preview');
-      previewEl.innerHTML = svg.buildString();
+      previewEl.innerHTML = svgStr;
       const svgEl = previewEl.querySelector('svg');
       if (svgEl) {
         svgEl.style.width = '100%';
         svgEl.style.height = 'auto';
         svgEl.style.display = 'block';
       }
+      previewEl.querySelectorAll('.cc-pk-jump').forEach(el => {
+        el.addEventListener('click', () => pkGoTo(Number(el.getAttribute('data-jump'))));
+      });
       previewEl.style.aspectRatio = `${W} / ${H}`;
       const badge = $id('cc-sheet-scale-badge');
-      if (badge) badge.textContent = `Scale 1:${info.scaleDenom}${cfg.scale === 'auto' ? ' (Auto)' : ''} · ${cfg.paper.toUpperCase()}`;
+      if (badge) {
+        const pgTxt = pkPacket ? ` · Sheet ${pkPacket.pages[pkPage].label} of ${pkPacket.pages.length}: ${pkPacket.pages[pkPage].title}` : '';
+        badge.textContent = (info.scaleDenom ? `Scale 1:${info.scaleDenom}${cfg.scale === 'auto' ? ' (Auto)' : ''} · ` : '') + `${cfg.paper.toUpperCase()}${pgTxt}`;
+      }
     }
 
     function generatePdfBytes() {
       const m = gatherModelData(cfg.scope) || initialModel;
-      const basePaper = PAPER_SIZES[cfg.paper] || PAPER_SIZES.letter;
-      const W = cfg.orientation === 'landscape' ? Math.max(basePaper.w, basePaper.h) : Math.min(basePaper.w, basePaper.h);
-      const H = cfg.orientation === 'landscape' ? Math.min(basePaper.w, basePaper.h) : Math.max(basePaper.w, basePaper.h);
+      const { W, H } = pkPaper(cfg);
+      const packet = pkMakePacket(m, cfg);
+      if (packet) {
+        const rs = packet.pages.map((_, i) => { const pdf = new PdfRenderer(W, H); pkRenderPage(pdf, m, cfg, packet, i); return pdf; });
+        return pkMultiPagePdf(rs);
+      }
       const pdf = new PdfRenderer(W, H);
       renderDrawingSheet(pdf, m, cfg);
       return pdf.buildBytes();
@@ -1207,9 +2057,9 @@
 
     function generateSvgString() {
       const m = gatherModelData(cfg.scope) || initialModel;
-      const basePaper = PAPER_SIZES[cfg.paper] || PAPER_SIZES.letter;
-      const W = cfg.orientation === 'landscape' ? Math.max(basePaper.w, basePaper.h) : Math.min(basePaper.w, basePaper.h);
-      const H = cfg.orientation === 'landscape' ? Math.min(basePaper.w, basePaper.h) : Math.max(basePaper.w, basePaper.h);
+      const { W, H } = pkPaper(cfg);
+      const packet = pkMakePacket(m, cfg);
+      if (packet) return pkSvgFor(m, packet, Math.min(pkPage, packet.pages.length - 1)).str;
       const svg = new SvgRenderer(W, H);
       renderDrawingSheet(svg, m, cfg);
       return svg.buildString();
@@ -1347,7 +2197,7 @@
     window.addEventListener('keydown', onKey, true);
 
     // Expose programmatic test helper for automated verification
-    window.ChipCADSheets._lastGenerator = { generatePdfBytes, generateSvgString, refreshPreview };
+    window.ChipCADSheets._lastGenerator = { generatePdfBytes, generateSvgString, refreshPreview, packet: () => pkPacket, goTo: pkGoTo, page: () => pkPage, print: pkPrint, svgFor: (i) => { const m = gatherModelData(cfg.scope) || initialModel; const pk = pkMakePacket(m, cfg); return pk ? pkSvgFor(m, pk, i).str : null; } };
     refreshPreview();
   }
 
@@ -1643,9 +2493,12 @@
     PdfRenderer,
     SvgRenderer,
     renderDrawingSheet,
+    makePacket: pkMakePacket,
+    renderPacketPage: pkRenderPage,
   };
 
   function boot() {
+    pkInjectStyles();
     initSearchableSettings();
     initLiveViewMode();
 
