@@ -55,22 +55,30 @@
     return words[n] || String(n);
   }
 
-  // CC-146: keep sample cards and thumbnails at full size (cards use overflow:hidden, so grid rows
-  // would otherwise squash them) and let the grid scroll vertically under a fixed header.
+  // CC-151: compact 3-wide x 2-tall showcase. All cards (up to 6) fit with zero scrolling; thumbnails are
+  // tightly framed 16:10 presenter-mode renders.
   const LAYOUT_CSS = `
-.cc99-modal { max-height: min(88vh, calc(100vh - 24px)) !important; display: flex !important; flex-direction: column !important; overflow: hidden !important; }
-.cc99-head { flex: 0 0 auto !important; }
-.cc99-grid { flex: 1 1 auto !important; min-height: 0 !important; overflow-y: auto !important; overflow-x: hidden !important; grid-auto-rows: max-content !important; align-content: start !important; align-items: start !important; }
-.cc99-card { flex-shrink: 0 !important; min-height: max-content !important; height: auto !important; }
-.cc99-thumb { flex: 0 0 auto !important; flex-shrink: 0 !important; width: 100% !important; height: auto !important; aspect-ratio: 4 / 3 !important; min-height: 190px !important; }
+.cc99-backdrop { align-items: center !important; padding: 12px 0 !important; }
+.cc99-modal { width: min(1180px, calc(100vw - 32px)) !important; max-height: calc(100vh - 24px) !important; display: flex !important; flex-direction: column !important; overflow: hidden !important; }
+.cc99-head { flex: 0 0 auto !important; padding: 10px 16px 8px !important; }
+.cc99-sub { font-size: 12px !important; }
+.cc99-grid { flex: 1 1 auto !important; min-height: 0 !important; display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 12px !important; padding: 12px 14px 14px !important; overflow: hidden !important; grid-auto-rows: max-content !important; align-content: start !important; align-items: start !important; }
+@media (max-width: 760px) { .cc99-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; overflow-y: auto !important; } }
+.cc99-card { flex-shrink: 0 !important; min-height: 0 !important; height: auto !important; border-radius: 9px !important; }
+.cc99-thumb { flex: 0 0 auto !important; width: 100% !important; height: auto !important; min-height: 0 !important; aspect-ratio: 16 / 10 !important; max-height: clamp(120px, 25vh, 240px) !important; background: #f1f5f9 !important; }
 .cc99-thumb img { width: 100% !important; height: 100% !important; object-fit: contain !important; object-position: center !important; }
-.cc99-card-body { flex: 1 0 auto !important; }
+.cc99-card-body { flex: 0 0 auto !important; gap: 4px !important; padding: 8px 12px 10px !important; }
+.cc99-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.cc99-badge { font-size: 10px !important; padding: 2px 7px !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cc99-card-title { margin: 1px 0 0 !important; font-size: 14px !important; line-height: 1.25 !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cc99-card-sum { margin: 0 !important; font-size: 11.5px !important; line-height: 1.35 !important; display: -webkit-box !important; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden !important; min-height: calc(2 * 1.35 * 11.5px); }
+.cc99-card-top .cc99-open { flex: 0 0 auto; padding: 3px 10px !important; font-size: 12px !important; line-height: 1.3 !important; }
 .cc99-status { flex: 0 0 auto !important; }
 `;
   function installLayoutCss() {
-    if (document.getElementById('cc146-samples-layout')) return;
+    if (document.getElementById('cc151-samples-layout')) return;
     const st = document.createElement('style');
-    st.id = 'cc146-samples-layout';
+    st.id = 'cc151-samples-layout';
     st.textContent = LAYOUT_CSS;
     document.head.appendChild(st);
   }
@@ -95,12 +103,12 @@
 
   function cardHtml(s) {
     return '<article class="cc99-card" data-sample="' + esc(s.id) + '">' +
-      '<div class="cc99-thumb"><img src="/' + esc(s.thumb) + '" alt="' + esc(s.title) + ' preview" loading="lazy" draggable="false" /></div>' +
+      '<div class="cc99-thumb"><img src="/' + esc(s.thumb) + '?v=2" alt="' + esc(s.title) + ' preview" loading="lazy" draggable="false" /></div>' +
       '<div class="cc99-card-body">' +
-        '<span class="cc99-badge">' + esc(s.badge) + '</span>' +
-        '<h3 class="cc99-card-title">' + esc(s.title) + '</h3>' +
-        '<p class="cc99-card-sum">' + esc(s.summary) + '</p>' +
-        '<div class="cc99-card-foot"><button type="button" class="tb-btn chip-btn sp-primary cc99-open" data-sample-open="' + esc(s.id) + '">Open Sample</button></div>' +
+        '<div class="cc99-card-top"><span class="cc99-badge">' + esc(s.badge) + '</span>' +
+        '<button type="button" class="tb-btn chip-btn sp-primary cc99-open" data-sample-open="' + esc(s.id) + '">Open Sample</button></div>' +
+        '<h3 class="cc99-card-title" title="' + esc(s.title) + '">' + esc(s.title) + '</h3>' +
+        '<p class="cc99-card-sum" title="' + esc(s.summary) + '">' + esc(s.summary) + '</p>' +
       '</div>' +
     '</article>';
   }
