@@ -26,6 +26,7 @@
 
   function lock(fn) {
     const run = busy.then(fn, fn);
+    busy = run.catch(() => {});
     return run;
   }
 
@@ -162,8 +163,8 @@
     const host = H();
     if (host) host.prepareForSwitch();
     if (host) host.clearHierarchyCache();
-    let st = null;
-    if (t.project) {
+    let st = opts.state || null;
+    if (!st && !opts.skipLoad && t.project) {
       try { st = await loadProject(t.project); } catch (e) { toast('Could not switch project: ' + e.message, true); }
     }
     if (!st) st = await getState();
@@ -230,8 +231,8 @@
     return t && !t.file && t.untouched && partCount(t.project) === 0 && (!t.client || !(t.client.sketches || []).length);
   }
 
-  // Called after the backend already loaded an opened project (Open from folder / computer).
-  async function openedInBackend(filename, displayName) {
+  // Called after the backend already loaded an opened project (Open from folder / computer / sample).
+  async function openedInBackend(filename, displayName, loadedState) {
     const cur = active();
     const host = H();
     // The backend now holds the opened project; the scene may still carry the previous tab's client sketches.
@@ -240,20 +241,19 @@
     try { openedProj = await getProject(); } catch (_) {}
     const existing = filename ? tabs.find((t) => t !== cur && t.file === filename) : null;
     if (existing) {
-      // Already open in another tab: go back there (keep its unsaved edits), restore cur? cur currently holds opened project.
-      // Put cur back to what it was before opening.
-      const before = cur._beforeOpen;
-      if (before) { cur.project = before.project; cur.client = before.client || leftover; cur.camera = before.camera; }
-      delete cur._beforeOpen;
+      // Already open in another tab: go back there (keep its unsaved edits), restore cur.
+      const before = cur && cur._beforeOpen;
+      if (cur && before) { cur.project = before.project; cur.client = before.client || leftover; cur.camera = before.camera; }
+      if (cur) delete cur._beforeOpen;
       await showTab(existing);
       toast(stemOf(filename) + ' is already open');
       return;
     }
-    const before = cur._beforeOpen;
-    delete cur._beforeOpen;
-    const reusable = before && !before.file && before.untouched && partCount(before.project) === 0;
+    const before = cur && cur._beforeOpen;
+    if (cur) delete cur._beforeOpen;
+    const reusable = cur && before && !before.file && before.untouched && partCount(before.project) === 0;
     const nm = filename ? stemOf(filename) : (displayName || nextUntitled());
-    if (reusable || !before) {
+    if (cur && (reusable || !before)) {
       cur.file = filename || null;
       cur.name = nm;
       cur.project = openedProj;
@@ -262,15 +262,20 @@
       cur.savedSig = sigOf(openedProj);
       cur.client = null;
       cur.camera = null;
-      await showTab(cur, { fit: true });
+      await showTab(cur, { fit: true, skipLoad: true, state: loadedState || null });
+      await persistTab(cur);
     } else {
       // restore outgoing tab's stored state, put opened project in a new tab
-      cur.project = before.project;
-      cur.client = before.client || leftover;
-      cur.camera = before.camera;
+      if (cur && before) {
+        cur.project = before.project;
+        cur.client = before.client || leftover;
+        cur.camera = before.camera;
+        await persistTab(cur);
+      }
       const t = makeTab({ name: nm, file: filename || null, project: openedProj, untouched: false, savedSig: sigOf(openedProj) });
       tabs.push(t);
-      await showTab(t, { fit: true });
+      await showTab(t, { fit: true, skipLoad: true, state: loadedState || null });
+      await persistTab(t);
     }
   }
 
@@ -427,6 +432,7 @@
 
   function render() {
     if (!bar) return;
+    if (!active() && tabs.length) activeId = tabs[0].id;
     const a = active();
     const btn = bar.querySelector('.ps-btn');
     if (a && btn) {
@@ -632,7 +638,9 @@
       await rememberBeforeOpen();
       const res = await origFetch(input, init);
       if (res.ok) {
-        await lock(() => openedInBackend(filename));
+        let loadedState = null;
+        try { const d = await res.clone().json(); loadedState = d && d.state ? d.state : d; } catch (_) {}
+        await lock(() => openedInBackend(filename, null, loadedState));
       } else {
         const cur = active(); if (cur) delete cur._beforeOpen;
       }
@@ -645,7 +653,11 @@
       pendingLocalOpen = null;
       await rememberBeforeOpen();
       const res = await origFetch(input, init);
-      if (res.ok) await lock(() => openedInBackend(/\.json$/i.test(filename) ? filename : null, stemOf(filename)));
+      if (res.ok) {
+        let loadedState = null;
+        try { const d = await res.clone().json(); loadedState = d && d.state ? d.state : d; } catch (_) {}
+        await lock(() => openedInBackend(/\.json$/i.test(filename) ? filename : null, stemOf(filename), loadedState));
+      }
       else { const cur = active(); if (cur) delete cur._beforeOpen; }
       return res;
     }
@@ -731,6 +743,7 @@
     }
     const serverProj = await getProject().catch(() => null);
     const serverFile = await backendCurrentFile();
+    if (tabs.length > 0) { render(); return; }
     let meta = null;
     try { meta = JSON.parse(localStorage.getItem(LS_META) || 'null'); } catch (_) {}
     let restored = false;

@@ -43,13 +43,15 @@
   ];
 
   let modal = null;
+  let loadingId = null;
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   function toast(msg, err) { try { window.ChipCAD?.showToast?.(msg, !!err); } catch (_) {} }
 
-  function close() {
+  function close(force) {
+    if (loadingId && !force) return;
     if (modal) { modal.remove(); modal = null; }
     document.removeEventListener('keydown', onKey, true);
   }
@@ -106,10 +108,28 @@
     el.classList.toggle('error', !!isErr);
   }
 
+  function setLoadingUi(id) {
+    if (!modal) return;
+    modal.querySelectorAll('.cc99-open').forEach((b) => {
+      const isTarget = id && b.dataset.sampleOpen === id;
+      b.disabled = !!id;
+      b.textContent = isTarget ? 'Loading\u2026' : 'Open Sample';
+    });
+    modal.querySelectorAll('.cc99-card').forEach((c) => {
+      c.classList.toggle('cc99-loading', !!id && c.dataset.sample === id);
+      c.style.pointerEvents = id ? 'none' : '';
+    });
+    const xBtn = modal.querySelector('#cc99-close');
+    if (xBtn) xBtn.disabled = !!id;
+  }
+
   async function openSample(id) {
+    if (loadingId) return false;
     const s = SAMPLES.find((x) => x.id === id);
-    if (!s) return;
-    setStatus('Opening ' + s.title + '\u2026');
+    if (!s) return false;
+    loadingId = id;
+    setLoadingUi(id);
+    setStatus('Loading ' + s.title + '\u2026 (building 3D geometry)');
     try {
       const res = await fetch('/' + s.file, { cache: 'no-store' });
       if (!res.ok) throw new Error('Sample file not found (' + res.status + ')');
@@ -126,16 +146,18 @@
       const r = await fetch('/api/project/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj) });
       if (!r.ok) throw new Error('Could not load sample (' + r.status + ')');
       const st = await r.json();
-      close();
-      if (window.ChipCAD?.applyState) window.ChipCAD.applyState(st);
-      // Give tab handling a tick, then frame the model.
+      loadingId = null;
+      close(true);
+      if (!window.ChipCADTabs && window.ChipCAD?.applyState) window.ChipCAD.applyState(st);
       setTimeout(() => {
         try { window.ChipCAD?.smartFitView?.(); } catch (_) {}
         const n = (window.ChipCAD?.getState?.()?.parts || []).length;
         toast('Opened sample: ' + s.title + ' (' + n + ' parts)');
-      }, 250);
+      }, 150);
       return true;
     } catch (e) {
+      loadingId = null;
+      setLoadingUi(null);
       setStatus(String(e && e.message || e), true);
       return false;
     }
