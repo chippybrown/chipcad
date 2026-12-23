@@ -1657,6 +1657,9 @@ function openWoodworkHud() {
         <option value="dogbone">CNC Dogbone Reliefs</option>
         <option value="finger_joint">Finger / Box Joint</option>
         <option value="tab_slot">Tab &amp; Slot (Mortise/Tenon)</option>
+        <option value="dovetail">Through Dovetail</option>
+        <option value="half_blind_dovetail">Half-blind Dovetail</option>
+        <option value="sliding_dovetail">Sliding Dovetail</option>
       </select>
     </div>
     <div class="hud-row"><label class="hud-label">Part A</label><select id="v-ww-a" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>

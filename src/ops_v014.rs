@@ -1288,6 +1288,36 @@ impl AppState {
         corner_points: &[[f64; 3]],
     ) -> Result<Vec<String>, String> {
         match joint_type {
+            "dovetail" | "through_dovetail" | "half_blind_dovetail" | "sliding_dovetail" => {
+                let bid = part_b_id.ok_or_else(|| "Dovetail needs a mating board".to_string())?;
+                let mut opts = crate::dovetail::DovetailOpts::default();
+                opts.count = tooth_count.clamp(1, 16);
+                opts.bit_diameter = bit_diameter;
+                if joint_type == "half_blind_dovetail" {
+                    opts.variant = "half_blind".into();
+                } else if joint_type == "sliding_dovetail" {
+                    opts.variant = "sliding".into();
+                }
+                // CNC-realistic dovetails default to Chip's 14° / 1/2" bit when the bit is a dovetail size.
+                if bit_diameter >= 12.0 {
+                    opts.cnc = true;
+                    opts.bit_diameter = bit_diameter;
+                }
+                self.joinery(
+                    "dovetail",
+                    part_a_id,
+                    bid,
+                    clearance,
+                    tooth_depth,
+                    false,
+                    bit_diameter,
+                    tooth_count,
+                    None,
+                    &opts,
+                    false,
+                )?;
+                Ok(vec![part_a_id.to_string(), bid.to_string()])
+            }
             "dogbone" => {
                 let mut body = self.get_solid_body(part_a_id)?;
                 let m = measure(&body).map_err(|e| format!("Measure failed: {e:?}"))?;

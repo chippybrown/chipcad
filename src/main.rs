@@ -10,6 +10,7 @@ mod projects;
 mod skp;
 mod polypipe;
 mod joinery;
+mod dovetail;
 mod updater;
 
 use std::env;
@@ -649,6 +650,24 @@ struct JoineryReq {
     contact_axis: Option<usize>,
     #[serde(default)]
     preview: Option<bool>,
+    #[serde(default)]
+    variant: Option<String>,
+    #[serde(default)]
+    angle_deg: Option<f64>,
+    #[serde(default)]
+    angle: Option<String>,
+    #[serde(default)]
+    tail_count: Option<usize>,
+    #[serde(default)]
+    spacing: Option<f64>,
+    #[serde(default)]
+    half_pins: Option<bool>,
+    #[serde(default)]
+    cnc: Option<bool>,
+    #[serde(default)]
+    cutter_radius: Option<f64>,
+    #[serde(default)]
+    rough_bit_diameter: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1238,6 +1257,21 @@ fn handle_request(
                 body.bit_diameter.unwrap_or(6.35),
                 body.tab_count.unwrap_or(3),
                 body.contact_axis,
+                &{
+                    let cnc = body.cnc.unwrap_or(false);
+                    crate::joinery::dovetail_opts_from_request(
+                        body.variant.clone().unwrap_or_else(|| "through".into()),
+                        body.angle_deg.unwrap_or(0.0),
+                        body.angle.clone().unwrap_or_default(),
+                        body.tail_count.or(body.tab_count).unwrap_or(4),
+                        body.spacing.unwrap_or(0.0),
+                        body.half_pins.unwrap_or(true),
+                        cnc,
+                        body.bit_diameter.unwrap_or(if cnc { 12.7 } else { 6.35 }),
+                        body.rough_bit_diameter.unwrap_or(6.35),
+                        body.cutter_radius.unwrap_or(0.0),
+                    )
+                },
                 body.preview.unwrap_or(false),
             ) {
                 Ok(v) => json_ok(&v),
