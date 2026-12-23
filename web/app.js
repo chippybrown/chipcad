@@ -4389,6 +4389,9 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
     body.segments = sk.segments;
   }
   const before = appState ? appState.parts.length : 0;
+  if (sk.layerId && window.ChipCADLayers && window.ChipCADLayers.noteSketchLayer) {
+    window.ChipCADLayers.noteSketchLayer(sk.layerId);
+  }
   const ok = await apiCall('/api/sketch/extrude', { method: 'POST', body });
   if (ok) {
     ppBidirectional = false;
@@ -8457,7 +8460,11 @@ function rebuildScene() {
     const partMeshData = part.mesh || (isoCtx ? isoMeshCache.get(part.id) : null);
     if ((!partShown(part) && !isoCtx) || !partMeshData) continue;
     const rbMesh = window.ChipCADHistory ? window.ChipCADHistory.previewMeshFor(part.id) : null;
-    const m = rbMesh || partMeshData;
+    let m = rbMesh || partMeshData;
+    if (!rbMesh && window.ChipCADLayers && window.ChipCADLayers.filterMeshForPart) {
+      m = window.ChipCADLayers.filterMeshForPart(part.id, m) || m;
+    }
+    if (!m || !m.indices || m.indices.length < 3) continue;
     const geom = new THREE.BufferGeometry();
     const posArr = new Float32Array(m.positions);
     const normArr = new Float32Array(m.normals);
@@ -9364,8 +9371,9 @@ function hierHiddenByGroup(key) {
 }
 function partShown(part) {
   if (!part || !part.visible) return false;
-  if (!hier.hidden || !Object.keys(hier.hidden).length) return true;
-  return !hierHiddenByGroup(pk(part.id));
+  if (hier.hidden && Object.keys(hier.hidden).length && hierHiddenByGroup(pk(part.id))) return false;
+  if (window.ChipCADLayers && !window.ChipCADLayers.partLayerVisible(part.id)) return false;
+  return true;
 }
 function hierNodeShown(key) {
   if (hierHiddenByGroup(key)) return false;
@@ -10700,6 +10708,7 @@ function applyState(state, focusPartId = null) {
     upToLinks = appState.scene_meta.upToLinks.map(l => ({ ...l }));
   }
   hierLoadFromState();
+  if (window.ChipCADLayers && window.ChipCADLayers.onApplyState) window.ChipCADLayers.onApplyState(appState);
   if (window.ChipCADInteract) window.ChipCADInteract.syncFromState();
   if (focusPartId) {
     selectedPartId = focusPartId;
@@ -14904,6 +14913,7 @@ window.ChipCAD = {
   homeView: () => { try { snapView('home'); } catch (_) {} },
   syncFitButtonTitle,
   getSelectedFace: () => selectedFace,
+  getSelectedFaces: () => selectedFaces,
   getPartMeshEntry: (id) => partMeshes.get(id) || null,
   getPrefs: () => prefs,
   makePartMaterial: (part) => makePartMaterial(part),
@@ -14948,6 +14958,7 @@ window.ChipCAD = {
       planeOrigin, uAxis, vAxis, normal,
       targetPartId: faceCtx?.partId || null,
       points: pts,
+      layerId: faceCtx?.layerId || null,
     };
     drawnSketches.push(sk);
     renderDrawnSketches();
