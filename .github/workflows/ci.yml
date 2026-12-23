@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, preview/** ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -39,10 +39,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build Windows release binary
         run: cargo build --release --locked
+      - name: Stage Windows preview bundle
+        shell: bash
+        run: |
+          mkdir -p preview-windows
+          cp target/release/chipcad.exe preview-windows/chipcad.exe
+          cp -R web preview-windows/web
       - uses: actions/upload-artifact@v4
         with:
           name: chipcad-windows-x86_64
-          path: target/release/chipcad.exe
+          path: preview-windows/
+          if-no-files-found: error
       - name: Read version from Cargo.toml
         id: ver
         shell: bash
