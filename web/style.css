@@ -3744,7 +3744,7 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-del-badge.drop {
 }
 
 /* CC-163: viewport HUD placement rule - bottom of the 3D viewport stays clear; floating tool pop-ups dock upper-left. */
-.toast { top: 12px; bottom: auto; left: 12px; transform: none; }
+.toast { top: 12px; bottom: auto; left: 12px; transform: none; z-index: 50; }
 #cj-panel.cj-panel { position: fixed; }
 
 /* ==== CC-170: docked History Wheel & Build Wheel ==== */
@@ -3808,7 +3808,7 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc170-wheel { backgroun
 
 /* Rectangle kind toggle, face tool caddy, Push/Pull distance pill */
 .rect-hint-bar {
-  position: absolute; left: 50%; top: 10px; transform: translateX(-50%);
+  position: absolute; left: 50%; top: 52px; transform: translateX(-50%);
   z-index: 40; display: flex; align-items: center; gap: 6px;
   background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 999px; padding: 4px 8px; box-shadow: 0 6px 16px rgba(15,23,42,.16);

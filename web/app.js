@@ -4947,7 +4947,7 @@ function ppStickyHint(drag) {
   const st = ppWheelStepInfo(null).label;
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : '') +
-    ' — Scroll wheel ±' + st + ' or type distance (Shift ±' + fine + ' · Alt ±' + ppWheelStepInfo({ altKey: true }).label + ') • Enter to apply · Esc cancels';
+    ' — Drag arrows, hover the distance pill and scroll ±' + st + ', or type a distance • Enter to apply · Esc cancels';
 }
 
 function ppUpdateFromArrowDrag(e) {
@@ -5639,7 +5639,7 @@ function finalizeSketch(sk) {
   // (no extra click needed; wheel must not zoom the camera).
   const skTgt = getActivePpTarget();
   if (skTgt && skTgt.isSketch) ppStartWheelMode(skTgt, null);
-  else statusHintEl.textContent = 'Push/Pull: Scroll wheel or type distance • Enter to apply.';
+  else statusHintEl.textContent = 'Push/Pull: Drag the arrows, or type a distance in the pill • Enter to apply.';
 }
 
 // ---- Move (M) State ----
@@ -11352,7 +11352,7 @@ function setTool(tool) {
       refreshHighlights();
       ppStartWheelMode(tgt, null);
     } else {
-      statusHintEl.textContent = 'Push / Pull (P): Click any face, then scroll wheel or type distance • Enter to apply.';
+      statusHintEl.textContent = 'Push / Pull (P): Click any face, then drag the arrows or type a distance in the pill • Enter to apply.';
     }
   } else if (tool === 'move') {
     statusHintEl.textContent = 'Move (M): Click base point on a part, drag to snap (Arrow keys lock X/Y/Z, Ctrl = Copy).';
