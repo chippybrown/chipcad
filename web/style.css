@@ -968,6 +968,21 @@ body.vc-orbiting { user-select: none; }
 }
 .cad-pin-btn:hover { background: #e2e8f0; color: #334155; }
 .cad-pin-btn.pinned { color: #2563eb; background: #eff6ff; border-color: #bfdbfe; }
+.cad-dd-expand {
+  width: 22px; height: 26px; border: 0; background: transparent; color: #64748b;
+  cursor: pointer; flex-shrink: 0; font-size: 12px;
+}
+.cad-dd-variants {
+  display: flex; flex-wrap: wrap; gap: 4px;
+  padding: 2px 6px 8px 42px;
+}
+.cad-dd-variants.hidden { display: none; }
+.cad-dd-variant {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid #e2e8f0; background: #f8fafc; color: #0f172a;
+  border-radius: 999px; padding: 2px 7px; cursor: pointer; font-size: 11px;
+}
+.cad-dd-variant.active { background: #2563eb; border-color: #1d4ed8; color: #fff; }
 
 /* Dedicated Pinned Quick-Access Bar */
 .cad-pinned-bar {

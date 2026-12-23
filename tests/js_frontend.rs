@@ -26,6 +26,11 @@ fn zoom_aware_wheel_steps_pick_nice_increments() {
 }
 
 #[test]
+fn toolbar_families_and_pin_migration() {
+    run_node_test("web/toolbar-families.test.mjs");
+}
+
+#[test]
 fn stays_on_0_1_x() {
     let ver = env!("CARGO_PKG_VERSION");
     assert!(

@@ -1,13 +1,19 @@
 // ChipCAD v0.1.4 — Grouped Dropdown Flyout Toolbar & Per-Tool Pinning System
 import { iconSvg, iconCategory } from '/icons.js';
+import {
+  DEFAULT_PINNED as FAMILY_DEFAULT_PINNED,
+  TOOL_FAMILIES,
+  familyOf,
+  familyHead,
+  familyVariants,
+  migratePinnedTools,
+} from '/tool-families.js';
+
+export { TOOL_FAMILIES, familyOf, familyHead, familyVariants, migratePinnedTools };
 
 export const PIN_STORAGE_KEY = 'chipcad_pinned_tools';
 
-export const DEFAULT_PINNED = [
-  'select', 'line', 'rect', 'circle', 'arc',
-  'push_pull', 'offset', 'move', 'rotate', 'scale',
-  'tape', 'dim', 'eraser',
-];
+export const DEFAULT_PINNED = FAMILY_DEFAULT_PINNED;
 
 export const TOOL_GROUPS = [
   {
@@ -135,11 +141,29 @@ function loadPinnedTools() {
     if (raw) {
       const arr = JSON.parse(raw);
       if (Array.isArray(arr) && arr.length > 0) {
-        return arr.filter(id => TOOL_MAP.has(id));
+        const migrated = migratePinnedTools(arr, [...TOOL_MAP.keys()]);
+        if (Object.keys(migrated.variantPatch).length) {
+          const map = loadVariantMapSafe();
+          Object.assign(map, migrated.variantPatch);
+          try { localStorage.setItem('chipcad.toolVariants.v1', JSON.stringify(map)); } catch {}
+        }
+        if (JSON.stringify(migrated.pins) !== JSON.stringify(arr)) {
+          try { localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(migrated.pins)); } catch {}
+        }
+        return migrated.pins;
       }
     }
   } catch {}
   return [...DEFAULT_PINNED];
+}
+
+function loadVariantMapSafe() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('chipcad.toolVariants.v1') || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
 }
 
 function savePinnedTools() {
@@ -148,22 +172,31 @@ function savePinnedTools() {
   } catch {}
 }
 
+function refreshPinnedUi() {
+  renderToolbar();
+  renderLeftDock();
+  renderTopRibbon();
+}
+
 export function resetPinnedTools() {
   pinnedTools = [...DEFAULT_PINNED];
   savePinnedTools();
-  renderToolbar();
+  refreshPinnedUi();
 }
 
 export function togglePinTool(toolId) {
-  if (!TOOL_MAP.has(toolId)) return;
-  const idx = pinnedTools.indexOf(toolId);
-  if (idx >= 0) {
-    pinnedTools.splice(idx, 1);
-  } else {
-    pinnedTools.push(toolId);
-  }
+  if (!TOOL_MAP.has(toolId) && !TOOL_FAMILIES.some(f => f.id === toolId)) return;
+  const head = familyHead(toolId);
+  if (head !== toolId) saveVariantChoice(head, toolId);
+  const idx = pinnedTools.indexOf(head);
+  if (idx >= 0) pinnedTools.splice(idx, 1);
+  else pinnedTools.push(head);
   savePinnedTools();
-  renderToolbar();
+  refreshPinnedUi();
+}
+
+export function getPinnedTools() {
+  return pinnedTools.slice();
 }
 
 export function closeAllGroupDropdowns() {
@@ -216,7 +249,14 @@ export function renderToolbar() {
     }
     let curSection = null;
     let sectionList = list;
+    const renderedHeads = new Set();
     for (const t of g.tools) {
+      const head = familyHead(t.id);
+      if (head !== t.id || renderedHeads.has(head)) continue;
+      renderedHeads.add(head);
+      const fam = familyOf(head);
+      const shownId = rememberedTool(head, familyVariants(head));
+      const shown = TOOL_MAP.get(shownId) || t;
       if (t.section && t.section !== curSection) {
         curSection = t.section;
         const sec = document.createElement('div');
@@ -230,39 +270,85 @@ export function renderToolbar() {
           list.appendChild(sectionList);
         }
       }
-      const isPinned = pinnedTools.includes(t.id);
+      const isPinned = pinnedTools.includes(head);
+      const familyActive = fam ? fam.members.includes(currentTool) : currentTool === head;
       const row = document.createElement('div');
-      row.className = 'cad-dd-item' + (t.id === currentTool ? ' active' : '');
-      row.dataset.tool = t.id;
-      row.title = tip(t); // CC-69: live shortcut label
+      row.className = 'cad-dd-item' + (familyActive ? ' active' : '');
+      row.dataset.tool = shownId;
+      row.dataset.family = head;
+      row.title = tip(shown);
 
       const mainBtn = document.createElement('button');
       mainBtn.className = 'cad-dd-main';
       mainBtn.innerHTML = `
-        <span class="cad-dd-ico">${iconSvg(t.id, 18)}</span>
+        <span class="cad-dd-ico">${iconSvg(shownId, 18)}</span>
         <span class="cad-dd-text">
-          <span class="cad-dd-name">${t.name}${toolKey(t) ? ` <kbd class="cad-kbd">${toolKey(t)}</kbd>` : ''}</span>
-          <span class="cad-dd-desc">${t.desc}</span>
+          <span class="cad-dd-name">${fam ? fam.label : shown.name}${toolKey(shown) ? ` <kbd class="cad-kbd">${toolKey(shown)}</kbd>` : ''}</span>
+          <span class="cad-dd-desc">${shown.desc}</span>
         </span>
       `;
       mainBtn.onclick = (e) => {
         e.stopPropagation();
         closeAllGroupDropdowns();
-        window.ChipCAD?.setTool?.(t.id);
+        window.ChipCAD?.setTool?.(shownId);
       };
+
+      const variants = familyVariants(head);
+      if (variants.length) {
+        const expand = document.createElement('button');
+        expand.type = 'button';
+        expand.className = 'cad-dd-expand';
+        expand.title = 'Show ' + (fam ? fam.label : head) + ' variants';
+        expand.textContent = '▸';
+        expand.onclick = (e) => {
+          e.stopPropagation();
+          const strip = row.nextElementSibling;
+          if (strip && strip.classList.contains('cad-dd-variants')) {
+            strip.classList.toggle('hidden');
+            expand.textContent = strip.classList.contains('hidden') ? '▸' : '▾';
+          }
+        };
+        row.appendChild(mainBtn);
+        row.appendChild(expand);
+      } else {
+        row.appendChild(mainBtn);
+      }
 
       const pinBtn = document.createElement('button');
       pinBtn.className = 'cad-pin-btn' + (isPinned ? ' pinned' : '');
-      pinBtn.title = isPinned ? 'Unpin from quick bar' : 'Pin to quick bar';
+      pinBtn.title = isPinned ? 'Unpin from toolbar' : 'Pin to toolbar';
       pinBtn.innerHTML = iconSvg(isPinned ? 'pin_filled' : 'pin', 14);
       pinBtn.onclick = (e) => {
         e.stopPropagation();
-        togglePinTool(t.id);
+        togglePinTool(head);
       };
 
-      row.appendChild(mainBtn);
       row.appendChild(pinBtn);
       sectionList.appendChild(row);
+
+      if (variants.length) {
+        const strip = document.createElement('div');
+        strip.className = 'cad-dd-variants hidden';
+        for (const vid of [head, ...variants]) {
+          const vt = TOOL_MAP.get(vid);
+          if (!vt) continue;
+          const vb = document.createElement('button');
+          vb.type = 'button';
+          vb.className = 'cad-dd-variant' + (vid === currentTool ? ' active' : '');
+          vb.dataset.tool = vid;
+          vb.title = tip(vt);
+          vb.innerHTML = iconSvg(vid, 16) + '<span>' + vt.name + '</span>';
+          vb.onclick = (e) => {
+            e.stopPropagation();
+            saveVariantChoice(head, vid);
+            closeAllGroupDropdowns();
+            window.ChipCAD?.setTool?.(vid);
+            refreshPinnedUi();
+          };
+          strip.appendChild(vb);
+        }
+        sectionList.appendChild(strip);
+      }
     }
 
     panel.appendChild(list);
@@ -294,22 +380,8 @@ export function renderToolbar() {
     groupsHost.appendChild(wrap);
   }
 
-  // 2. Render Pinned Quick-Access Bar
+  // Pinned tools live on the left dock. Keep the old pinned bar empty/hidden.
   pinnedHost.innerHTML = '';
-  for (const tid of pinnedTools) {
-    const t = TOOL_MAP.get(tid);
-    if (!t) continue;
-    const btn = document.createElement('button');
-    btn.className = 'cad-pin-tool' + (tid === currentTool ? ' active' : '');
-    btn.dataset.tool = tid;
-    btn.title = tip(t);
-    btn.innerHTML = `<span class="cad-ico">${iconSvg(tid, 17)}</span><span class="cad-pin-lbl">${t.name.split(' ')[0]}</span>`;
-    btn.onclick = () => {
-      closeAllGroupDropdowns();
-      window.ChipCAD?.setTool?.(tid);
-    };
-    pinnedHost.appendChild(btn);
-  }
 }
 
 export function initToolbar() {
@@ -358,14 +430,14 @@ export const TOP_RIBBON = [
     { id: 'push_pull', featured: true, shortLabel: 'Push/Pull' }, { id: 'follow_me' }, { id: 'revolve' }, { id: 'loft' }, { id: 'text_tool' },
   ] },
   { label: 'Modify', tools: [
-    { id: 'fillet', variants: ['chamfer', 'sketch_fillet'] }, { id: 'chamfer' }, { id: 'shell' },
+    { id: 'fillet', variants: ['chamfer'] }, { id: 'shell' },
     { id: 'hole_wizard' }, { id: 'draft' }, { id: 'direct_face' }, { id: 'rib_emboss' }, { id: 'thread' },
   ] },
   { label: 'Cut', tools: [
     { id: 'boolean_combine' }, { id: 'split_body' },
   ] },
   { label: 'Transform', tools: [
-    { id: 'move' }, { id: 'rotate' }, { id: 'scale', variants: ['mirror_3d'] }, { id: 'mirror_3d' },
+    { id: 'move' }, { id: 'rotate' }, { id: 'scale', variants: ['mirror_3d'] },
     { id: 'pattern_3d' }, { id: 'align' }, { id: 'woodwork_joints' }, { id: 'assemblies' },
   ] },
   { label: 'Measure', tools: [
@@ -569,14 +641,18 @@ export function renderLeftDock() {
   dock.querySelectorAll('.cc-dock-tools').forEach(n => n.remove());
   const host = document.createElement('div');
   host.className = 'cc-dock-tools';
-  for (const item of LEFT_DOCK) {
-    if (item.sep) {
+  let lastGroup = null;
+  for (const pinId of pinnedTools) {
+    const head = familyHead(pinId);
+    const tool = TOOL_MAP.get(head);
+    if (!tool) continue;
+    if (lastGroup && tool.groupId !== lastGroup) {
       const s = document.createElement('div');
       s.className = 'cc-dock-sep';
       host.appendChild(s);
-      continue;
     }
-    host.appendChild(makeToolButton(item.id, 'cc-dock-btn', 22, item.variants));
+    lastGroup = tool.groupId;
+    host.appendChild(makeToolButton(head, 'cc-dock-btn', 22, familyVariants(head)));
   }
   dock.insertBefore(host, dock.firstChild);
   syncDockActive(cur);
@@ -585,7 +661,7 @@ export function renderLeftDock() {
 function syncDockActive(cur) {
   document.querySelectorAll('#cad-left-dock [data-tool], #cad-top-ribbon [data-tool], #cad-context-bar [data-tool]').forEach(el => {
     const family = el.dataset.family;
-    const members = family ? familyMembers(family, (LEFT_DOCK.find(x => x.id === family) || TOP_RIBBON.flatMap(g => g.tools).find(x => x.id === family) || {}).variants) : [el.dataset.tool];
+    const members = family ? familyMembers(family, familyVariants(family)) : [el.dataset.tool];
     el.classList.toggle('active', el.dataset.tool === cur || members.includes(cur));
   });
 }
