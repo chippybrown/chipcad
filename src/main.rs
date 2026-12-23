@@ -1117,8 +1117,11 @@ fn handle_request(
                 Err(e) => return json_err(400, e),
             };
             let mut st = state.lock().unwrap();
-            match st.polypipe(&body) {
-                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+            match st.polypipe_ids(&body) {
+                Ok(ids) => {
+                    let id = ids.first().cloned().unwrap_or_default();
+                    json_ok(&serde_json::json!({ "id": id, "ids": ids, "state": st.state_dto() }))
+                }
                 Err(e) => json_err(400, e),
             }
         }
