@@ -10,6 +10,36 @@ pub struct ImportedSketch2D {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radius: Option<f64>,
     pub closed: bool,
+    /// DXF group code 8 layer name, when the importer found one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+}
+
+fn sketch2d(
+    kind: &str,
+    points: Vec<[f64; 2]>,
+    center: Option<[f64; 2]>,
+    radius: Option<f64>,
+    closed: bool,
+    layer: Option<String>,
+) -> ImportedSketch2D {
+    ImportedSketch2D {
+        kind: kind.into(),
+        points,
+        center,
+        radius,
+        closed,
+        layer,
+    }
+}
+
+fn dxf_layer_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
 }
 
 /// Parse an ASCII DXF file (LINE, CIRCLE, ARC, LWPOLYLINE, POLYLINE) into 2D sketch loops.
@@ -27,7 +57,7 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
     }
 
     let mut shapes: Vec<ImportedSketch2D> = Vec::new();
-    let mut loose_lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    let mut loose_lines: Vec<(Option<String>, [f64; 2], [f64; 2])> = Vec::new();
     let mut idx = 0;
 
     while idx < pairs.len() {
@@ -37,8 +67,10 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
             match etype.as_str() {
                 "LINE" => {
                     let (mut x1, mut y1, mut x2, mut y2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                    let mut layer = None;
                     while idx < pairs.len() && pairs[idx].0 != 0 {
                         match pairs[idx].0 {
+                            8 => layer = dxf_layer_name(pairs[idx].1),
                             10 => x1 = pairs[idx].1.parse().unwrap_or(0.0),
                             20 => y1 = pairs[idx].1.parse().unwrap_or(0.0),
                             11 => x2 = pairs[idx].1.parse().unwrap_or(0.0),
@@ -48,13 +80,15 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         idx += 1;
                     }
                     if ((x2 - x1).hypot(y2 - y1)) > 1e-5 {
-                        loose_lines.push(([x1, y1], [x2, y2]));
+                        loose_lines.push((layer, [x1, y1], [x2, y2]));
                     }
                 }
                 "CIRCLE" => {
                     let (mut cx, mut cy, mut r) = (0.0, 0.0, 0.0);
+                    let mut layer = None;
                     while idx < pairs.len() && pairs[idx].0 != 0 {
                         match pairs[idx].0 {
+                            8 => layer = dxf_layer_name(pairs[idx].1),
                             10 => cx = pairs[idx].1.parse().unwrap_or(0.0),
                             20 => cy = pairs[idx].1.parse().unwrap_or(0.0),
                             40 => r = pairs[idx].1.parse().unwrap_or(0.0),
@@ -63,19 +97,15 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         idx += 1;
                     }
                     if r > 1e-4 {
-                        shapes.push(ImportedSketch2D {
-                            kind: "circle".into(),
-                            points: vec![],
-                            center: Some([cx, cy]),
-                            radius: Some(r),
-                            closed: true,
-                        });
+                        shapes.push(sketch2d("circle", vec![], Some([cx, cy]), Some(r), true, layer));
                     }
                 }
                 "ARC" => {
                     let (mut cx, mut cy, mut r, mut a0, mut a1) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                    let mut layer = None;
                     while idx < pairs.len() && pairs[idx].0 != 0 {
                         match pairs[idx].0 {
+                            8 => layer = dxf_layer_name(pairs[idx].1),
                             10 => cx = pairs[idx].1.parse().unwrap_or(0.0),
                             20 => cy = pairs[idx].1.parse().unwrap_or(0.0),
                             40 => r = pairs[idx].1.parse().unwrap_or(0.0),
@@ -93,6 +123,7 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                             let t0 = (a0 + sweep * (k as f64 / steps as f64)).to_radians();
                             let t1 = (a0 + sweep * ((k + 1) as f64 / steps as f64)).to_radians();
                             loose_lines.push((
+                                layer.clone(),
                                 [cx + r * t0.cos(), cy + r * t0.sin()],
                                 [cx + r * t1.cos(), cy + r * t1.sin()],
                             ));
@@ -103,8 +134,10 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                     let mut pts: Vec<[f64; 2]> = Vec::new();
                     let mut cur_x: Option<f64> = None;
                     let mut closed = false;
+                    let mut layer = None;
                     while idx < pairs.len() && pairs[idx].0 != 0 {
                         match pairs[idx].0 {
+                            8 => layer = dxf_layer_name(pairs[idx].1),
                             70 => {
                                 let flag: i32 = pairs[idx].1.parse().unwrap_or(0);
                                 closed = (flag & 1) != 0;
@@ -122,13 +155,7 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         idx += 1;
                     }
                     if pts.len() >= 3 {
-                        shapes.push(ImportedSketch2D {
-                            kind: "polygon".into(),
-                            points: pts,
-                            center: None,
-                            radius: None,
-                            closed: closed || true,
-                        });
+                        shapes.push(sketch2d("polygon", pts, None, None, closed || true, layer));
                     }
                 }
                 _ => {}
@@ -138,15 +165,16 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
         }
     }
 
-    for chain in chain_segments(loose_lines) {
-        if chain.len() >= 2 {
-            shapes.push(ImportedSketch2D {
-                kind: "polygon".into(),
-                points: chain,
-                center: None,
-                radius: None,
-                closed: true,
-            });
+    let mut by_layer: std::collections::BTreeMap<Option<String>, Vec<([f64; 2], [f64; 2])>> =
+        std::collections::BTreeMap::new();
+    for (layer, a, b) in loose_lines {
+        by_layer.entry(layer).or_default().push((a, b));
+    }
+    for (layer, segs) in by_layer {
+        for chain in chain_segments(segs) {
+            if chain.len() >= 2 {
+                shapes.push(sketch2d("polygon", chain, None, None, true, layer.clone()));
+            }
         }
     }
 
@@ -215,13 +243,14 @@ pub fn parse_svg(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         let w = svg_attr_f64(tag_body, "width").unwrap_or(0.0);
                         let h = svg_attr_f64(tag_body, "height").unwrap_or(0.0);
                         if w > 1e-4 && h > 1e-4 {
-                            shapes.push(ImportedSketch2D {
-                                kind: "polygon".into(),
-                                points: vec![[x, -y], [x + w, -y], [x + w, -(y + h)], [x, -(y + h)]],
-                                center: None,
-                                radius: None,
-                                closed: true,
-                            });
+                            shapes.push(sketch2d(
+                                "polygon",
+                                vec![[x, -y], [x + w, -y], [x + w, -(y + h)], [x, -(y + h)]],
+                                None,
+                                None,
+                                true,
+                                None,
+                            ));
                         }
                     }
                     "circle" => {
@@ -229,13 +258,7 @@ pub fn parse_svg(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         let cy = svg_attr_f64(tag_body, "cy").unwrap_or(0.0);
                         let r = svg_attr_f64(tag_body, "r").unwrap_or(0.0);
                         if r > 1e-4 {
-                            shapes.push(ImportedSketch2D {
-                                kind: "circle".into(),
-                                points: vec![],
-                                center: Some([cx, -cy]),
-                                radius: Some(r),
-                                closed: true,
-                            });
+                            shapes.push(sketch2d("circle", vec![], Some([cx, -cy]), Some(r), true, None));
                         }
                     }
                     "ellipse" => {
@@ -251,13 +274,7 @@ pub fn parse_svg(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                                     [cx + rx * a.cos(), -(cy + ry * a.sin())]
                                 })
                                 .collect();
-                            shapes.push(ImportedSketch2D {
-                                kind: "polygon".into(),
-                                points: pts,
-                                center: None,
-                                radius: None,
-                                closed: true,
-                            });
+                            shapes.push(sketch2d("polygon", pts, None, None, true, None));
                         }
                     }
                     "polygon" | "polyline" => {
@@ -268,13 +285,7 @@ pub fn parse_svg(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                                 pts.push([pair[0], -pair[1]]);
                             }
                             if pts.len() >= 3 {
-                                shapes.push(ImportedSketch2D {
-                                    kind: "polygon".into(),
-                                    points: pts,
-                                    center: None,
-                                    radius: None,
-                                    closed: tag_name == "polygon",
-                                });
+                                shapes.push(sketch2d("polygon", pts, None, None, tag_name == "polygon", None));
                             }
                         }
                     }
@@ -282,13 +293,7 @@ pub fn parse_svg(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         if let Some(d) = svg_attr_str(tag_body, "d") {
                             for pts in parse_svg_path(&d) {
                                 if pts.len() >= 3 {
-                                    shapes.push(ImportedSketch2D {
-                                        kind: "polygon".into(),
-                                        points: pts,
-                                        center: None,
-                                        radius: None,
-                                        closed: true,
-                                    });
+                                    shapes.push(sketch2d("polygon", pts, None, None, true, None));
                                 }
                             }
                         }
@@ -504,4 +509,36 @@ pub fn export_svg_segments(segments: &[([f64; 2], [f64; 2])], title: &str) -> St
     }
     out.push_str("  </g>\n</svg>\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dxf_import_keeps_entity_layers() {
+        let dxf = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nCIRCLE\n8\nHoles\n10\n0.0\n20\n0.0\n40\n5.0\n\
+0\nLWPOLYLINE\n8\nOutline\n70\n1\n10\n0.0\n20\n0.0\n10\n10.0\n20\n0.0\n10\n10.0\n20\n8.0\n10\n0.0\n20\n8.0\n\
+0\nLINE\n8\nCut\n10\n0.0\n20\n0.0\n11\n4.0\n21\n0.0\n\
+0\nLINE\n8\nCut\n10\n4.0\n20\n0.0\n11\n4.0\n21\n3.0\n\
+0\nLINE\n8\nCut\n10\n4.0\n20\n3.0\n11\n0.0\n21\n3.0\n\
+0\nLINE\n8\nCut\n10\n0.0\n20\n3.0\n11\n0.0\n21\n0.0\n\
+0\nENDSEC\n0\nEOF\n";
+        let shapes = parse_dxf(dxf).expect("layered DXF should parse");
+        let layers: Vec<_> = shapes.iter().filter_map(|s| s.layer.clone()).collect();
+        assert!(layers.iter().any(|l| l == "Holes"));
+        assert!(layers.iter().any(|l| l == "Outline"));
+        assert!(layers.iter().any(|l| l == "Cut"));
+        assert!(shapes.iter().any(|s| s.kind == "circle" && s.layer.as_deref() == Some("Holes")));
+    }
+
+    #[test]
+    fn dxf_without_layers_still_imports() {
+        let dxf = "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n1.0\n20\n2.0\n40\n3.0\n0\nENDSEC\n0\nEOF\n";
+        let shapes = parse_dxf(dxf).expect("plain DXF should parse");
+        assert_eq!(shapes.len(), 1);
+        assert!(shapes[0].layer.is_none());
+    }
 }
