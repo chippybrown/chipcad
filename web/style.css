@@ -3218,6 +3218,14 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .cc112-tree-btn:hover { 
 .pp-sec { border-top: 1px solid var(--border); padding: 5px 0 3px; }
 .pp-sec-h { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 3px; }
 .pp-path-info { font-size: 11px; margin-bottom: 4px; }
+.pp-path-hint { font-size: 10.5px; color: var(--muted); margin: -1px 0 5px; }
+.pp-path-count {
+  display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px;
+  font-size: 10px; font-weight: 700; letter-spacing: 0; text-transform: none;
+  background: var(--panel-alt); border: 1px solid var(--border); color: var(--muted); vertical-align: middle;
+}
+.pp-path-count.has-paths { background: var(--accent-soft); border-color: #93c5fd; color: var(--accent); }
+.pp-path-count.multi { background: #fef3c7; border-color: #f59e0b; color: #92400e; }
 .pp-samples, .pp-shapes, .pp-seg, .pp-row2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
 .pp-row2 { margin-bottom: 1px; }
 .pp-check-inline { margin: 0 0 0 auto !important; font-size: 11.5px; }
