@@ -1,4 +1,5 @@
-// ChipCAD v0.1.4 — All 31 Advanced Tools, HUDs, Parameters, Assemblies & 2D Shop Drawings
+// ChipCAD v0.1.4 — All 31 Advanced Tools, HUDs, Parameters, Parts & 2D Shop Drawings
+import { evalLengthMm, evalNumberOrNaN } from '/expr.js';
 
 let bridge = null;
 let v014Hud = null;
@@ -89,6 +90,7 @@ export function initV014(chipCadBridge) {
   v014Hud.id = 'hud-v014';
   v014Hud.className = 'float-hud v014-hud hidden';
   document.getElementById('viewport-wrap')?.appendChild(v014Hud);
+  window.addEventListener('wheel', onParametersHudWheel, { passive: false, capture: true });
 
   drawingModal = document.createElement('div');
   drawingModal.id = 'v014-drawing-modal';
@@ -138,35 +140,21 @@ function recomputeParams() {
 }
 
 export function evalParamExpressionSync(expr, extraVars = null) {
-  let s = String(expr || '').trim();
-  if (!s) return NaN;
   const vars = extraVars || {};
   if (!extraVars) {
     for (const p of v014Meta.parameters || []) {
       if (p.name && Number.isFinite(p.value)) vars[p.name] = p.value;
     }
   }
-  // Replace unit suffixes
-  s = s.replace(/(\d+(?:\.\d+)?)\s*"/g, '($1*25.4)');
-  s = s.replace(/(\d+(?:\.\d+)?)\s*in\b/gi, '($1*25.4)');
-  s = s.replace(/(\d+(?:\.\d+)?)\s*ft\b/gi, '($1*304.8)');
-  s = s.replace(/(\d+(?:\.\d+)?)\s*cm\b/gi, '($1*10)');
-  s = s.replace(/(\d+(?:\.\d+)?)\s*mm\b/gi, '($1)');
-  // Replace variable names (longest first)
-  const names = Object.keys(vars).sort((a, b) => b.length - a.length);
-  for (const name of names) {
-    const re = new RegExp(`\\b${name.replace(/[.*+?^$()|[\]\\]/g, '\\$&')}\\b`, 'g');
-    s = s.replace(re, `(${vars[name]})`);
-  }
-  s = s.replace(/\bpi\b/gi, String(Math.PI));
-  if (!/^[0-9.+\-*/()\s^]+$/.test(s)) return NaN;
-  s = s.replace(/\^/g, '**');
-  try {
-    const val = Function(`"use strict"; return (${s});`)();
-    return Number.isFinite(val) ? val : NaN;
-  } catch {
-    return NaN;
-  }
+  const units = (typeof window !== 'undefined' && window.ChipCAD?.getUnits?.()) || 'mm';
+  const r = evalLengthMm(expr, { units, vars });
+  return r.ok ? r.valueMm : NaN;
+}
+
+function parseHudNumber(id, fallback) {
+  const raw = document.getElementById(id)?.value;
+  const v = evalNumberOrNaN(raw);
+  return Number.isFinite(v) ? v : fallback;
 }
 
 function partOptionsHtml(selectedId = null, includeNone = false) {
@@ -184,6 +172,7 @@ function escapeHtml(s) {
 }
 
 function showHud(title, bodyHtml, onBind) {
+  v014Hud.classList.remove('v-par-open');
   v014Hud.innerHTML = `
     <div class="hud-title">
       <span>${title}</span>
@@ -258,7 +247,7 @@ function handleSetTool(tool) {
     'revolve', 'loft', 'shell', 'hole_wizard', 'woodwork_joints',
     'boolean_combine', 'split_body', 'rib_emboss', 'draft', 'thread',
     'mirror_3d', 'pattern_3d', 'direct_face', 'align', 'assemblies',
-    'protractor', 'text_tool', 'artwork_vcarve', 'construction_geom', 'mass_props',
+    'protractor', 'text_3d', 'artwork_vcarve', 'construction_geom', 'mass_props',
     'dxf_svg', 'mesh_slicer', 'parameters', 'drawings', 'sketch_heal', 'part_labels',
   ]);
   if (!V014_TOOLS.has(tool)) return false;
@@ -289,7 +278,7 @@ function handleSetTool(tool) {
     case 'align': openAlignHud(); break;
     case 'assemblies': openAssembliesHud(); break;
     case 'protractor': openProtractorHud(); break;
-    case 'text_tool': openTextHud(); break;
+    case 'text_3d': openTextHud(); break;
     case 'artwork_vcarve': openArtworkHud(); break;
     case 'construction_geom': openConstructionGeomHud(); break;
     case 'mass_props': openMassPropsHud(); break;
@@ -513,9 +502,9 @@ function openSketchPatternHud() {
     <div class="hud-row"><label class="hud-label">Mode</label>
       <select id="v-sp-mode" class="v-in"><option value="linear">Linear Grid</option><option value="circular">Circular Array</option></select>
     </div>
-    <div class="hud-row"><label class="hud-label">Count U / N</label><input id="v-sp-cx" type="number" class="v-in" value="3" min="1" max="12"/></div>
+    <div class="hud-row"><label class="hud-label">Count U / N</label><input id="v-sp-cx" type="text" inputmode="decimal" class="v-in" value="3" min="1" max="12"/></div>
     <div class="hud-row"><label class="hud-label">Spacing U</label><input id="v-sp-sx" class="v-in" value="30mm"/></div>
-    <div class="hud-row"><label class="hud-label">Count V</label><input id="v-sp-cy" type="number" class="v-in" value="2" min="1" max="12"/></div>
+    <div class="hud-row"><label class="hud-label">Count V</label><input id="v-sp-cy" type="text" inputmode="decimal" class="v-in" value="2" min="1" max="12"/></div>
     <div class="hud-row"><label class="hud-label">Spacing V</label><input id="v-sp-sy" class="v-in" value="30mm"/></div>
     <button id="v-sp-go" class="tb-btn primary full-btn">Generate Pattern</button>
   `, () => {
@@ -523,8 +512,8 @@ function openSketchPatternHud() {
       const sk = getLatestSketch();
       if (!sk) { bridge.showToast('Draw a 2D sketch first', true); return; }
       const mode = document.getElementById('v-sp-mode').value;
-      const cx = Math.max(1, parseInt(document.getElementById('v-sp-cx').value, 10) || 3);
-      const cy = Math.max(1, parseInt(document.getElementById('v-sp-cy').value, 10) || 1);
+      const cx = Math.max(1, Math.round(parseHudNumber('v-sp-cx', 3)));
+      const cy = Math.max(1, Math.round(parseHudNumber('v-sp-cy', 1)));
       const sx = bridge.parseLenMm(document.getElementById('v-sp-sx').value) || 30;
       const sy = bridge.parseLenMm(document.getElementById('v-sp-sy').value) || 30;
       const pts = bridge.sampleSketchOutlineUV(sk);
@@ -651,7 +640,7 @@ function openProjectIntersectHud() {
 function openRevolveHud() {
   bridge.setHint('Revolve: Revolve the active 2D sketch (or demo profile) around an axis.');
   showHud('Revolve (3D)', `
-    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-rev-ang" type="number" class="v-in" value="360" min="1" max="360"/></div>
+    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-rev-ang" type="text" inputmode="decimal" class="v-in" value="360" min="1" max="360"/></div>
     <div class="hud-row"><label class="hud-label">Axis</label>
       <select id="v-rev-ax" class="v-in"><option value="v">V Axis (Vertical)</option><option value="u">U Axis (Horizontal)</option></select>
     </div>
@@ -660,7 +649,7 @@ function openRevolveHud() {
     <button id="v-rev-demo" class="tb-btn chip-btn full-btn">Quick Turned Ring</button>
   `, () => {
     const runRevolve = async (useDemo) => {
-      const ang = parseFloat(document.getElementById('v-rev-ang').value) || 360;
+      const ang = parseHudNumber('v-rev-ang', 360);
       const ax = document.getElementById('v-rev-ax').value;
       const off = bridge.parseLenMm(document.getElementById('v-rev-off').value) || 0;
       let body;
@@ -1636,8 +1625,10 @@ async function placeHoleAt(face) {
   const dia = bridge.parseLenMm(document.getElementById('v-hw-dia')?.value) || 6.6;
   const dep = bridge.parseLenMm(document.getElementById('v-hw-dep')?.value) || 15;
   const thru = !!document.getElementById('v-hw-thru')?.checked;
-  const [cbDia, cbDep] = (document.getElementById('v-hw-cb')?.value || '11,6').split(',').map(v => parseFloat(v) || 0);
-  const [csDia, csAng] = (document.getElementById('v-hw-cs')?.value || '12.6,90').split(',').map(v => parseFloat(v) || 0);
+  const [cbDia, cbDep] = (document.getElementById('v-hw-cb')?.value || '11,6').split(',').map(v => { const mm = bridge.parseLenMm(v); return Number.isFinite(mm) ? mm : 0; });
+  const csParts = (document.getElementById('v-hw-cs')?.value || '12.6,90').split(',');
+  const csDia = Number.isFinite(bridge.parseLenMm(csParts[0])) ? bridge.parseLenMm(csParts[0]) : 0;
+  const csAng = Number.isFinite(evalNumberOrNaN(csParts[1])) ? evalNumberOrNaN(csParts[1]) : 0;
   const res = await bridge.apiCall(`/api/parts/${face.partId}/hole-wizard`, {
     method: 'POST',
     body: {
@@ -1667,7 +1658,7 @@ function openWoodworkHud() {
     <div class="hud-row"><label class="hud-label">Part A</label><select id="v-ww-a" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
     <div class="hud-row"><label class="hud-label">Mating Part B</label><select id="v-ww-b" class="v-in">${partOptionsHtml(null, true)}</select></div>
     <div class="hud-row"><label class="hud-label">Bit Dia</label><input id="v-ww-bit" class="v-in" value="0.25in"/></div>
-    <div class="hud-row"><label class="hud-label">Teeth / Tabs</label><input id="v-ww-n" type="number" class="v-in" value="5" min="1" max="24"/></div>
+    <div class="hud-row"><label class="hud-label">Teeth / Tabs</label><input id="v-ww-n" type="text" inputmode="decimal" class="v-in" value="5" min="1" max="24"/></div>
     <div class="hud-row"><label class="hud-label">Depth</label><input id="v-ww-d" class="v-in" value="19.05mm"/></div>
     <div class="hud-row"><label class="hud-label">Clearance</label><input id="v-ww-tol" class="v-in" value="0.15mm"/></div>
     <div class="hud-row"><label class="hud-label">Edge Axis</label>
@@ -1683,7 +1674,7 @@ function openWoodworkHud() {
           part_a_id: document.getElementById('v-ww-a').value,
           part_b_id: document.getElementById('v-ww-b').value || null,
           bit_diameter: bridge.parseLenMm(document.getElementById('v-ww-bit').value) || 6.35,
-          tooth_count: parseInt(document.getElementById('v-ww-n').value, 10) || 5,
+          tooth_count: Math.round(parseHudNumber('v-ww-n', 5)),
           tooth_depth: bridge.parseLenMm(document.getElementById('v-ww-d').value) || 19.05,
           clearance: bridge.parseLenMm(document.getElementById('v-ww-tol').value) || 0.15,
           edge_axis: document.getElementById('v-ww-ax').value,
@@ -1795,7 +1786,7 @@ function openDraftHud() {
     <div class="hud-row"><label class="hud-label">Pull Axis</label>
       <select id="v-dr-ax" class="v-in"><option value="z">Z (Vertical)</option><option value="x">X</option><option value="y">Y</option></select>
     </div>
-    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-dr-ang" type="number" class="v-in" value="5" step="0.5" min="0.5" max="45"/></div>
+    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-dr-ang" type="text" inputmode="decimal" class="v-in" value="5" step="0.5" min="0.5" max="45"/></div>
     <button id="v-dr-go" class="tb-btn primary full-btn">Apply Draft to Side Faces</button>
   `, () => {
     document.getElementById('v-dr-go').onclick = async () => {
@@ -1814,7 +1805,7 @@ function openDraftHud() {
           face_points: sidePts,
           neutral_origin: part.bbox_min,
           pull_dir: pull,
-          angle_deg: parseFloat(document.getElementById('v-dr-ang').value) || 5,
+          angle_deg: parseHudNumber('v-dr-ang', 5),
         },
       });
       if (res) bridge.showToast('Draft taper applied');
@@ -1839,7 +1830,9 @@ function openThreadHud() {
     document.getElementById('v-th-go').onclick = async () => {
       const pid = document.getElementById('v-th-part').value;
       const face = getActiveFaceOrTop(pid);
-      const [dia, pitch] = document.getElementById('v-th-dp').value.split(',').map(v => parseFloat(v) || 1);
+      const thParts = document.getElementById('v-th-dp').value.split(',');
+      const dia = Number.isFinite(bridge.parseLenMm(thParts[0])) ? bridge.parseLenMm(thParts[0]) : 1;
+      const pitch = Number.isFinite(evalNumberOrNaN(thParts[1])) ? evalNumberOrNaN(thParts[1]) : 1;
       const res = await bridge.apiCall(`/api/parts/${pid}/thread`, {
         method: 'POST',
         body: {
@@ -1892,11 +1885,11 @@ function openPattern3DHud() {
     <div class="hud-row"><label class="hud-label">Mode</label>
       <select id="v-p3-mode" class="v-in"><option value="linear">Linear Grid</option><option value="circular">Circular Polar</option><option value="path">Along Active Sketch Path</option></select>
     </div>
-    <div class="hud-row"><label class="hud-label">Count X / N</label><input id="v-p3-cx" type="number" class="v-in" value="3" min="1" max="20"/></div>
+    <div class="hud-row"><label class="hud-label">Count X / N</label><input id="v-p3-cx" type="text" inputmode="decimal" class="v-in" value="3" min="1" max="20"/></div>
     <div class="hud-row"><label class="hud-label">Space X</label><input id="v-p3-sx" class="v-in" value="120mm"/></div>
-    <div class="hud-row"><label class="hud-label">Count Y</label><input id="v-p3-cy" type="number" class="v-in" value="1" min="1" max="20"/></div>
+    <div class="hud-row"><label class="hud-label">Count Y</label><input id="v-p3-cy" type="text" inputmode="decimal" class="v-in" value="1" min="1" max="20"/></div>
     <div class="hud-row"><label class="hud-label">Space Y</label><input id="v-p3-sy" class="v-in" value="80mm"/></div>
-    <div class="hud-row"><label class="hud-label">Total Angle</label><input id="v-p3-ang" type="number" class="v-in" value="360"/></div>
+    <div class="hud-row"><label class="hud-label">Total Angle</label><input id="v-p3-ang" type="text" inputmode="decimal" class="v-in" value="360"/></div>
     <button id="v-p3-go" class="tb-btn primary full-btn">Create Pattern</button>
   `, () => {
     document.getElementById('v-p3-go').onclick = async () => {
@@ -1911,13 +1904,13 @@ function openPattern3DHud() {
         body: {
           part_id: document.getElementById('v-p3-part').value,
           mode,
-          count_x: parseInt(document.getElementById('v-p3-cx').value, 10) || 3,
+          count_x: Math.round(parseHudNumber('v-p3-cx', 3)),
           spacing_x: bridge.parseLenMm(document.getElementById('v-p3-sx').value) || 120,
-          count_y: parseInt(document.getElementById('v-p3-cy').value, 10) || 1,
+          count_y: Math.round(parseHudNumber('v-p3-cy', 1)),
           spacing_y: bridge.parseLenMm(document.getElementById('v-p3-sy').value) || 80,
           count_z: 1, spacing_z: 0,
           axis_origin: [0, 0, 0], axis_dir: [0, 0, 1],
-          total_angle_deg: parseFloat(document.getElementById('v-p3-ang').value) || 360,
+          total_angle_deg: parseHudNumber('v-p3-ang', 360),
           path_points: pathPts,
         },
       });
@@ -2035,12 +2028,12 @@ function openProtractorHud() {
   protractorPts = [];
   bridge.setHint('Protractor: Click pivot & reference point (or enter angle below) to place an angled construction guide.');
   showHud('Protractor Guide', `
-    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-pr-ang" type="number" class="v-in" value="45" step="0.5"/></div>
+    <div class="hud-row"><label class="hud-label">Angle (°)</label><input id="v-pr-ang" type="text" inputmode="decimal" class="v-in" value="45" step="0.5"/></div>
     <div class="hud-row"><label class="hud-label">Origin X,Y,Z</label><input id="v-pr-orig" class="v-in" value="0, 0, 0"/></div>
     <button id="v-pr-go" class="tb-btn primary full-btn">Place Angled Guide</button>
   `, () => {
     document.getElementById('v-pr-go').onclick = () => {
-      const ang = (parseFloat(document.getElementById('v-pr-ang').value) || 45) * Math.PI / 180;
+      const ang = parseHudNumber('v-pr-ang', 45) * Math.PI / 180;
       const o = document.getElementById('v-pr-orig').value.split(',').map(v => bridge.parseLenMm(v) || 0);
       bridge.addConstructionGuide([o[0] || 0, o[1] || 0, o[2] || 0], [Math.cos(ang), Math.sin(ang), 0], `${(ang * 180 / Math.PI).toFixed(1)}°`);
       bridge.showToast('Placed angled protractor guide');
@@ -2050,42 +2043,34 @@ function openProtractorHud() {
 
 // ---- 25. TEXT / 2D LABEL / 3D TEXT ----
 function openTextHud() {
-  bridge.setHint('Text: Place a viewport callout label or extrude real solid text.');
-  showHud('Text & 3D Text', `
-    <div class="hud-row"><label class="hud-label">Mode</label>
-      <select id="v-tx-mode" class="v-in"><option value="3d">3D Extruded Solid Text</option><option value="2d">2D Viewport Callout Label</option></select>
-    </div>
+  bridge.setHint('3D Text: Set the letters, height, and depth, then click a face or point to place extruded solid text.');
+  showHud('3D Text', `
     <div class="hud-row"><label class="hud-label">Text</label><input id="v-tx-str" class="v-in" value="CHIPCAD"/></div>
     <div class="hud-row"><label class="hud-label">Height</label><input id="v-tx-h" class="v-in" value="18mm"/></div>
     <div class="hud-row"><label class="hud-label">Depth</label><input id="v-tx-d" class="v-in" value="4mm"/></div>
     <div class="hud-row"><label class="hud-label">Origin X,Y,Z</label><input id="v-tx-orig" class="v-in" value="10, 20, 20"/></div>
-    <button id="v-tx-go" class="tb-btn primary full-btn">Place Text</button>
+    <button id="v-tx-go" class="tb-btn primary full-btn">Place 3D Text</button>
   `, () => {
-    document.getElementById('v-tx-go').onclick = async () => {
-      const mode = document.getElementById('v-tx-mode').value;
-      const text = document.getElementById('v-tx-str').value.trim();
-      if (!text) return;
-      const o = document.getElementById('v-tx-orig').value.split(',').map(v => bridge.parseLenMm(v) || 0);
-      const origin = [o[0] || 0, o[1] || 0, o[2] || 0];
-      if (mode === '2d') {
-        v014Meta.labels2d.push({ id: 'lbl_' + Date.now(), text, point: origin });
-        saveV014Meta();
-        sync2DLabels();
-        bridge.showToast('Added 2D viewport callout label');
-      } else {
-        const res = await bridge.apiCall('/api/parts/text3d', {
-          method: 'POST',
-          body: {
-            text,
-            height: bridge.parseLenMm(document.getElementById('v-tx-h').value) || 18,
-            depth: bridge.parseLenMm(document.getElementById('v-tx-d').value) || 4,
-            origin, u_axis: [1, 0, 0], v_axis: [0, 1, 0], normal: [0, 0, 1],
-          },
-        });
-        if (res) bridge.showToast('Created 3D extruded text solid');
-      }
-    };
+    document.getElementById('v-tx-go').onclick = () => place3DText();
   });
+}
+
+async function place3DText(originOverride) {
+  const textEl = document.getElementById('v-tx-str');
+  const text = (textEl && textEl.value || '').trim();
+  if (!text) return;
+  const o = originOverride || (document.getElementById('v-tx-orig')?.value || '0,0,0').split(',').map(v => bridge.parseLenMm(v) || 0);
+  const origin = [o[0] || 0, o[1] || 0, o[2] || 0];
+  const res = await bridge.apiCall('/api/parts/text3d', {
+    method: 'POST',
+    body: {
+      text,
+      height: bridge.parseLenMm(document.getElementById('v-tx-h')?.value) || 18,
+      depth: bridge.parseLenMm(document.getElementById('v-tx-d')?.value) || 4,
+      origin, u_axis: [1, 0, 0], v_axis: [0, 1, 0], normal: [0, 0, 1],
+    },
+  });
+  if (res) bridge.showToast('Created 3D extruded text solid');
 }
 
 // ---- 26. CONSTRUCTION GEOMETRY (Planes, Axes, Points) ----
@@ -2181,7 +2166,7 @@ function openMassPropsHud() {
     <div id="v-mp-out" class="v-list" style="max-height:240px;overflow-y:auto"></div>
   `, () => {
     const run = async () => {
-      const d = parseFloat(document.getElementById('v-mp-mat').value) || 0.7;
+      const d = parseHudNumber('v-mp-mat', 0.7);
       const rep = await bridge.apiCall('/api/measure/mass', {
         method: 'POST',
         body: { part_ids: [], density_g_cm3: d, check_interference: true },
@@ -2326,47 +2311,320 @@ function openMeshSlicerHud() {
 }
 
 // ---- 30. PARAMETERS & CONFIGURATIONS ----
+function optionalParamNumber(v) {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function paramSliderSpec(p) {
+  return {
+    min: optionalParamNumber(p?.min),
+    max: optionalParamNumber(p?.max),
+    step: (() => {
+      const s = optionalParamNumber(p?.step);
+      return s != null && s > 0 ? s : null;
+    })(),
+  };
+}
+
+function resolvedSliderRange(p) {
+  const spec = paramSliderSpec(p);
+  const v = Number.isFinite(p?.value) ? p.value : 0;
+  let lo = spec.min != null ? spec.min : (v < 0 ? v * 2 : 0);
+  let hi = spec.max != null ? spec.max : Math.max(Math.abs(v) * 2, lo + 10, v + 1);
+  if (hi <= lo) hi = lo + (spec.step || 1);
+  if (v < lo) lo = v;
+  if (v > hi) hi = v;
+  return { min: lo, max: hi, step: spec.step };
+}
+
+function defaultSliderStep(p) {
+  const spec = paramSliderSpec(p);
+  if (spec.step) return spec.step;
+  const a = Math.abs(Number(p?.value) || 0);
+  return a > 0 && a < 2 ? 0.1 : 1;
+}
+
+function snapParamValue(mm, p) {
+  const spec = paramSliderSpec(p);
+  let v = mm;
+  if (!Number.isFinite(v)) return v;
+  if (spec.min != null && v < spec.min) v = spec.min;
+  if (spec.max != null && v > spec.max) v = spec.max;
+  if (spec.step) {
+    const origin = spec.min != null ? spec.min : 0;
+    v = origin + Math.round((v - origin) / spec.step) * spec.step;
+    if (spec.min != null && v < spec.min) v = spec.min;
+    if (spec.max != null && v > spec.max) v = spec.max;
+  }
+  return v;
+}
+
+function parseOptionalParamMm(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { empty: true, value: null };
+  const v = evalParamExpressionSync(s);
+  if (Number.isFinite(v)) return { empty: false, value: v };
+  const n = bridge?.parseLenMm?.(s);
+  if (Number.isFinite(n)) return { empty: false, value: n };
+  return { empty: false, value: NaN };
+}
+
+function formatOptionalParamMm(v) {
+  const n = optionalParamNumber(v);
+  if (n == null) return '';
+  return bridge?.fmtLen ? bridge.fmtLen(n) : String(n);
+}
+
+function writeParamMm(p, mm) {
+  p.value = mm;
+  p.expr = String(Number(mm.toFixed(6))) + 'mm';
+}
+
+function roundSliderNum(n) {
+  return Number(Number(n).toFixed(6));
+}
+
+function refreshParamCard(card, p) {
+  if (!card || !p) return;
+  const range = resolvedSliderRange(p);
+  const slider = card.querySelector('.v-par-slider');
+  const valueEl = card.querySelector('.v-par-value');
+  const exprEl = card.querySelector('.v-par-edit');
+  if (slider) {
+    slider.min = String(roundSliderNum(range.min));
+    slider.max = String(roundSliderNum(range.max));
+    slider.step = String(roundSliderNum(range.step || defaultSliderStep(p)));
+    slider.value = String(roundSliderNum(p.value || 0));
+  }
+  if (valueEl) valueEl.textContent = bridge.fmtLen(p.value || 0);
+  if (exprEl && document.activeElement !== exprEl) exprEl.value = p.expr || '';
+}
+
+let refreshParametersHud = null;
+
+let paramWheelCommitTimer = 0;
+let paramSliderDrag = null;
+
+async function ensureParamLive() {
+  const api = window.ChipCADParametric;
+  if (!api?.beginLiveEdit) return false;
+  if (api.liveEditActive?.()) return true;
+  return await api.beginLiveEdit();
+}
+
+function previewParamLive(p) {
+  window.ChipCADParametric?.previewParameters?.({ [p.name]: p.value }, { toast: false });
+}
+
+async function commitParamLive() {
+  if (paramWheelCommitTimer) {
+    clearTimeout(paramWheelCommitTimer);
+    paramWheelCommitTimer = 0;
+  }
+  await window.ChipCADParametric?.commitLiveEdit?.({ toast: false });
+}
+
+function scheduleWheelCommit() {
+  if (paramWheelCommitTimer) clearTimeout(paramWheelCommitTimer);
+  paramWheelCommitTimer = setTimeout(() => {
+    paramWheelCommitTimer = 0;
+    commitParamLive().then(() => {
+      saveV014Meta();
+      if (typeof refreshParametersHud === 'function') refreshParametersHud();
+    });
+  }, 280);
+}
+
+function nudgeParamFromWheel(p, card, e) {
+  const step = defaultSliderStep(p) * (e.shiftKey ? 0.1 : (e.ctrlKey || e.altKey) ? 10 : 1);
+  const dir = e.deltaY < 0 ? 1 : -1;
+  const next = snapParamValue((Number(p.value) || 0) + dir * step, p);
+  if (Math.abs(next - (Number(p.value) || 0)) < 1e-9) return;
+  writeParamMm(p, next);
+  refreshParamCard(card, p);
+  ensureParamLive().then((ok) => {
+    if (!ok) return;
+    previewParamLive(p);
+    scheduleWheelCommit();
+  });
+}
+
+function forwardViewportZoom(e) {
+  const canvas = bridge?.renderer?.domElement || document.querySelector('#viewport canvas');
+  if (!canvas) return;
+  canvas.dispatchEvent(new WheelEvent('wheel', {
+    deltaX: e.deltaX,
+    deltaY: e.deltaY,
+    deltaZ: e.deltaZ,
+    deltaMode: e.deltaMode,
+    clientX: e.clientX,
+    clientY: e.clientY,
+    screenX: e.screenX,
+    screenY: e.screenY,
+    ctrlKey: e.ctrlKey,
+    shiftKey: e.shiftKey,
+    altKey: e.altKey,
+    metaKey: e.metaKey,
+    bubbles: true,
+    cancelable: true,
+  }));
+}
+
+function onParametersHudWheel(e) {
+  if (!v014Hud || v014Hud.classList.contains('hidden')) return;
+  if (!v014Hud.querySelector('#v-par-list')) return;
+  const t = e.target;
+  if (!(t instanceof Element) || !v014Hud.contains(t)) return;
+  const hit = t.closest('.v-par-slider, .v-par-value');
+  if (hit) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const card = hit.closest('.v-par-card');
+    const idx = Number(card?.dataset.idx);
+    const p = v014Meta.parameters?.[idx];
+    if (p) nudgeParamFromWheel(p, card, e);
+    return;
+  }
+  const ae = document.activeElement;
+  if (ae && v014Hud.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT' || ae.tagName === 'TEXTAREA')) {
+    return;
+  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  forwardViewportZoom(e);
+}
+
 function openParametersHud() {
-  bridge.setHint('Parameters & Configs: Define named variables usable in any dimension or VCB input (e.g. width / 2 - thickness).');
+  bridge.setHint('Parameters & Configs: Drag a slider to resize the model live. Set optional min, max, and step. Hover a slider or value and roll the wheel to nudge it.');
   showHud('Parameters & Configurations', `
     <div class="hud-row"><label class="hud-label">Config</label>
       <select id="v-cfg-sel" class="v-in"></select>
     </div>
-    <div id="v-par-list" class="v-list" style="max-height:180px;overflow-y:auto"></div>
+    <div id="v-par-list" class="v-list v-par-list"></div>
     <div class="hud-row">
       <input id="v-par-name" class="v-in" placeholder="name" style="width:80px"/>
       <input id="v-par-expr" class="v-in" placeholder="e.g. width/2" style="flex:1"/>
       <button id="v-par-add" class="tb-btn primary">+</button>
     </div>
   `, () => {
+    v014Hud.classList.add('v-par-open');
     const cfgSel = document.getElementById('v-cfg-sel');
     const renderAll = () => {
+      refreshParametersHud = renderAll;
       recomputeParams();
       cfgSel.innerHTML = (v014Meta.configurations || []).map(c =>
         `<option value="${escapeHtml(c.name)}"${c.name === v014Meta.activeConfig ? ' selected' : ''}>${escapeHtml(c.name)}</option>`
       ).join('');
       const el = document.getElementById('v-par-list');
-      el.innerHTML = (v014Meta.parameters || []).map((p, idx) => `
-        <div class="v-list-row">
-          <strong style="min-width:66px">${escapeHtml(p.name)}</strong>
-          <input class="v-in v-par-edit" data-idx="${idx}" value="${escapeHtml(p.expr)}" style="flex:1;padding:2px 5px"/>
-          <span style="font-size:11px;color:#64748b;min-width:52px;text-align:right">${bridge.fmtLen(p.value || 0)}</span>
-          <button class="mini-x" data-idx="${idx}">×</button>
-        </div>
-      `).join('');
+      el.innerHTML = (v014Meta.parameters || []).map((p, idx) => {
+        const range = resolvedSliderRange(p);
+        const step = range.step || defaultSliderStep(p);
+        return `
+        <div class="v-par-card" data-idx="${idx}">
+          <div class="v-list-row">
+            <strong class="v-par-name">${escapeHtml(p.name)}</strong>
+            <input class="v-in v-par-edit" data-idx="${idx}" value="${escapeHtml(p.expr)}" />
+            <span class="v-par-value" data-idx="${idx}" title="Hover and roll the wheel to change this value">${bridge.fmtLen(p.value || 0)}</span>
+            <button class="mini-x" data-idx="${idx}">×</button>
+          </div>
+          <input class="v-par-slider" data-idx="${idx}" type="range" min="${roundSliderNum(range.min)}" max="${roundSliderNum(range.max)}" step="${roundSliderNum(step)}" value="${roundSliderNum(Number(p.value) || 0)}" title="Drag to change ${escapeHtml(p.name)}" />
+          <div class="v-par-limits">
+            <label>min <input class="v-in v-par-min" data-idx="${idx}" value="${escapeHtml(formatOptionalParamMm(p.min))}" placeholder="optional" /></label>
+            <label>max <input class="v-in v-par-max" data-idx="${idx}" value="${escapeHtml(formatOptionalParamMm(p.max))}" placeholder="optional" /></label>
+            <label>step <input class="v-in v-par-step" data-idx="${idx}" value="${escapeHtml(formatOptionalParamMm(p.step))}" placeholder="optional" /></label>
+          </div>
+        </div>`;
+      }).join('');
       el.querySelectorAll('.v-par-edit').forEach(inp => {
-        inp.onchange = () => {
+        const applyParam = () => {
+          const val = evalParamExpressionSync(inp.value);
+          if (!Number.isFinite(val)) {
+            window.ChipCADExpr?.showExprHint?.(inp, 'Invalid expression');
+            return;
+          }
+          window.ChipCADExpr?.clearExprHint?.(inp);
           v014Meta.parameters[Number(inp.dataset.idx)].expr = inp.value;
           saveV014Meta();
           renderAll();
           window.ChipCADParametric?.onParametersEdited?.();
         };
+        inp.onchange = applyParam;
+        inp.onkeydown = (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); applyParam(); }
+          else if (e.key === 'Escape') { e.preventDefault(); inp.value = inp.dataset.exprOrig ?? inp.value; window.ChipCADExpr?.clearExprHint?.(inp); }
+        };
+      });
+      const bindLimit = (sel, key) => {
+        el.querySelectorAll(sel).forEach(inp => {
+          inp.addEventListener('focus', () => inp.select());
+          inp.onchange = () => {
+            const p = v014Meta.parameters[Number(inp.dataset.idx)];
+            const parsed = parseOptionalParamMm(inp.value);
+            if (!parsed.empty && !Number.isFinite(parsed.value)) {
+              bridge.showToast('Invalid ' + key + ' value', true);
+              renderAll();
+              return;
+            }
+            if (parsed.empty) delete p[key];
+            else p[key] = parsed.value;
+            if (key === 'step' && p.step != null && !(p.step > 0)) {
+              delete p.step;
+              bridge.showToast('Step must be greater than zero', true);
+            }
+            saveV014Meta();
+            renderAll();
+          };
+        });
+      };
+      bindLimit('.v-par-min', 'min');
+      bindLimit('.v-par-max', 'max');
+      bindLimit('.v-par-step', 'step');
+      el.querySelectorAll('.v-par-slider').forEach(slider => {
+        const idx = Number(slider.dataset.idx);
+        const card = slider.closest('.v-par-card');
+        slider.addEventListener('pointerdown', async (ev) => {
+          ev.stopPropagation();
+          const p = v014Meta.parameters[idx];
+          paramSliderDrag = { idx, name: p?.name, start: p?.value };
+          await ensureParamLive();
+        });
+        slider.addEventListener('input', async () => {
+          const p = v014Meta.parameters[idx];
+          if (!p) return;
+          if (!window.ChipCADParametric?.liveEditActive?.()) await ensureParamLive();
+          const mm = snapParamValue(Number(slider.value), p);
+          writeParamMm(p, mm);
+          refreshParamCard(card, p);
+          previewParamLive(p);
+        });
+        const finishDrag = async () => {
+          if (!paramSliderDrag || paramSliderDrag.idx !== idx) return;
+          paramSliderDrag = null;
+          await commitParamLive();
+          saveV014Meta();
+          renderAll();
+        };
+        slider.addEventListener('pointerup', finishDrag);
+        slider.addEventListener('pointercancel', finishDrag);
+        slider.addEventListener('change', async () => {
+          if (paramSliderDrag && paramSliderDrag.idx === idx) { await finishDrag(); return; }
+          if (window.ChipCADParametric?.liveEditActive?.()) {
+            await commitParamLive();
+            saveV014Meta();
+            renderAll();
+          }
+        });
       });
       el.querySelectorAll('.mini-x').forEach(b => {
         b.onclick = () => { v014Meta.parameters.splice(Number(b.dataset.idx), 1); saveV014Meta(); renderAll(); window.ChipCADParametric?.onParametersEdited?.(); };
       });
     };
-    cfgSel.onchange = () => {
+    cfgSel.onchange = async () => {
+      if (window.ChipCADParametric?.liveEditActive?.()) {
+        await commitParamLive();
+      }
       v014Meta.activeConfig = cfgSel.value;
       const cfg = v014Meta.configurations.find(c => c.name === cfgSel.value);
       if (cfg?.overrides) {
@@ -2380,12 +2638,17 @@ function openParametersHud() {
       bridge.showToast(`Switched configuration to ${cfgSel.value}`);
       window.ChipCADParametric?.onParametersEdited?.();
     };
-    document.getElementById('v-par-add').onclick = () => {
+    const addParam = () => {
       const name = document.getElementById('v-par-name').value.trim().replace(/[^a-zA-Z0-9_]/g, '');
       const expr = document.getElementById('v-par-expr').value.trim();
       if (!name || !expr) return;
       const val = evalParamExpressionSync(expr);
-      if (!Number.isFinite(val)) { bridge.showToast('Invalid parameter expression', true); return; }
+      if (!Number.isFinite(val)) {
+        const exprInp = document.getElementById('v-par-expr');
+        window.ChipCADExpr?.showExprHint?.(exprInp, 'Invalid expression');
+        bridge.showToast('Invalid parameter expression', true);
+        return;
+      }
       v014Meta.parameters.push({ name, expr, value: val });
       setTimeout(() => window.ChipCADParametric?.onParametersEdited?.(), 0);
       document.getElementById('v-par-name').value = '';
@@ -2393,8 +2656,55 @@ function openParametersHud() {
       saveV014Meta();
       renderAll();
     };
+    document.getElementById('v-par-add').onclick = addParam;
+    const addOnEnter = (e) => { if (e.key === 'Enter') { e.preventDefault(); addParam(); } };
+    document.getElementById('v-par-name').addEventListener('keydown', addOnEnter);
+    document.getElementById('v-par-expr').addEventListener('keydown', addOnEnter);
     renderAll();
   });
+}
+
+function shopDrawingProject(pt, viewName) {
+  const p = Array.isArray(pt) ? pt : [0, 0, 0];
+  const name = String(viewName || '');
+  if (name.indexOf('Front') === 0) return [p[0], p[2]];
+  if (name.indexOf('Right') === 0) return [p[1], p[2]];
+  if (name.indexOf('Iso') === 0) {
+    const c30 = 0.8660254037844386, s30 = 0.5;
+    return [(p[0] - p[1]) * c30, (p[0] + p[1]) * s30 * 0.5 + p[2] * 0.8660254];
+  }
+  return [p[0], p[1]];
+}
+
+function shopDrawingLabels(box, ox, oy, sc) {
+  const list = (window.ChipCADTextLabels && window.ChipCADTextLabels.getLabels)
+    ? window.ChipCADTextLabels.getLabels()
+    : [];
+  if (!list.length) return '';
+  let out = '';
+  let screenSlot = 0;
+  for (const lab of list) {
+    if (!lab || !lab.text) continue;
+    const screenOnly = lab.kind === 'screen' || lab.leader === false;
+    if (screenOnly && String(box.view.name || '').indexOf('Top') !== 0) continue;
+    const uv = shopDrawingProject(lab.anchor, box.view.name);
+    const ax = ox + (uv[0] - box.view.min_x) * sc;
+    const ay = oy + (box.view.height - (uv[1] - box.view.min_y)) * sc;
+    let tx = screenOnly ? (box.x + 12) : (ax + 18);
+    let ty = screenOnly ? (box.y + 36 + screenSlot * 14) : (ay - 16);
+    if (screenOnly) screenSlot += 1;
+    tx = Math.max(box.x + 8, Math.min(tx, box.x + box.w - 72));
+    ty = Math.max(box.y + 28, Math.min(ty, box.y + box.h - 16));
+    if (lab.leader !== false && lab.kind !== 'screen') {
+      out += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#0f172a" stroke-width="1"/>`;
+      out += `<circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="2.2" fill="#0f172a"/>`;
+    }
+    const lines = String(lab.text).split(/\n/);
+    lines.forEach((line, i) => {
+      out += `<text x="${(tx + 3).toFixed(1)}" y="${(ty + i * 11).toFixed(1)}" font-family="sans-serif" font-size="10" fill="#0f172a">${escapeHtml(line)}</text>`;
+    });
+  }
+  return out;
 }
 
 // ---- 31. 2D SHOP DRAWINGS (Orthographic Views + Title Block + Cut List/BOM + Print/SVG) ----
@@ -2428,6 +2738,7 @@ async function openDrawingsModal() {
         svg += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/>`;
       }
       svg += '</g>';
+      svg += shopDrawingLabels(b, ox, oy, sc);
       // Overall dimension annotation
       svg += `<text x="${b.x + b.w - 10}" y="${b.y + b.h - 10}" text-anchor="end" font-family="monospace" font-size="11" fill="#2563eb">${bridge.fmtLen(b.view.width)} × ${bridge.fmtLen(b.view.height)}</text>`;
     }
@@ -2500,6 +2811,14 @@ async function openDrawingsModal() {
 // VIEWPORT CLICK & VCB HANDLERS FOR v0.1.4 TOOLS
 // ============================================================================
 async function handleViewportClick(tool, facePick, worldPt) {
+  if (tool === 'text_3d') {
+    const origin = (facePick && facePick.point) || worldPt;
+    if (!origin) return true;
+    const origEl = document.getElementById('v-tx-orig');
+    if (origEl) origEl.value = origin.map(v => Number(v).toFixed(2)).join(', ');
+    await place3DText(origin);
+    return true;
+  }
   if (tool === 'shell' && shellState) {
     // Face clicks are handled by the Shell capture-phase pointer handler (multi-face toggle)
     return true;
@@ -2541,7 +2860,7 @@ async function handleViewportClick(tool, facePick, worldPt) {
       bridge.showToast('Protractor pivot set — click reference direction');
     } else if (protractorPts.length === 2) {
       const [p0, p1] = protractorPts;
-      const ang = (parseFloat(document.getElementById('v-pr-ang')?.value) || 45) * Math.PI / 180;
+      const ang = parseHudNumber('v-pr-ang', 45) * Math.PI / 180;
       const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
       const baseAng = Math.atan2(dy, dx);
       const a = baseAng + ang;
@@ -2664,19 +2983,19 @@ function openArtworkHud() {
           <option value="Liberation Sans">Liberation Sans</option>
         </select>
       </div>
-      <div class="v14-row"><label>Height (mm)</label><input id="art-h" type="number" step="1" value="30" /></div>
-      <div class="v14-row"><label>Pos X / Y</label><input id="art-x" type="number" step="1" value="76" style="width:62px" /><input id="art-y" type="number" step="1" value="100" style="width:62px" /></div>
-      <div class="v14-row"><label>Rotate (°)</label><input id="art-rot" type="number" step="15" value="0" /></div>
+      <div class="v14-row"><label>Height (mm)</label><input id="art-h" type="text" inputmode="decimal" step="1" value="30" /></div>
+      <div class="v14-row"><label>Pos X / Y</label><input id="art-x" type="text" inputmode="decimal" step="1" value="76" style="width:62px" /><input id="art-y" type="text" inputmode="decimal" step="1" value="100" style="width:62px" /></div>
+      <div class="v14-row"><label>Rotate (°)</label><input id="art-rot" type="text" inputmode="decimal" step="15" value="0" /></div>
     </div>
     <div id="art-vec-fields" style="display:none">
-      <div class="v14-row"><label>Start X / Y</label><input id="art-x0" type="number" step="1" value="20" style="width:62px" /><input id="art-y0" type="number" step="1" value="50" style="width:62px" /></div>
-      <div class="v14-row"><label>End X / Y</label><input id="art-x1" type="number" step="1" value="130" style="width:62px" /><input id="art-y1" type="number" step="1" value="50" style="width:62px" /></div>
-      <div class="v14-row"><label>Line Depth</label><input id="art-ldepth" type="number" step="0.25" value="2.5" /></div>
+      <div class="v14-row"><label>Start X / Y</label><input id="art-x0" type="text" inputmode="decimal" step="1" value="20" style="width:62px" /><input id="art-y0" type="text" inputmode="decimal" step="1" value="50" style="width:62px" /></div>
+      <div class="v14-row"><label>End X / Y</label><input id="art-x1" type="text" inputmode="decimal" step="1" value="130" style="width:62px" /><input id="art-y1" type="text" inputmode="decimal" step="1" value="50" style="width:62px" /></div>
+      <div class="v14-row"><label>Line Depth</label><input id="art-ldepth" type="text" inputmode="decimal" step="0.25" value="2.5" /></div>
     </div>
     <div class="v14-row"><label>V-Bit (°)</label>
       <select id="art-vang"><option value="90">90° V-Bit</option><option value="60">60° V-Bit</option></select>
     </div>
-    <div class="v14-row"><label>Max Depth</label><input id="art-maxd" type="number" step="0.5" value="8.0" /></div>
+    <div class="v14-row"><label>Max Depth</label><input id="art-maxd" type="text" inputmode="decimal" step="0.5" value="8.0" /></div>
     <div class="v14-row"><label>Inlay Color</label><input id="art-col" type="color" value="#14100c" /></div>
     <div class="v14-actions">
       <button id="art-apply" class="primary">Add Artwork</button>
@@ -2696,8 +3015,8 @@ function openArtworkHud() {
     const part = parts.find(p => p.id === partId);
     if (!part) return;
     const zTop = (part.bbox_max && part.bbox_max[2] != null) ? part.bbox_max[2] : 12.0;
-    const vAng = parseFloat(document.getElementById('art-vang')?.value || '90');
-    const maxD = parseFloat(document.getElementById('art-maxd')?.value || '8');
+    const vAng = Number.isFinite(evalNumberOrNaN(document.getElementById('art-vang')?.value || '90')) ? evalNumberOrNaN(document.getElementById('art-vang')?.value || '90') : 90;
+    const maxD = Number.isFinite(evalNumberOrNaN(document.getElementById('art-maxd')?.value || '8')) ? evalNumberOrNaN(document.getElementById('art-maxd')?.value || '8') : 8;
     const col = document.getElementById('art-col')?.value || '#14100c';
     const isTxt = kindSel?.value === 'text';
     let items = [];
@@ -2709,18 +3028,18 @@ function openArtworkHud() {
         kind: 'text',
         text: txt,
         font: document.getElementById('art-font')?.value || 'Crimson Text SemiBold',
-        height_mm: parseFloat(document.getElementById('art-h')?.value || '30'),
-        x: parseFloat(document.getElementById('art-x')?.value || '76'),
-        y: parseFloat(document.getElementById('art-y')?.value || '100'),
-        rotation_deg: parseFloat(document.getElementById('art-rot')?.value || '0'),
+        height_mm: Number.isFinite(bridge.parseLenMm(document.getElementById('art-h')?.value || '30')) ? bridge.parseLenMm(document.getElementById('art-h')?.value || '30') : 30,
+        x: Number.isFinite(bridge.parseLenMm(document.getElementById('art-x')?.value || '76')) ? bridge.parseLenMm(document.getElementById('art-x')?.value || '76') : 76,
+        y: Number.isFinite(bridge.parseLenMm(document.getElementById('art-y')?.value || '100')) ? bridge.parseLenMm(document.getElementById('art-y')?.value || '100') : 100,
+        rotation_deg: Number.isFinite(evalNumberOrNaN(document.getElementById('art-rot')?.value || '0')) ? evalNumberOrNaN(document.getElementById('art-rot')?.value || '0') : 0,
         align: 'center',
       });
     } else {
-      const x0 = parseFloat(document.getElementById('art-x0')?.value || '20');
-      const y0 = parseFloat(document.getElementById('art-y0')?.value || '50');
-      const x1 = parseFloat(document.getElementById('art-x1')?.value || '130');
-      const y1 = parseFloat(document.getElementById('art-y1')?.value || '50');
-      const ld = parseFloat(document.getElementById('art-ldepth')?.value || '2.5');
+      const x0 = Number.isFinite(bridge.parseLenMm(document.getElementById('art-x0')?.value || '20')) ? bridge.parseLenMm(document.getElementById('art-x0')?.value || '20') : 20;
+      const y0 = Number.isFinite(bridge.parseLenMm(document.getElementById('art-y0')?.value || '50')) ? bridge.parseLenMm(document.getElementById('art-y0')?.value || '50') : 50;
+      const x1 = Number.isFinite(bridge.parseLenMm(document.getElementById('art-x1')?.value || '130')) ? bridge.parseLenMm(document.getElementById('art-x1')?.value || '130') : 130;
+      const y1 = Number.isFinite(bridge.parseLenMm(document.getElementById('art-y1')?.value || '50')) ? bridge.parseLenMm(document.getElementById('art-y1')?.value || '50') : 50;
+      const ld = Number.isFinite(bridge.parseLenMm(document.getElementById('art-ldepth')?.value || '2.5')) ? bridge.parseLenMm(document.getElementById('art-ldepth')?.value || '2.5') : 2.5;
       label = 'Vector Line';
       items.push({ kind: 'vector', points: [[x0, y0], [x1, y1]], closed: false, depth_mm: ld });
     }

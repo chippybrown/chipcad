@@ -2633,7 +2633,7 @@
           '</div>' +
         '</div>' +
         '<div class="motion-row motion-grid2">' +
-          '<div class="dim-field"><label>Swing Angle (°)</label><input id="motion-angle" class="dim-input" type="number" min="5" max="180" step="5" value="' + angle + '"/></div>' +
+          '<div class="dim-field"><label>Swing Angle (°)</label><input id="motion-angle" class="dim-input" type="text" inputmode="decimal" min="5" max="180" step="5" value="' + angle + '"/></div>' +
           '<label class="motion-check"><input id="motion-flip" type="checkbox"' + (flip ? ' checked' : '') + '/> Flip direction</label>' +
         '</div>';
     } else if (kind === 'slide') {
@@ -2653,7 +2653,7 @@
           '<select id="motion-dir" class="motion-select">' + opts + '</select>' +
         '</div>' +
         '<div class="motion-row motion-grid2">' +
-          '<div class="dim-field"><label>Travel (' + escapeHtml(u) + ')</label><input id="motion-dist" class="dim-input" type="number" step="any" min="0.1" value="' + fmtNum(distMm) + '"/></div>' +
+          '<div class="dim-field"><label>Travel (' + escapeHtml(u) + ')</label><input id="motion-dist" class="dim-input" type="text" inputmode="decimal" step="any" min="0.1" value="' + fmtNum(distMm) + '"/></div>' +
           '<button type="button" id="motion-dist-75" class="tb-btn chip-btn motion-75-btn" title="Set to 75% of part depth">75% Depth</button>' +
         '</div>';
     } else if (parentJointKey) {
@@ -2729,7 +2729,7 @@
     const angleInp = container.querySelector('#motion-angle');
     if (angleInp) {
       angleInp.addEventListener('change', () => {
-        const v = parseFloat(angleInp.value);
+        const v = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(angleInp.value) : parseFloat(angleInp.value);
         if (!Number.isFinite(v) || !joints[targetKey]) return;
         setJoint(targetKey, { ...joints[targetKey], angleDeg: v });
       });
@@ -2754,9 +2754,9 @@
     const distInp = container.querySelector('#motion-dist');
     if (distInp) {
       distInp.addEventListener('change', () => {
-        const v = parseFloat(distInp.value);
-        if (!Number.isFinite(v) || v <= 0 || !joints[targetKey]) return;
-        setJoint(targetKey, { ...joints[targetKey], distanceMm: fromDisp(v) });
+        const mm = C()?.parseLenMm ? C().parseLenMm(distInp.value) : fromDisp(parseFloat(distInp.value));
+        if (!Number.isFinite(mm) || mm <= 0 || !joints[targetKey]) return;
+        setJoint(targetKey, { ...joints[targetKey], distanceMm: mm });
       });
     }
 

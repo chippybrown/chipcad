@@ -6,7 +6,7 @@
 //! (mitred corners, twist). When the sweep cannot follow a path, a loft through
 //! Bishop-frame station sections is used instead.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use solidcraft_kernel::api::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel::{Body, BoolOp, PathSeg, SweepOptions, boolean, loft_regions, sweep_with};
 
@@ -30,7 +30,7 @@ fn default_wall() -> f64 { 1.6 }
 fn default_trim_to() -> f64 { 100.0 }
 fn default_mode() -> String { "new".into() }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolyPipeProfile {
     #[serde(default = "default_shape")]
     pub shape: String,
@@ -87,7 +87,7 @@ impl Default for PolyPipeProfile {
 }
 
 /// One independent PolyPipe path (used when several disconnected lines are piped together).
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct PolyPipePathSpec {
     #[serde(default)]
     pub path: Vec<[f64; 3]>,
@@ -95,7 +95,7 @@ pub struct PolyPipePathSpec {
     pub closed: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolyPipeReq {
     /// Ordered path points in mm (a single chained path).
     #[serde(default)]
@@ -862,25 +862,52 @@ fn shape_label(shape: &str) -> &'static str {
     }
 }
 
-fn bake_new_part(st: &mut AppState, body: Body, name: String) -> Result<String, String> {
-    let step_data = solidcraft_kernel::step_export(&[&body], &name).map_err(|e| format!("STEP bake failed: {e:?}"))?;
-    let ev = tessellate_body(body)?;
+fn polypipe_part(st: &mut AppState, req: PolyPipeReq, name: String) -> Result<String, String> {
     let id = st.project.alloc_id("part");
     let color = st.project.next_color();
     st.project.parts.push(Part {
         id: id.clone(),
-        name: name.clone(),
+        name,
         visible: true,
         color,
         material: None,
         history_enabled: true,
-        base: PartBase::ImportedStep { step_data, body_index: 0, source_name: name },
+        base: PartBase::PolyPipe { req: req.clone() },
         steps: Vec::new(),
         replica_group: None,
         replica_pose: None,
     });
-    st.cache.insert(id.clone(), Ok(ev));
+    st.rebuild_part(&id)?;
+    st.record_history(
+        "polypipe",
+        "polypipe",
+        crate::history::polypipe_label(&req),
+        serde_json::to_value(&req).unwrap_or(serde_json::json!({})),
+        Some(id.clone()),
+        None,
+        None,
+    );
     Ok(id)
+}
+
+/// Apply a PolyPipe Add / Remove / Intersect onto an existing solid.
+pub fn apply_polypipe_op(body: &Body, req: &PolyPipeReq) -> Result<Body, String> {
+    let bodies = build_all_bodies(req)?;
+    let mode = req.mode.trim().to_ascii_lowercase();
+    let op = if mode == "add" || mode == "union" {
+        BoolOp::Union
+    } else if mode == "intersect" {
+        BoolOp::Intersect
+    } else {
+        BoolOp::Cut
+    };
+    let mut result = body.clone();
+    for pipe in &bodies {
+        result = boolean(&result, pipe, op)
+            .map_err(|e| format!("PolyPipe {mode} failed: {e:?}"))?
+            .ok_or_else(|| format!("PolyPipe {mode} produced no solid (the pipe may not overlap the target)"))?;
+    }
+    Ok(result)
 }
 
 fn solid_of(st: &AppState, id: &str) -> Result<Body, String> {
@@ -944,23 +971,25 @@ impl AppState {
 
     /// Same as [`Self::polypipe`], but returns every created / affected part id.
     pub fn polypipe_ids(&mut self, req: &PolyPipeReq) -> Result<Vec<String>, String> {
-        let bodies = build_all_bodies(req)?;
+        let _ = build_all_bodies(req)?;
         let mode = req.mode.trim().to_ascii_lowercase();
         let label = shape_label(&req.profile.shape);
         let hollow = if req.hollow { " Hollow" } else { "" };
+        let specs = path_specs(req);
         match mode.as_str() {
             "new" | "" => {
                 self.push_undo();
-                let count = bodies.len();
+                let count = specs.len();
                 let mut ids = Vec::with_capacity(count);
                 let named = req.name.clone().filter(|s| !s.trim().is_empty());
-                for (i, body) in bodies.into_iter().enumerate() {
+                for (i, spec) in specs.iter().enumerate() {
                     let n = self.project.parts.len() + 1;
                     let name = match &named {
                         Some(custom) if count == 1 && i == 0 => custom.clone(),
                         _ => format!("PolyPipe {label}{hollow} {n}"),
                     };
-                    ids.push(bake_new_part(self, body, name)?);
+                    let one = req_for_path(req, spec);
+                    ids.push(polypipe_part(self, one, name)?);
                 }
                 Ok(ids)
             }
@@ -970,37 +999,65 @@ impl AppState {
                     .clone()
                     .filter(|s| !s.is_empty())
                     .ok_or("Choose a target part for Add / Remove / Intersect")?;
-                let target = solid_of(self, &tid)?;
-                let is_add = mode == "add" || mode == "union";
-                let op = if is_add {
-                    BoolOp::Union
-                } else if mode == "intersect" {
-                    BoolOp::Intersect
-                } else {
-                    BoolOp::Cut
-                };
-                let mut result = target;
-                for body in &bodies {
-                    result = boolean(&result, body, op)
-                        .map_err(|e| format!("PolyPipe {mode} failed: {e:?}"))?
-                        .ok_or_else(|| format!("PolyPipe {mode} produced no solid (the pipe may not overlap the target)"))?;
+                if !self.project.parts.iter().any(|p| p.id == tid) {
+                    return Err("Target part not found".into());
                 }
                 self.push_undo();
-                let step_data = solidcraft_kernel::step_export(&[&result], "polypipe").map_err(|e| format!("STEP bake failed: {e:?}"))?;
-                let ev = tessellate_body(result)?;
-                let idx = self.project.parts.iter().position(|p| p.id == tid).ok_or("Target part not found")?;
-                self.project.parts[idx].base = PartBase::ImportedStep {
-                    step_data,
-                    body_index: 0,
-                    source_name: format!("PolyPipe {label}{hollow} {}", mode.to_uppercase()),
-                };
-                self.project.parts[idx].steps.clear();
-                self.cache.insert(tid.clone(), Ok(ev));
-                let mut ids = vec![tid];
+                let mut ids = vec![tid.clone()];
+                for spec in &specs {
+                    let mut one = req_for_path(req, spec);
+                    one.mode = mode.clone();
+                    one.target_part_id = Some(tid.clone());
+                    let idx = self.project.parts.iter().position(|p| p.id == tid).ok_or("Target part not found")?;
+                    if self.project.parts[idx].history_enabled {
+                        let op_id = self.project.alloc_id("op");
+                        let op = crate::model::PartOp::PolyPipe { id: op_id.clone(), req: one.clone() };
+                        self.project.parts[idx].steps.push(op);
+                        if let Err(e) = self.rebuild_part(&tid) {
+                            self.undo().ok();
+                            return Err(e);
+                        }
+                        self.record_history(
+                            "polypipe",
+                            "polypipe",
+                            crate::history::polypipe_label(&one),
+                            serde_json::to_value(&one).unwrap_or(serde_json::json!({})),
+                            Some(tid.clone()),
+                            Some(op_id),
+                            None,
+                        );
+                    } else {
+                        let body = solid_of(self, &tid)?;
+                        let result = apply_polypipe_op(&body, &one)?;
+                        let name = self.project.parts[idx].name.clone();
+                        let step_data = solidcraft_kernel::step_export(&[&result], &name).map_err(|e| format!("STEP bake failed: {e:?}"))?;
+                        let ev = tessellate_body(result)?;
+                        self.project.parts[idx].base = PartBase::ImportedStep {
+                            step_data,
+                            body_index: 0,
+                            source_name: name,
+                        };
+                        self.project.parts[idx].steps.clear();
+                        self.cache.insert(tid.clone(), Ok(ev));
+                        self.record_history(
+                            "polypipe",
+                            "polypipe",
+                            crate::history::polypipe_label(&one),
+                            serde_json::to_value(&one).unwrap_or(serde_json::json!({})),
+                            Some(tid.clone()),
+                            None,
+                            None,
+                        );
+                    }
+                }
+                let is_add = mode == "add" || mode == "union";
                 if req.keep_pipe && !is_add {
-                    for body in bodies {
+                    for spec in &specs {
                         let n = self.project.parts.len() + 1;
-                        ids.push(bake_new_part(self, body, format!("PolyPipe {label}{hollow} {n}"))?);
+                        let mut one = req_for_path(req, spec);
+                        one.mode = "new".into();
+                        one.target_part_id = None;
+                        ids.push(polypipe_part(self, one, format!("PolyPipe {label}{hollow} {n}"))?);
                     }
                 }
                 Ok(ids)

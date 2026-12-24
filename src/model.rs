@@ -5,8 +5,10 @@ use solidcraft_kernel::api::{Loop2, MeshTolerance, Plane, Region2, RegionPlace, 
 use solidcraft_kernel::measure::measure;
 use solidcraft_kernel::{Body, BoolOp, PathSeg, boolean, box_solid, chamfer, cylinder, extrude, fillet, offset_faces, planar_faces_on, region_place, sweep, transform, transform_matrix};
 
+use crate::history::{HistoryEntry, SketchRecord};
 use crate::io;
 use crate::ops_v014::{self, LoftSectionDto};
+use crate::polypipe::PolyPipeReq;
 
 /// Readable CAD component color palette (distinct, pleasant, high contrast).
 pub const PALETTE: &[&str] = &[
@@ -152,6 +154,20 @@ pub enum PartBase {
         #[serde(default)]
         source_name: String,
     },
+    /// Parametric PolyPipe: path, profile, wall, and orientation are stored and rebuilt.
+    #[serde(rename = "polypipe")]
+    PolyPipe {
+        req: PolyPipeReq,
+    },
+    Text3d {
+        text: String,
+        height: f64,
+        depth: f64,
+        origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+    },
 }
 
 /// Lightweight base description sent to the browser (omits large STEP payloads).
@@ -188,6 +204,19 @@ pub enum PartBaseSummary {
         source_name: String,
         triangle_count: usize,
     },
+    #[serde(rename = "polypipe")]
+    PolyPipe {
+        shape: String,
+        diameter: f64,
+        hollow: bool,
+        wall: f64,
+        path_points: usize,
+    },
+    Text3d {
+        text: String,
+        height: f64,
+        depth: f64,
+    },
 }
 
 impl PartBase {
@@ -222,6 +251,18 @@ impl PartBase {
             PartBase::Mesh { source_name, indices, .. } => PartBaseSummary::Mesh {
                 source_name: source_name.clone(),
                 triangle_count: indices.len() / 3,
+            },
+            PartBase::PolyPipe { req } => PartBaseSummary::PolyPipe {
+                shape: req.profile.shape.clone(),
+                diameter: req.profile.diameter,
+                hollow: req.hollow,
+                wall: req.wall,
+                path_points: if req.paths.is_empty() { req.path.len() } else { req.paths.iter().map(|p| p.path.len()).sum() },
+            },
+            PartBase::Text3d { text, height, depth, .. } => PartBaseSummary::Text3d {
+                text: text.clone(),
+                height: *height,
+                depth: *depth,
             },
         }
     }
@@ -413,6 +454,48 @@ pub enum PartOp {
         #[serde(default)]
         items: Vec<crate::artwork::ArtworkItem>,
     },
+    #[serde(rename = "polypipe")]
+    PolyPipe {
+        id: String,
+        req: PolyPipeReq,
+    },
+    Boolean {
+        id: String,
+        op: String,
+        #[serde(default)]
+        tool_ids: Vec<String>,
+        /// STEP snapshots of tool bodies so the boolean can rebuild after tools are removed.
+        #[serde(default)]
+        tool_steps: Vec<String>,
+        #[serde(default)]
+        keep_tools: bool,
+    },
+    Woodwork {
+        id: String,
+        joint_type: String,
+        #[serde(default)]
+        bit_diameter: f64,
+        #[serde(default)]
+        tooth_count: usize,
+        #[serde(default)]
+        tooth_depth: f64,
+        #[serde(default)]
+        clearance: f64,
+        #[serde(default)]
+        edge_axis: String,
+        #[serde(default)]
+        corner_points: Vec<[f64; 3]>,
+        #[serde(default)]
+        role: String,
+    },
+    Split {
+        id: String,
+        plane_origin: [f64; 3],
+        plane_normal: [f64; 3],
+        /// Keep the first split piece on this part.
+        #[serde(default)]
+        keep_first: bool,
+    },
 }
 
 impl PartOp {
@@ -435,6 +518,10 @@ impl PartOp {
             PartOp::RibEmboss { id, .. } => id,
             PartOp::Joinery { id, .. } => id,
             PartOp::Artwork { id, .. } => id,
+            PartOp::PolyPipe { id, .. } => id,
+            PartOp::Boolean { id, .. } => id,
+            PartOp::Woodwork { id, .. } => id,
+            PartOp::Split { id, .. } => id,
         }
     }
 }
@@ -612,6 +699,12 @@ pub struct Project {
     pub next_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene_meta: Option<serde_json::Value>,
+    /// Scene History timeline. Missing on older files; synthesized on load.
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
+    /// Drawn sketches persisted with the project.
+    #[serde(default)]
+    pub sketches: Vec<SketchRecord>,
 }
 
 fn default_next_id() -> u64 {
@@ -625,6 +718,8 @@ impl Project {
             parts: Vec::new(),
             next_id: 1,
             scene_meta: None,
+            history: Vec::new(),
+            sketches: Vec::new(),
         };
         // v0.1.4c: clean empty slate on startup (no starter box), like SketchUp.
         p
@@ -712,6 +807,10 @@ pub struct StateDto {
     pub parts: Vec<PartStateDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scene_meta: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<HistoryEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sketches: Vec<SketchRecord>,
 }
 
 #[derive(Clone, Debug)]
@@ -823,6 +922,25 @@ impl AppState {
         }
     }
 
+    /// Evaluate `project` for a live preview. Does not change this state or undo history.
+    pub fn preview_project(project: Project) -> StateDto {
+        let mut tmp = AppState {
+            project,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            cache: HashMap::new(),
+        };
+        tmp.rebuild_all();
+        tmp.state_dto()
+    }
+
+    /// Replace the project and record one undo step.
+    pub fn load_project(&mut self, project: Project) {
+        self.push_undo();
+        self.project = project;
+        self.rebuild_all();
+    }
+
     pub fn rebuild_part(&mut self, part_id: &str) -> Result<(), String> {
         let part = self
             .project
@@ -924,6 +1042,8 @@ impl AppState {
             can_redo: !self.redo_stack.is_empty(),
             parts,
             scene_meta: self.project.scene_meta.clone(),
+            history: self.project.history.clone(),
+            sketches: self.project.sketches.clone(),
         }
     }
 
@@ -951,6 +1071,7 @@ impl AppState {
             self.undo().ok();
             return Err(e);
         }
+        self.record_history("box", "box", "Box", serde_json::json!({ "width": width, "depth": depth, "height": height, "origin": origin }), Some(id.clone()), None, None);
         Ok(id)
     }
 
@@ -978,6 +1099,7 @@ impl AppState {
             self.undo().ok();
             return Err(e);
         }
+        self.record_history("cylinder", "cylinder", "Cylinder", serde_json::json!({ "diameter": diameter, "height": height, "origin": origin }), Some(id.clone()), None, None);
         Ok(id)
     }
 
@@ -1006,18 +1128,53 @@ impl AppState {
                 replica_pose: None,
             });
             self.cache.insert(id.clone(), Ok(ev));
-            ids.push(id);
+            ids.push(id.clone());
+            self.record_history("import_step", "import", format!("Import {filename}"), serde_json::json!({ "filename": filename, "body_index": ip.body_index }), Some(id), None, None);
         }
         Ok(ids)
     }
 
     pub fn apply_op(&mut self, part_id: &str, op: PartOp) -> Result<(), String> {
         let undo_before = self.undo_stack.len();
+        let recorded = op.clone();
         self.apply_op_inner(part_id, op)?;
         if self.undo_stack.len() != undo_before {
             self.sync_replicas_or_undo(part_id)?;
+            self.record_part_op(part_id, &recorded);
         }
         Ok(())
+    }
+
+    pub(crate) fn record_part_op(&mut self, part_id: &str, op: &PartOp) {
+        let (tool, kind, label) = match op {
+            PartOp::PushPull { distance, .. } => ("push_pull", "push_pull", format!("Push/Pull {distance}")),
+            PartOp::CutHole { .. } => ("hole_wizard", "cut_hole", "Hole".into()),
+            PartOp::CutPocket { .. } => ("push_pull", "cut_pocket", "Pocket".into()),
+            PartOp::SketchExtrude { is_cut, .. } => ("push_pull", "sketch_extrude", if *is_cut { "Sketch Cut".into() } else { "Sketch Join".into() }),
+            PartOp::Transform { rotate_angle_deg, .. } => {
+                if rotate_angle_deg.abs() > 0.01 { ("rotate", "transform", "Rotate".into()) } else { ("move", "transform", "Move".into()) }
+            }
+            PartOp::Fillet { .. } => ("fillet", "fillet", "Fillet".into()),
+            PartOp::Chamfer { .. } => ("chamfer", "chamfer", "Chamfer".into()),
+            PartOp::Scale { factors, .. } => {
+                if factors.iter().any(|f| *f < 0.0) { ("scale", "scale", "Scale / Mirror".into()) } else { ("scale", "scale", "Scale".into()) }
+            }
+            PartOp::Shell { .. } => ("shell", "shell", "Shell".into()),
+            PartOp::HoleWizard { .. } => ("hole_wizard", "hole_wizard", "Hole".into()),
+            PartOp::Draft { .. } => ("draft", "draft", "Draft".into()),
+            PartOp::DirectFaceEdit { .. } => ("direct_face", "direct_face_edit", "Face Edit".into()),
+            PartOp::Mirror { .. } => ("mirror_3d", "mirror", "Mirror".into()),
+            PartOp::Thread { .. } => ("thread", "thread", "Thread".into()),
+            PartOp::RibEmboss { .. } => ("rib_emboss", "rib_emboss", "Rib / Emboss".into()),
+            PartOp::Joinery { label, .. } => ("joinery", "joinery", label.clone()),
+            PartOp::Artwork { .. } => ("artwork_vcarve", "artwork", "Artwork".into()),
+            PartOp::PolyPipe { req, .. } => ("polypipe", "polypipe", crate::history::polypipe_label(req)),
+            PartOp::Boolean { op, .. } => ("boolean_combine", "boolean", format!("Boolean {op}")),
+            PartOp::Woodwork { joint_type, .. } => ("woodwork_joints", "woodwork", format!("Woodwork {joint_type}")),
+            PartOp::Split { .. } => ("split_body", "split", "Split Body".into()),
+        };
+        let params = serde_json::to_value(op).unwrap_or(serde_json::json!({}));
+        self.record_history(tool, kind, label, params, Some(part_id.to_string()), Some(op.id().to_string()), None);
     }
 
     fn pose_of(&self, idx: usize) -> ReplicaPose {
@@ -1160,6 +1317,7 @@ impl AppState {
         self.project.parts.remove(idx);
         self.cache.remove(part_id);
         self.cleanup_replica_groups();
+        self.record_history("eraser", "delete", "Delete Part", serde_json::json!({ "part_id": part_id }), Some(part_id.to_string()), None, None);
         Ok(())
     }
 
@@ -1425,6 +1583,7 @@ impl AppState {
                     self.undo().ok();
                     return Err(e);
                 }
+                self.record_history("push_pull", "sketch_extrude", "Sketch Extrude", serde_json::json!({ "distance": distance, "mode": "new" }), Some(id.clone()), None, None);
                 Ok(id)
             }
             "add" | "cut" => {
@@ -1544,29 +1703,9 @@ impl AppState {
 
         let history_enabled = self.project.parts[target_idx].history_enabled;
 
-        // Pure translation on a clean Box or Cylinder updates origin directly (zero step clutter)
-        if !has_rot && self.project.parts[target_idx].steps.is_empty() && history_enabled {
-            let mut handled = false;
-            match &mut self.project.parts[target_idx].base {
-                PartBase::Box { origin, .. } | PartBase::Cylinder { origin, .. } => {
-                    origin[0] += dx;
-                    origin[1] += dy;
-                    origin[2] += dz;
-                    handled = true;
-                }
-                _ => {}
-            }
-            if handled {
-                if let Err(e) = self.rebuild_part(&target_id) {
-                    self.undo().ok();
-                    return Err(e);
-                }
-                return Ok(target_id);
-            }
-        }
-
+        // Every Move / Rotate is its own History step so it can be reopened and edited.
         if has_rot || has_trans {
-            let (rp, ra, rdeg) = match rotate {
+            let (rp, ra, rdeg) = match rotate.as_ref() {
                 Some(r) if r.angle_deg.abs() > 1e-6 => (Some(r.pivot), Some(r.axis), r.angle_deg),
                 _ => (None, None, 0.0),
             };
@@ -1641,6 +1780,19 @@ impl AppState {
             }
         }
 
+        let tool = if copy { "copy" } else if has_rot { "rotate" } else { "move" };
+        self.record_history(
+            tool,
+            "transform",
+            if copy { "Copy" } else if has_rot { "Rotate" } else { "Move" },
+            serde_json::json!({
+                "dx": dx, "dy": dy, "dz": dz, "copy": copy,
+                "rotate": rotate.as_ref().map(|r| serde_json::json!({ "pivot": r.pivot, "axis": r.axis, "angle_deg": r.angle_deg })),
+            }),
+            Some(target_id.clone()),
+            None,
+            None,
+        );
         Ok(target_id)
     }
 
@@ -1820,8 +1972,38 @@ impl AppState {
         Ok(())
     }
 
-    pub fn set_scene_meta(&mut self, meta: serde_json::Value) {
+    pub fn set_scene_meta(&mut self, mut meta: serde_json::Value) {
+        crate::ref_images::sanitize_meta(&mut meta);
         self.project.scene_meta = Some(meta);
+    }
+
+    pub fn sanitize_reference_images(&mut self) {
+        if let Some(meta) = self.project.scene_meta.as_mut() {
+            crate::ref_images::sanitize_meta(meta);
+        }
+    }
+
+    /// Replace embedded reference images. Optionally records an undo step.
+    pub fn commit_reference_images(
+        &mut self,
+        images: Vec<serde_json::Value>,
+        undo: bool,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        if images.len() > crate::ref_images::MAX_IMAGES {
+            return Err(format!(
+                "A project can hold at most {} reference images.",
+                crate::ref_images::MAX_IMAGES
+            ));
+        }
+        let mut clean = Vec::with_capacity(images.len());
+        for img in &images {
+            clean.push(crate::ref_images::validate_image(img)?);
+        }
+        if undo {
+            self.push_undo();
+        }
+        crate::ref_images::write_images(&mut self.project.scene_meta, clean.clone());
+        Ok(clean)
     }
 
     pub fn sketch_sweep(
@@ -1866,6 +2048,7 @@ impl AppState {
             self.undo().ok();
             return Err(e);
         }
+        self.record_history("follow_me", "sweep", "Follow Me / Sweep", serde_json::json!({ "path_segments": self.project.parts.iter().find(|p| p.id == id).map(|p| match &p.base { PartBase::Sweep { path, .. } => path.len(), _ => 0 }).unwrap_or(0) }), Some(id.clone()), None, None);
         Ok(id)
     }
 
@@ -2125,9 +2308,10 @@ impl AppState {
             items,
         };
         self.push_undo();
-        self.project.parts[idx].steps.push(op);
+        self.project.parts[idx].steps.push(op.clone());
         let pid = self.project.parts[idx].id.clone();
         self.rebuild_part(&pid);
+        self.record_part_op(&pid, &op);
         Ok(op_id)
     }
 }
@@ -2685,6 +2869,13 @@ fn build_base(base: &PartBase) -> Result<Body, String> {
         ),
         PartBase::Loft { sections } => ops_v014::build_loft_body(sections),
         PartBase::Mesh { .. } => Err("Mesh parts are evaluated directly".into()),
+        PartBase::PolyPipe { req } => {
+            let (body, _, _) = crate::polypipe::build_polypipe_body(req)?;
+            Ok(body)
+        }
+        PartBase::Text3d { text, height, depth, origin, u_axis, v_axis, normal } => {
+            ops_v014::build_text_3d_body(text, *height, *depth, *origin, *u_axis, *v_axis, *normal)
+        }
     }
 }
 
@@ -3114,7 +3305,33 @@ fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
         }
         PartOp::Joinery { tools, .. } => crate::joinery::apply_joinery_tools(body, tools),
         PartOp::Artwork { .. } => Ok(body.clone()),
+        PartOp::PolyPipe { req, .. } => crate::polypipe::apply_polypipe_op(body, req),
+        PartOp::Boolean { op, tool_steps, .. } => apply_boolean_step(body, op, tool_steps),
+        PartOp::Woodwork { joint_type, bit_diameter, tooth_count, tooth_depth, clearance, edge_axis, corner_points, role, .. } => {
+            ops_v014::apply_woodwork_to_body(body, joint_type, *bit_diameter, *tooth_count, *tooth_depth, *clearance, edge_axis, corner_points, role)
+        }
+        PartOp::Split { plane_origin, plane_normal, keep_first, .. } => {
+            ops_v014::apply_split_keep(body, *plane_origin, *plane_normal, *keep_first)
+        }
     }
+}
+
+fn apply_boolean_step(body: &Body, op: &str, tool_steps: &[String]) -> Result<Body, String> {
+    let bool_op = match op {
+        "union" | "add" => BoolOp::Union,
+        "subtract" | "cut" | "remove" => BoolOp::Cut,
+        "intersect" => BoolOp::Intersect,
+        other => return Err(format!("Unknown boolean op: {other}")),
+    };
+    let mut cur = body.clone();
+    for step in tool_steps {
+        let imported = solidcraft_kernel::step_import(step).map_err(|e| format!("Boolean tool reload failed: {e:?}"))?;
+        let tool = imported.bodies.into_iter().next().map(|ib| ib.body).ok_or("Boolean tool STEP is empty")?;
+        cur = boolean(&cur, &tool, bool_op)
+            .map_err(|e| format!("Boolean {op} failed: {e:?}"))?
+            .ok_or_else(|| format!("Boolean {op} produced no solid"))?;
+    }
+    Ok(cur)
 }
 
 fn collect_edge_pick_points(
@@ -3502,9 +3719,10 @@ mod tests {
         let mut app = AppState::new_with_starter_box();
         let box_id = app.project.parts[0].id.clone();
 
-        // Translate by (+50, +25, +10) -> updates origin with 0 steps
+        // Translate by (+50, +25, +10) -> recorded as its own Move History step
         app.transform_part(&box_id, 50.0, 25.0, 10.0, None, false).unwrap();
-        assert_eq!(app.project.parts[0].steps.len(), 0);
+        assert_eq!(app.project.parts[0].steps.len(), 1);
+        assert!(app.project.history.iter().any(|h| h.tool == "move"));
         let dto1 = app.state_dto().parts[0].clone();
         assert!(approx(dto1.bbox_min[0], 50.0));
         assert!(approx(dto1.bbox_min[1], 25.0));
@@ -4016,6 +4234,61 @@ mod tests {
     }
 
     #[test]
+    fn text_labels_roundtrip_in_scene_meta_and_chipcad_json() {
+        let mut app = AppState::new();
+        app.set_scene_meta(serde_json::json!({
+            "textLabelSettings": { "fontSize": 15, "arrow": "dot", "pin": "view" },
+            "textLabels": [{
+                "id": "tl_1",
+                "text": "Start here\nsecond line",
+                "kind": "face",
+                "partId": "part_1",
+                "faceIndex": 0,
+                "anchor": [10.0, 20.0, 30.0],
+                "textPos": [40.0, 20.0, 50.0],
+                "leader": true,
+                "arrow": "closed",
+                "pin": "3d",
+                "fontSize": 14
+            }],
+            "scenes": [{ "id": "sc_1", "name": "Front", "labels": false }]
+        }));
+        let dto = app.state_dto();
+        let meta = dto.scene_meta.expect("scene_meta");
+        assert_eq!(meta["textLabels"][0]["text"], "Start here\nsecond line");
+        assert_eq!(meta["textLabelSettings"]["arrow"], "dot");
+        assert_eq!(meta["scenes"][0]["labels"], false);
+
+        let bytes = serde_json::to_vec(&app.project).unwrap();
+        let loaded: Project = serde_json::from_slice(&bytes).unwrap();
+        let loaded_meta = loaded.scene_meta.expect("loaded scene_meta");
+        assert_eq!(loaded_meta["textLabels"][0]["kind"], "face");
+        assert_eq!(loaded_meta["textLabels"][0]["leader"], true);
+        assert_eq!(loaded_meta["scenes"][0]["name"], "Front");
+    }
+
+    #[test]
+    fn text_labels_frontend_unit_tests() {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest.join("web/text-labels.test.mjs");
+        assert!(script.is_file(), "missing {}", script.display());
+        let node = std::process::Command::new("node").arg(&script).output();
+        match node {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "node tests failed:\n{stdout}\n{stderr}");
+                assert!(stdout.contains("text-labels tests passed"), "{stdout}");
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Node is present on GitHub-hosted Linux and Windows runners.
+                // Skip only when a local environment has no node binary.
+            }
+            Err(err) => panic!("failed to launch node: {err}"),
+        }
+    }
+
+    #[test]
     fn project_without_layers_still_loads() {
         let json = r#"{
             "name": "Legacy",
@@ -4059,5 +4332,27 @@ mod tests {
         let saved = serde_json::to_string(&proj).unwrap();
         let again: Project = serde_json::from_str(&saved).unwrap();
         assert_eq!(again.scene_meta.unwrap()["layers"]["items"][1]["name"], "Casework");
+    }
+
+    #[test]
+    fn pick_geometry_node_tests() {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest.join("tests/pick.test.js");
+        assert!(script.exists(), "tests/pick.test.js should exist");
+        let node = std::process::Command::new("node")
+            .args(["--test", "tests/pick.test.js", "tests/curve-edit.test.js"])
+            .current_dir(&manifest)
+            .output();
+        match node {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success(),
+                    "pick tests failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                );
+            }
+            Err(err) => panic!("node is required to run pick tests: {err}"),
+        }
     }
 }
