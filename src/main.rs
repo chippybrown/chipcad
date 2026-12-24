@@ -7,6 +7,7 @@ mod ops_v014;
 mod params;
 mod catalog;
 mod projects;
+mod samples;
 mod skp;
 mod polypipe;
 mod joinery;
@@ -136,7 +137,7 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Resu
     serde_json::from_slice(&bytes).map_err(|e| format!("Invalid JSON: {e}"))
 }
 
-fn query_param<'a>(query: &'a str, key: &str) -> Option<String> {
+pub(crate) fn query_param<'a>(query: &'a str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if k == key {
@@ -148,6 +149,14 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<String> {
 }
 
 fn percent_decode(s: &str) -> String {
+    percent_decode_impl(s, true)
+}
+
+fn percent_decode_path(s: &str) -> String {
+    percent_decode_impl(s, false)
+}
+
+fn percent_decode_impl(s: &str, plus_as_space: bool) -> String {
     let mut out = Vec::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -160,7 +169,7 @@ fn percent_decode(s: &str) -> String {
                     continue;
                 }
             }
-        } else if bytes[i] == b'+' {
+        } else if plus_as_space && bytes[i] == b'+' {
             out.push(b' ');
             i += 1;
             continue;
@@ -743,13 +752,15 @@ fn handle_request(
     web_dir: &Option<PathBuf>,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     let raw_url = req.url().to_string();
-    let (path, query) = match raw_url.split_once('?') {
+    let (path_raw, query) = match raw_url.split_once('?') {
         Some((p, q)) => (p, q),
         None => (raw_url.as_str(), ""),
     };
+    let path_decoded = percent_decode_path(path_raw);
+    let path = path_decoded.as_str();
     let method = req.method().clone();
 
-    if method == Method::Get {
+    if method == Method::Get || method == Method::Head {
         if let Some(resp) = serve_static(path, web_dir) {
             return resp;
         }
@@ -762,6 +773,9 @@ fn handle_request(
         return resp;
     }
     if let Some(resp) = catalog::handle(req, &method, path, state) {
+        return resp;
+    }
+    if let Some(resp) = samples::handle(req, &method, path, query, web_dir, state) {
         return resp;
     }
 
@@ -1065,7 +1079,16 @@ fn handle_request(
         }
 
         (Method::Post, "/api/project/load") => {
-            let proj: Project = match read_json(req) {
+            let bytes = match read_body_bytes(req) {
+                Ok(v) => v,
+                Err(_) => {
+                    return json_err(
+                        400,
+                        "ChipCAD could not read the project data. Try opening the sample again.",
+                    )
+                }
+            };
+            let proj: Project = match samples::parse_project_bytes(&bytes) {
                 Ok(v) => v,
                 Err(e) => return json_err(400, e),
             };
@@ -1889,8 +1912,22 @@ fn handle_request(
     }
 }
 
+fn default_web_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("web"));
+        }
+    }
+    candidates.push(PathBuf::from("web"));
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
 fn main() {
-    let cfg = parse_args();
+    let mut cfg = parse_args();
+    if cfg.web_dir.is_none() {
+        cfg.web_dir = default_web_dir();
+    }
     let addr = format!("127.0.0.1:{}", cfg.port);
     let url = format!("http://{addr}");
 

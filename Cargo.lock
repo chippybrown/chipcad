@@ -588,6 +588,7 @@ version = "0.1.41"
 dependencies = [
  "base64 0.22.1",
  "earcutr",
+ "flate2",
  "serde",
  "serde_json",
  "solidcraft-geom",
