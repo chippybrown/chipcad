@@ -371,8 +371,14 @@ function init(C) {
     } else {
       for (const pid of t.parts) { next.assign.parts[String(pid)] = id; n++; }
     }
+    const refApi = window.ChipCADRefImages;
+    const refSel = refApi && refApi.getState && refApi.getState().selectedId;
+    if (refSel && typeof refApi.assignLayer === 'function') {
+      await refApi.assignLayer(refSel, id);
+      n++;
+    }
     if (!n) {
-      if (C.showToast) C.showToast('Select a Part, Subpart, or face to assign', true);
+      if (C.showToast) C.showToast('Select a Part, Subpart, face, or reference image to assign', true);
       return false;
     }
     await writeLayers(next, true);

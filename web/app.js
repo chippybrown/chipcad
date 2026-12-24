@@ -15739,6 +15739,7 @@ window.ChipCAD = {
     return sk;
   },
   getLastFacePick: () => lastFacePickV014,
+  pickFaceAtEvent: (ev) => pickFaceAtEvent(ev),
   getUnits: () => prefs.units,
   setTool: (t) => setTool(t),
   activateSketchForPushPull: (sk) => { if (sk) finalizeSketch(sk); },

@@ -1820,8 +1820,38 @@ impl AppState {
         Ok(())
     }
 
-    pub fn set_scene_meta(&mut self, meta: serde_json::Value) {
+    pub fn set_scene_meta(&mut self, mut meta: serde_json::Value) {
+        crate::ref_images::sanitize_meta(&mut meta);
         self.project.scene_meta = Some(meta);
+    }
+
+    pub fn sanitize_reference_images(&mut self) {
+        if let Some(meta) = self.project.scene_meta.as_mut() {
+            crate::ref_images::sanitize_meta(meta);
+        }
+    }
+
+    /// Replace embedded reference images. Optionally records an undo step.
+    pub fn commit_reference_images(
+        &mut self,
+        images: Vec<serde_json::Value>,
+        undo: bool,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        if images.len() > crate::ref_images::MAX_IMAGES {
+            return Err(format!(
+                "A project can hold at most {} reference images.",
+                crate::ref_images::MAX_IMAGES
+            ));
+        }
+        let mut clean = Vec::with_capacity(images.len());
+        for img in &images {
+            clean.push(crate::ref_images::validate_image(img)?);
+        }
+        if undo {
+            self.push_undo();
+        }
+        crate::ref_images::write_images(&mut self.project.scene_meta, clean.clone());
+        Ok(clean)
     }
 
     pub fn sketch_sweep(

@@ -13,6 +13,7 @@ mod polypipe;
 mod joinery;
 mod dovetail;
 mod updater;
+mod ref_images;
 
 use std::env;
 use std::fs;
@@ -815,6 +816,105 @@ fn handle_request(
             json_ok(&serde_json::json!({ "ok": true }))
         }
 
+        (Method::Get, "/api/ref-images") => {
+            let st = state.lock().unwrap();
+            json_ok(&serde_json::json!({
+                "images": crate::ref_images::images_from_meta(&st.project.scene_meta)
+            }))
+        }
+
+        (Method::Post, "/api/ref-images/commit") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let images = body
+                .get("images")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let undo = body.get("undo").and_then(|v| v.as_bool()).unwrap_or(true);
+            let mut st = state.lock().unwrap();
+            match st.commit_reference_images(images, undo) {
+                Ok(clean) => json_ok(&serde_json::json!({ "images": clean, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/ref-images/scale") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let p1 = match body.get("p1").and_then(|v| v.as_array()) {
+                Some(a) if a.len() == 3 => [
+                    a[0].as_f64().unwrap_or(f64::NAN),
+                    a[1].as_f64().unwrap_or(f64::NAN),
+                    a[2].as_f64().unwrap_or(f64::NAN),
+                ],
+                _ => return json_err(400, "p1 must be [x,y,z]".to_string()),
+            };
+            let p2 = match body.get("p2").and_then(|v| v.as_array()) {
+                Some(a) if a.len() == 3 => [
+                    a[0].as_f64().unwrap_or(f64::NAN),
+                    a[1].as_f64().unwrap_or(f64::NAN),
+                    a[2].as_f64().unwrap_or(f64::NAN),
+                ],
+                _ => return json_err(400, "p2 must be [x,y,z]".to_string()),
+            };
+            let units = body.get("units").and_then(|v| v.as_str()).unwrap_or("mm");
+            let text = body.get("distance").and_then(|v| v.as_str()).unwrap_or("");
+            let real = match crate::ref_images::parse_length_mm(text, units) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            match crate::ref_images::scale_factor(p1, p2, real) {
+                Ok(factor) => {
+                    let origin = body
+                        .get("origin")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| {
+                            if a.len() == 3 {
+                                Some([
+                                    a[0].as_f64().unwrap_or(0.0),
+                                    a[1].as_f64().unwrap_or(0.0),
+                                    a[2].as_f64().unwrap_or(0.0),
+                                ])
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(p1);
+                    let width = body.get("widthMm").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    let height = body.get("heightMm").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    let (new_origin, new_w, new_h) =
+                        crate::ref_images::apply_uniform_scale(origin, width, height, p1, factor);
+                    json_ok(&serde_json::json!({
+                        "factor": factor,
+                        "distanceMm": real,
+                        "measuredMm": crate::ref_images::dist3(p1, p2),
+                        "origin": new_origin,
+                        "widthMm": new_w,
+                        "heightMm": new_h
+                    }))
+                }
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/ref-images/parse-length") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let units = body.get("units").and_then(|v| v.as_str()).unwrap_or("mm");
+            match crate::ref_images::parse_length_mm(text, units) {
+                Ok(mm) => json_ok(&serde_json::json!({ "mm": mm })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
         (Method::Get, "/api/state") => {
             let st = state.lock().unwrap();
             json_ok(&st.state_dto())
@@ -1107,6 +1207,7 @@ fn handle_request(
             let mut st = state.lock().unwrap();
             st.push_undo();
             st.project = proj;
+            st.sanitize_reference_images();
             st.rebuild_all();
             json_ok(&st.state_dto())
         }
