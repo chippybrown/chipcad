@@ -445,6 +445,7 @@ pub fn handle(
                         "version": info.version,
                         "face_count": info.face_count,
                         "triangle_count": info.triangle_count,
+                        "tags": info.tags,
                     }
                 }))),
                 Err(e) => Some(crate::json_err(400, e)),

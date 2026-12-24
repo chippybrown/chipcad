@@ -1,4 +1,5 @@
 // Shared ChipCAD expression + length evaluator.
+import { parseLengthMm as parseSharedLengthMm } from './len-parse.js';
 // Every numeric input (tool pills, Push/Pull, dimensions, properties, parameters,
 // dialogs) goes through evalLengthMm / evalNumber so math and mixed units
 // behave the same everywhere.
@@ -189,6 +190,8 @@ function parseDashFeetInches(s) {
 }
 
 export function parseLengthMm(str, units = 'mm') {
+  const shared = parseSharedLengthMm(str, units);
+  if (Number.isFinite(shared)) return shared;
   const s = normalizeInput(str);
   if (!s) return NaN;
   const dash = parseDashFeetInches(s);
@@ -383,11 +386,14 @@ export function evalLengthMm(str, opts = {}) {
   const s = normalizeInput(str);
   if (!s) return { ok: false, error: 'Enter a value', valueMm: NaN };
 
-  const dash = parseDashFeetInches(s);
-  if (dash != null) return { ok: true, valueMm: dash, error: null };
-
-  const standalone = parseLengthMm(s, units);
-  if (Number.isFinite(standalone)) return { ok: true, valueMm: standalone, error: null };
+  // The shared length parser treats "24 - 3/4" as a mixed fraction. Spaced
+  // operators and parentheses are expressions, so only use that parser when
+  // the text is a single length literal.
+  const looksLikeExpr = /[()+*]/.test(s) || /\s[+\-*/]\s/.test(s) || /\s\/\s/.test(s);
+  if (!looksLikeExpr) {
+    const standalone = parseLengthMm(s, units);
+    if (Number.isFinite(standalone)) return { ok: true, valueMm: standalone, error: null };
+  }
 
   if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)) {
     const v = lookupVar(s, vars);

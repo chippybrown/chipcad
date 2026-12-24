@@ -13,9 +13,11 @@
 
   const state = {
     open: false,
-    segs: [],          // picked segments [{a:[3], b:[3], key}]
-    path: [],          // ordered points
+    segs: [],          // picked segments [{a:[3], b:[3], key}] across every selected path
+    path: [],          // ordered points of the active path
     closed: false,
+    paths: [],         // independent paths [{ segs, path, closed }]
+    activePath: 0,
     sample: null,
     profile: { shape: 'circle', diameter: 12.7, arc_sweep_deg: 180, thickness: 3.175, sides: 5, dent_pct: 40,
       width: 19.05, height: 12.7, end_dent_pct: 0, length: 25.4, flat_end: false, swap_flat_end: false,
@@ -233,9 +235,9 @@
     np.push(pointAt(path, false, target));
     return cleanPath(np, false);
   }
-  function preparePath() {
-    let closed = state.closed;
-    let pts = cleanPath(state.path, closed);
+  function preparePathFrom(pathPts, closedIn) {
+    let closed = closedIn;
+    let pts = cleanPath(pathPts, closed);
     if (closed && pts.length < 3) closed = false;
     if (pts.length < 2) return { error: 'Click edges in the view or choose a sample path' };
     if (state.reverse) pts.reverse();
@@ -254,6 +256,31 @@
       else if (ee < -1e-9) { const r = shorten(open, false, -ee); if (!r) return { error: 'Shorten amount is longer than the path' }; open = r; }
     }
     return { path: open, closed: isClosed };
+  }
+  function preparePath() {
+    return preparePathFrom(state.path, state.closed);
+  }
+  function selectedPathList() {
+    if (state.sample) return [{ segs: [], path: state.path, closed: state.closed }];
+    if (state.paths && state.paths.length) return state.paths;
+    if (state.path && state.path.length) return [{ segs: state.segs, path: state.path, closed: state.closed }];
+    return [];
+  }
+  function prepareAllPaths() {
+    const list = selectedPathList();
+    if (!list.length) return { error: 'Click edges in the view or choose a sample path' };
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      const pp = preparePathFrom(list[i].path, list[i].closed);
+      if (pp.error) return { error: list.length > 1 ? ('Path ' + (i + 1) + ': ' + pp.error) : pp.error };
+      out.push(pp);
+    }
+    return { paths: out };
+  }
+  function pathCount() {
+    if (state.sample) return 1;
+    if (state.paths && state.paths.length) return state.paths.length;
+    return state.path && state.path.length ? 1 : 0;
   }
 
   // Bishop-frame stations with mitred corner sections (same construction as the Rust fallback).
@@ -340,6 +367,94 @@
     // merge collinear tessellation pieces of curved edges
     const closed = chain.length > 3 && dist(chain[0], chain[chain.length - 1]) < tol;
     return { path: chain, closed, unused: used.filter(u => !u).length };
+  }
+
+  function splitConnectedGroups(segs) {
+    const left = (segs || []).slice();
+    const groups = [];
+    while (left.length) {
+      const group = [left.shift()];
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (let i = left.length - 1; i >= 0; i--) {
+          if (group.some(g => sameSeg(g, left[i])) || segConnected(left[i], group)) {
+            group.push(left.splice(i, 1)[0]);
+            grew = true;
+          }
+        }
+      }
+      groups.push(group);
+    }
+    return groups;
+  }
+  function makePathFromSegs(segs) {
+    const ch = chainSegments(segs);
+    return { segs: segs.slice(), path: ch.path, closed: ch.closed, unused: ch.unused || 0 };
+  }
+  function flattenPathSegs() {
+    const out = [];
+    for (const p of state.paths || []) for (const s of p.segs || []) out.push(s);
+    return out;
+  }
+  function setActiveFromPaths() {
+    if (!state.paths.length) {
+      state.segs = []; state.path = []; state.closed = false; state.activePath = 0;
+      return;
+    }
+    if (state.activePath < 0 || state.activePath >= state.paths.length) state.activePath = state.paths.length - 1;
+    const a = state.paths[state.activePath];
+    state.path = a.path; state.closed = a.closed;
+    state.segs = flattenPathSegs();
+  }
+  function replacePathsFromSegList(segs) {
+    const groups = splitConnectedGroups(segs);
+    state.paths = groups.map(makePathFromSegs);
+    state.activePath = Math.max(0, state.paths.length - 1);
+    state.sample = null;
+    setActiveFromPaths();
+  }
+  function sketchIdFromKey(key) {
+    if (typeof key !== 'string' || !key.startsWith('s:')) return null;
+    const j = key.indexOf(':', 2);
+    return j > 2 ? key.slice(2, j) : null;
+  }
+  function expandSketchChain(seedSeg, allSegs) {
+    const sid = sketchIdFromKey(seedSeg.key);
+    const pool = sid ? allSegs.filter(s => sketchIdFromKey(s.key) === sid && dist(s.a, s.b) > 1e-6) : [seedSeg];
+    const groups = splitConnectedGroups(pool);
+    return groups.find(g => g.some(s => sameSeg(s, seedSeg))) || [seedSeg];
+  }
+  function pathIndexContaining(seg, groupSegs) {
+    const hit = state.paths.findIndex(p => (p.segs || []).some(s => sameSeg(s, seg)));
+    if (hit >= 0) return hit;
+    return state.paths.findIndex(p => (groupSegs || []).some(g => (p.segs || []).some(s => sameSeg(s, g))));
+  }
+  function mergeTouchingPaths() {
+    let merged = true;
+    while (merged) {
+      merged = false;
+      outer: for (let i = 0; i < state.paths.length; i++) {
+        for (let j = i + 1; j < state.paths.length; j++) {
+          if (state.paths[i].segs.some(s => segConnected(s, state.paths[j].segs))) {
+            state.paths[i] = makePathFromSegs(state.paths[i].segs.concat(state.paths[j].segs));
+            state.paths.splice(j, 1);
+            if (state.activePath === j) state.activePath = i;
+            else if (state.activePath > j) state.activePath--;
+            merged = true;
+            break outer;
+          }
+        }
+      }
+    }
+  }
+  function polypipeHint() {
+    const n = pathCount();
+    if (n > 1) return 'PolyPipe: ' + n + ' paths selected. Shift/Ctrl-click a selected path to remove it, or another separate line to add it, then Create PolyPipe';
+    return 'PolyPipe: click part edges or sketch lines to chain a path. Shift/Ctrl-click to add another separate line or polyline, then Create PolyPipe';
+  }
+  function updateHint() {
+    try { C().setHint(polypipeHint()); } catch (_) {}
   }
 
   function samplePath(kind) {
@@ -495,60 +610,68 @@
     const g = ensureGroup();
     if (!g) return;
     clearGroup();
-    const pp = preparePath();
+    const all = prepareAllPaths();
     const info = panel && panel.querySelector('.pp-status');
-    if (pp.error) { lastInfo = { stations: 0, length: 0, tris: 0, error: pp.error }; if (info) info.textContent = pp.error; return; }
+    if (all.error) { lastInfo = { stations: 0, length: 0, tris: 0, error: all.error }; if (info) info.textContent = all.error; return; }
     const reg = profileRegion();
-    // rings need 'all' for caps
-    const sts = stations(pp.path, pp.closed, state.twist_turns);
-    const geom = buildPreviewMesh(sts, pp.closed, reg);
     const colors = { new: 0x3b82f6, add: 0x22a35a, remove: 0xef4444, intersect: 0xa855f7 };
-    const mat = new T.MeshStandardMaterial({ color: colors[state.mode] || 0x3b82f6, transparent: true, opacity: 0.62, roughness: 0.45, metalness: 0.05, side: T.DoubleSide, depthWrite: false });
-    const mesh = new T.Mesh(geom, mat);
-    mesh.renderOrder = 20;
-    g.add(mesh);
-    // edge outline of rings (subtle) - skip
-    // path line
-    const pathPts = pp.path.map(p => new T.Vector3(p[0], p[1], p[2]));
-    if (pp.closed) pathPts.push(pathPts[0].clone());
-    const pathLine = new T.Line(new T.BufferGeometry().setFromPoints(pathPts), new T.LineBasicMaterial({ color: 0xf59e0b, depthTest: false }));
-    pathLine.renderOrder = 30;
-    g.add(pathLine);
-    // start / end marks
+    const pathColors = [0xf59e0b, 0x22d3ee, 0xa3e635, 0xf472b6, 0xc084fc, 0xfb7185];
+    let stationsN = 0, lengthN = 0, trisN = 0;
     const mk = (p, col) => { const m = new T.Mesh(new T.SphereGeometry(1, 12, 8), new T.MeshBasicMaterial({ color: col, depthTest: false })); m.position.set(p[0], p[1], p[2]); m.renderOrder = 31; m.userData.marker = true; g.add(m); };
-    if (!pp.closed) { mk(pp.path[0], 0x16a34a); mk(pp.path[pp.path.length - 1], 0xdc2626); }
-    // profile stations
-    if (state.stations) {
-      const cnt = Math.max(2, Math.min(40, state.station_count));
-      const L = pathLength(pp.path, pp.closed);
-      const linePos = [];
-      for (let i = 0; i < cnt; i++) {
-        const f = pp.closed ? i / cnt : i / (cnt - 1);
-        const s = f * L;
-        // nearest station frame by arc length, interpolate position along path
-        let best = sts[0];
-        for (const st of sts) if (Math.abs(st.s - s) < Math.abs(best.s - s)) best = st;
-        const p = pointAt(pp.path, pp.closed, s);
-        const st = { ...best, p };
-        for (const loop of [reg.outer, reg.hole]) {
-          if (!loop) continue;
-          for (let j = 0; j < loop.length; j++) {
-            const a = place(st, loop[j]), b = place(st, loop[(j + 1) % loop.length]);
-            linePos.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    all.paths.forEach((pp, pi) => {
+      const sts = stations(pp.path, pp.closed, state.twist_turns);
+      const geom = buildPreviewMesh(sts, pp.closed, reg);
+      const mat = new T.MeshStandardMaterial({ color: colors[state.mode] || 0x3b82f6, transparent: true, opacity: 0.62, roughness: 0.45, metalness: 0.05, side: T.DoubleSide, depthWrite: false });
+      const mesh = new T.Mesh(geom, mat);
+      mesh.renderOrder = 20;
+      g.add(mesh);
+      const pathPts = pp.path.map(p => new T.Vector3(p[0], p[1], p[2]));
+      if (pp.closed) pathPts.push(pathPts[0].clone());
+      const hi = pathColors[pi % pathColors.length];
+      const pathLine = new T.Line(new T.BufferGeometry().setFromPoints(pathPts), new T.LineBasicMaterial({ color: hi, depthTest: false }));
+      pathLine.renderOrder = 30;
+      g.add(pathLine);
+      // Extra highlight so every selected path stays obvious even in a busy view.
+      const glow = new T.Line(new T.BufferGeometry().setFromPoints(pathPts.map(p => p.clone())), new T.LineBasicMaterial({ color: 0xfef08a, depthTest: false, transparent: true, opacity: 0.95 }));
+      glow.renderOrder = 29;
+      g.add(glow);
+      if (!pp.closed) { mk(pp.path[0], 0x16a34a); mk(pp.path[pp.path.length - 1], 0xdc2626); }
+      if (state.stations) {
+        const cnt = Math.max(2, Math.min(40, state.station_count));
+        const L = pathLength(pp.path, pp.closed);
+        const linePos = [];
+        for (let i = 0; i < cnt; i++) {
+          const f = pp.closed ? i / cnt : i / (cnt - 1);
+          const s = f * L;
+          let best = sts[0];
+          for (const st of sts) if (Math.abs(st.s - s) < Math.abs(best.s - s)) best = st;
+          const p = pointAt(pp.path, pp.closed, s);
+          const st = { ...best, p };
+          for (const loop of [reg.outer, reg.hole]) {
+            if (!loop) continue;
+            for (let j = 0; j < loop.length; j++) {
+              const a = place(st, loop[j]), b = place(st, loop[(j + 1) % loop.length]);
+              linePos.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+            }
           }
         }
+        const sg = new T.BufferGeometry();
+        sg.setAttribute('position', new T.Float32BufferAttribute(linePos, 3));
+        const rings = new T.LineSegments(sg, new T.LineBasicMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.75, depthTest: false }));
+        rings.renderOrder = 32;
+        g.add(rings);
       }
-      const sg = new T.BufferGeometry();
-      sg.setAttribute('position', new T.Float32BufferAttribute(linePos, 3));
-      const rings = new T.LineSegments(sg, new T.LineBasicMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.75, depthTest: false }));
-      rings.renderOrder = 32;
-      g.add(rings);
-    }
+      stationsN += sts.length;
+      lengthN += pathLength(pp.path, pp.closed);
+      trisN += geom.getAttribute('position').count / 3;
+    });
     scaleMarkers();
-    lastInfo = { stations: sts.length, length: pathLength(pp.path, pp.closed), tris: geom.getAttribute('position').count / 3, error: reg.warn };
+    lastInfo = { stations: stationsN, length: lengthN, tris: trisN, error: reg.warn };
     if (info) {
+      const n = all.paths.length;
       const L = lastInfo.length;
-      info.textContent = reg.warn ? reg.warn : `Path ${fmtNum(L)} ${unitLbl()} \u00b7 ${sts.length} stations \u00b7 live preview`;
+      const prefix = n > 1 ? (n + ' paths \u00b7 ') : 'Path ';
+      info.textContent = reg.warn ? reg.warn : `${prefix}${fmtNum(L)} ${unitLbl()} \u00b7 ${stationsN} stations \u00b7 live preview`;
     }
   }
 
@@ -698,44 +821,92 @@
     return [...bwd.reverse(), seedSeg, ...fwd];
   }
 
-  function toggleSegment(seg) {
+  function toggleSegment(seg, mods) {
+    const additive = !!(mods && (mods.shift || mods.ctrl || mods.meta));
+    if (state.sample) {
+      state.sample = null;
+      state.paths = [];
+      state.segs = [];
+      state.path = [];
+      state.closed = false;
+    } else if ((!state.paths || !state.paths.length) && state.segs.length) {
+      replacePathsFromSegList(state.segs);
+    }
+    const allSegs = candidateSegments();
     const pid = seg.partId || partIdFromKey(seg.key);
-    const groupSegs = pid ? expandTangentChain(seg, candidateSegments(), 28) : [seg];
-    const i = state.segs.findIndex(s => sameSeg(s, seg));
-    if (i >= 0) {
-      state.segs = state.segs.filter(s => !groupSegs.some(g => sameSeg(s, g)));
-    } else if (state.sample) {
-      state.segs = groupSegs.slice();
-    } else if (state.segs.length && !groupSegs.some(g => segConnected(g, state.segs))) {
-      // CC-133: clicking an edge that does not touch the current path starts a NEW path on that edge
-      // instead of appending a disconnected segment that the chain would ignore (path "jumping back").
-      state.segs = groupSegs.slice();
+    let groupSegs;
+    if (pid) groupSegs = expandTangentChain(seg, allSegs, 28);
+    else if (additive && sketchIdFromKey(seg.key)) groupSegs = expandSketchChain(seg, allSegs);
+    else groupSegs = [seg];
+
+    const hit = pathIndexContaining(seg, groupSegs);
+    if (hit >= 0) {
+      if (additive) {
+        // Shift/Ctrl on an already selected path removes that whole line / polyline.
+        state.paths.splice(hit, 1);
+        state.activePath = Math.max(0, Math.min(state.activePath, state.paths.length - 1));
+      } else {
+        const kept = state.paths[hit].segs.filter(s => !groupSegs.some(g => sameSeg(s, g)));
+        if (!kept.length) state.paths.splice(hit, 1);
+        else state.paths[hit] = makePathFromSegs(kept);
+        state.activePath = Math.max(0, Math.min(hit, state.paths.length - 1));
+      }
+    } else if (additive) {
+      const conn = state.paths.findIndex(p => groupSegs.some(g => segConnected(g, p.segs)));
+      if (conn >= 0) {
+        const segs = state.paths[conn].segs.slice();
+        for (const g of groupSegs) if (!segs.some(s => sameSeg(s, g))) segs.push(g);
+        state.paths[conn] = makePathFromSegs(segs);
+        state.activePath = conn;
+        mergeTouchingPaths();
+      } else {
+        state.paths.push(makePathFromSegs(groupSegs));
+        state.activePath = state.paths.length - 1;
+      }
+    } else if (!state.paths.length) {
+      state.paths = [makePathFromSegs(groupSegs)];
+      state.activePath = 0;
     } else {
-      for (const g of groupSegs) {
-        if (!state.segs.some(s => sameSeg(s, g))) state.segs.push(g);
+      const conn = state.paths.findIndex(p => groupSegs.some(g => segConnected(g, p.segs)));
+      if (conn >= 0) {
+        const segs = state.paths[conn].segs.slice();
+        for (const g of groupSegs) if (!segs.some(s => sameSeg(s, g))) segs.push(g);
+        state.paths[conn] = makePathFromSegs(segs);
+        state.activePath = conn;
+        mergeTouchingPaths();
+      } else {
+        // CC-133: clicking an edge that does not touch the current path starts a NEW path on that edge
+        // instead of appending a disconnected segment that the chain would ignore (path "jumping back").
+        state.paths = [makePathFromSegs(groupSegs)];
+        state.activePath = 0;
       }
     }
     state.sample = null;
-    const ch = chainSegments(state.segs);
-    state.path = ch.path; state.closed = ch.closed;
-    syncPathInfo(ch.unused || 0);
+    setActiveFromPaths();
+    const unused = (state.paths || []).reduce((n, p) => n + (p.unused || 0), 0);
+    syncPathInfo(unused);
+    updateHint();
     schedulePreview();
   }
 
   function useSelectedEdges() {
     const segs = selectionSegments();
     if (!segs.length) { toast('Select one or more part edges first, or click edges in the view', true); return; }
-    const ch = loadSegments(segs);
-    syncPathInfo(ch.unused || 0);
+    loadSegments(segs);
+    syncPathInfo(0);
+    updateHint();
     schedulePreview();
   }
 
   function setSample(kind) {
     const s = samplePath(kind);
     state.segs = [];
+    state.paths = [];
+    state.activePath = 0;
     state.sample = kind;
     state.path = s.path; state.closed = s.closed;
     syncPathInfo(0);
+    updateHint();
     schedulePreview();
   }
 
@@ -743,9 +914,23 @@
     if (!panel) return;
     const el = panel.querySelector('.pp-path-info');
     if (!el) return;
+    const n = pathCount();
     if (state.sample) el.textContent = 'Sample path: ' + ({ straight: 'Straight', elbow: '90\u00b0 Elbow', ubend: 'U-Bend', helix: 'Helix' }[state.sample] || state.sample);
-    else if (!state.segs.length) el.textContent = 'No path yet \u2014 click edges or pick a sample';
-    else el.textContent = `${state.segs.length} edge segment${state.segs.length === 1 ? '' : 's'} \u00b7 ${state.closed ? 'closed loop' : state.path.length + ' points'}${unused ? ' \u00b7 ' + unused + ' not connected (ignored)' : ''}`;
+    else if (!n) el.textContent = 'No path yet \u2014 click edges or pick a sample. Shift/Ctrl-click adds another line.';
+    else {
+      const segsN = state.segs.length;
+      const pathLbl = n + ' path' + (n === 1 ? '' : 's') + ' selected';
+      const detail = n === 1
+        ? `${segsN} edge segment${segsN === 1 ? '' : 's'} \u00b7 ${state.closed ? 'closed loop' : state.path.length + ' points'}`
+        : `${segsN} edge segment${segsN === 1 ? '' : 's'}`;
+      el.textContent = `${pathLbl} \u00b7 ${detail}${unused ? ' \u00b7 ' + unused + ' not connected (ignored)' : ''}`;
+    }
+    const badge = panel.querySelector('.pp-path-count');
+    if (badge) {
+      badge.textContent = n ? (n + ' path' + (n === 1 ? '' : 's')) : '0 paths';
+      badge.classList.toggle('has-paths', n > 0);
+      badge.classList.toggle('multi', n > 1);
+    }
     panel.querySelectorAll('[data-sample]').forEach(b => b.classList.toggle('active', b.dataset.sample === state.sample));
   }
 
@@ -828,8 +1013,9 @@
       '</div>' +
       editNote +
       '<div class="pp-sec">' +
-        '<div class="pp-sec-h">Path</div>' +
+        '<div class="pp-sec-h">Path <span class="pp-path-count">0 paths</span></div>' +
         '<div class="pp-path-info"></div>' +
+        '<div class="pp-path-hint">Shift-click or Ctrl-click to add or remove a separate line</div>' +
         '<div class="pp-samples">' +
           '<button type="button" data-sample="straight">Straight</button>' +
           '<button type="button" data-sample="elbow">90\u00b0 Elbow</button>' +
@@ -936,7 +1122,7 @@
     if (b.classList.contains('pp-x') || b.dataset.act === 'cancel') { close(); return; }
     if (b.dataset.act === 'create') { if (state.edit) updateEdited(); else create(); return; }
     if (b.dataset.act === 'use-sel') { useSelectedEdges(); return; }
-    if (b.dataset.act === 'clear-path') { state.segs = []; state.path = []; state.closed = false; state.sample = null; syncPathInfo(0); schedulePreview(); return; }
+    if (b.dataset.act === 'clear-path') { clearPathState(); syncPathInfo(0); updateHint(); schedulePreview(); return; }
     if (b.dataset.sample) { setSample(b.dataset.sample); return; }
     if (b.dataset.shape) { state.profile.shape = b.dataset.shape; refreshProfileFields(); return; }
     if (b.dataset.wall) { state.wall_outside = b.dataset.wall === 'out'; renderPanel(); return; }
@@ -945,19 +1131,23 @@
   }
 
   function requestBody() {
-    return {
-      path: state.path, closed: state.closed, reverse: state.reverse,
+    const list = selectedPathList();
+    const first = list[0] || { path: state.path, closed: state.closed };
+    const body = {
+      path: first.path, closed: first.closed, reverse: state.reverse,
       profile: state.profile,
       hollow: state.hollow, wall: state.wall, wall_outside: state.wall_outside,
       rotate_deg: state.rotate_deg, offset_x: state.offset_x, offset_y: state.offset_y, twist_turns: state.twist_turns,
       trim_from: state.trim_from, trim_to: state.trim_to, extend_start: state.extend_start, extend_end: state.extend_end,
       mode: state.mode, target_part_id: state.mode === 'new' ? null : state.target,
     };
+    if (list.length > 1) body.paths = list.map(p => ({ path: p.path, closed: p.closed }));
+    return body;
   }
 
   async function create() {
-    const pp = preparePath();
-    if (pp.error) { toast(pp.error, true); return null; }
+    const all = prepareAllPaths();
+    if (all.error) { toast(all.error, true); return null; }
     if (state.mode !== 'new' && !state.target) { toast('Choose a target part', true); return null; }
     const btn = panel && panel.querySelector('[data-act="create"]');
     if (btn) { btn.disabled = true; btn.textContent = 'Creating\u2026'; }
@@ -970,8 +1160,9 @@
       if (btn) { btn.disabled = false; btn.textContent = 'Create PolyPipe'; }
     }
     if (res && res.id) {
-      toast('PolyPipe created');
-      try { await rememberPolyPipe(res, body, before); } catch (e) { console.warn('PolyPipe metadata', e); }
+      const n = (res.ids && res.ids.length) ? res.ids.length : all.paths.length;
+      toast(n > 1 ? (n + ' PolyPipes created') : 'PolyPipe created');
+      try { await rememberPolyPipe(res, body, before, selectedPathList()); } catch (e) { console.warn('PolyPipe metadata', e); }
       // CC-133: forget the finished path so the next PolyPipe starts clean on whatever edge is picked next.
       clearPathState();
       state.createdSinceOpen = true;
@@ -1014,7 +1205,7 @@
     e.stopImmediatePropagation();
     e.preventDefault();
     suppressClickUntil = performance.now() + 400;
-    toggleSegment(seg);
+    toggleSegment(seg, { shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey });
   }
   let suppressClickUntil = 0;
   function onClickCapture(e) {
@@ -1042,16 +1233,14 @@
     return raw;
   }
 
-  // CC-133: load segments as THE path, replacing anything left over from before.
+  // Load segments as the current selection. Disconnected groups become separate paths.
   function loadSegments(segs) {
-    state.segs = segs;
-    state.sample = null;
-    const ch = chainSegments(state.segs);
-    state.path = ch.path; state.closed = ch.closed;
-    return ch;
+    replacePathsFromSegList(segs || []);
+    return { path: state.path, closed: state.closed, unused: 0 };
   }
   function clearPathState() {
     state.segs = []; state.path = []; state.closed = false; state.sample = null;
+    state.paths = []; state.activePath = 0;
   }
 
   // CC-133: open PolyPipe on the currently selected edge(s) / sketch line(s), replacing any stale path.
@@ -1091,9 +1280,9 @@
     state.createdSinceOpen = false;
     if (!state.path.length) setSampleSilent('elbow');
     renderPanel();
-    try { C().setHint('PolyPipe: click part edges or sketch lines to chain a path, adjust the profile, then Create PolyPipe'); } catch (_) {}
+    updateHint();
   }
-  function setSampleSilent(kind) { const s = samplePath(kind); state.sample = kind; state.path = s.path; state.closed = s.closed; }
+  function setSampleSilent(kind) { const s = samplePath(kind); state.sample = kind; state.paths = []; state.segs = []; state.path = s.path; state.closed = s.closed; }
 
   function close() {
     state.open = false;
@@ -1101,6 +1290,7 @@
     restoreEditPartVisibility();
     if (panel) panel.classList.add('hidden');
     clearGroup();
+    try { C().setHint('Click any planar face to Push / Pull.'); } catch (_) {}
   }
 
   // ---------------- CC-133: PolyPipe parameters remembered in scene_meta so History can re-edit ----------------
@@ -1128,12 +1318,19 @@
   }
   const isBoolMode = (m) => { m = String(m || 'new').toLowerCase(); return !(m === 'new' || m === ''); };
 
-  async function rememberPolyPipe(res, body, before) {
+  async function rememberPolyPipe(res, body, before, preparedPaths) {
     const proj = await getProject();
     if (!proj) return;
     const patch = {};
     if (!isBoolMode(body.mode)) {
-      patch[res.id] = { req: clone(body), partId: res.id, mode: 'new' };
+      const ids = (res.ids && res.ids.length) ? res.ids : [res.id];
+      ids.forEach((id, i) => {
+        const req = clone(body);
+        delete req.paths;
+        const src = preparedPaths && preparedPaths[i];
+        if (src) { req.path = clone(src.path); req.closed = !!src.closed; }
+        patch[id] = { req, partId: id, mode: 'new' };
+      });
     } else {
       const tid = res.id;
       const beforeTarget = before && (before.parts || []).find(p => p.id === tid);
@@ -1164,12 +1361,19 @@
     }
     state.mode = r.mode || 'new';
     state.target = r.target_part_id || null;
-    state.path = Array.isArray(r.path) ? clone(r.path) : [];
-    state.closed = !!r.closed;
     state.sample = null;
-    state.segs = [];
-    for (let i = 0; i + 1 < state.path.length; i++) state.segs.push({ a: state.path[i].slice(), b: state.path[i + 1].slice(), key: 'edit:' + i });
-    if (state.closed && state.path.length > 2) state.segs.push({ a: state.path[state.path.length - 1].slice(), b: state.path[0].slice(), key: 'edit:close' });
+    const specs = (Array.isArray(r.paths) && r.paths.length) ? r.paths : [{ path: r.path, closed: r.closed }];
+    state.paths = [];
+    specs.forEach((spec, pi) => {
+      const path = Array.isArray(spec.path) ? clone(spec.path) : [];
+      const closed = !!spec.closed;
+      const segs = [];
+      for (let i = 0; i + 1 < path.length; i++) segs.push({ a: path[i].slice(), b: path[i + 1].slice(), key: 'edit:' + pi + ':' + i });
+      if (closed && path.length > 2) segs.push({ a: path[path.length - 1].slice(), b: path[0].slice(), key: 'edit:' + pi + ':close' });
+      state.paths.push({ segs, path, closed, unused: 0 });
+    });
+    state.activePath = 0;
+    setActiveFromPaths();
   }
 
   async function openEdit(partId) {
@@ -1203,7 +1407,7 @@
   async function updateEdited() {
     const ed = state.edit;
     if (!ed) return;
-    const pp = preparePath();
+    const pp = prepareAllPaths();
     if (pp.error) { toast(ed.legacy ? 'Click the path edges for this PolyPipe first' : pp.error, true); return; }
     const btn = panel && panel.querySelector('[data-act="create"]');
     if (btn) { btn.disabled = true; btn.textContent = 'Updating\u2026'; }
@@ -1484,7 +1688,8 @@
     if (controls && controls.addEventListener) controls.addEventListener('change', () => { if (state.open) scaleMarkers(); });
     window.ChipCADPolyPipe = {
       open, close, create, setSample, useSelectedEdges, openFromSelection, openEdit, isPolyPipePart, canEditPart: isPolyPipePart, expandTangentChain,
-      getState: () => JSON.parse(JSON.stringify({ ...state, preview: lastInfo, previewChildren: group ? group.children.length : 0 })),
+      getState: () => JSON.parse(JSON.stringify({ ...state, preview: lastInfo, previewChildren: group ? group.children.length : 0, pathCount: pathCount() })),
+      toggleSegment, splitConnectedGroups, prepareAllPaths,
       set: (patch) => { Object.assign(state, patch || {}); if (patch && patch.profile) state.profile = { ...state.profile, ...patch.profile }; if (state.open) renderPanel(); },
       requestBody,
       _stations: () => { const pp = preparePath(); return pp.error ? [] : stations(pp.path, pp.closed, state.twist_turns); },

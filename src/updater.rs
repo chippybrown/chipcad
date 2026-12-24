@@ -644,7 +644,7 @@ mod tests {
         assert!(is_newer("0.1.40", "0.1.39"));
         assert!(!is_newer("0.1.40", "0.1.40"));
         assert!(is_newer("0.2.0", "0.1.40"));
-        assert!(is_newer("v0.1.41", "0.1.40"));
+        assert!(is_newer("v0.1.42", "0.1.41"));
         assert!(!is_newer("0.1.39", "0.1.40"));
         assert!(is_newer("0.10.0", "0.9.9"));
         assert!(!is_newer("garbage", "0.1.40"));

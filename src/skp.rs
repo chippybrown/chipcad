@@ -22,6 +22,8 @@ pub struct SkpImportResult {
     pub version: String,
     pub face_count: usize,
     pub triangle_count: usize,
+    /// SketchUp tag / layer names discovered in the file (Layer0 / Untagged omitted).
+    pub tags: Vec<String>,
 }
 
 /// Entry point for importing a SketchUp .skp or COLLADA .dae byte buffer.
@@ -184,6 +186,12 @@ impl<'a> BinCursor<'a> {
     fn remaining(&self) -> usize {
         self.data.len().saturating_sub(self.pos)
     }
+    fn looks_like_utf16_prefixed(&self) -> bool {
+        self.remaining() >= 4
+            && self.data[self.pos] == 0xFF
+            && self.data[self.pos + 1] == 0xFE
+            && self.data[self.pos + 2] == 0xFF
+    }
     fn read_u8(&mut self) -> Option<u8> {
         if self.pos < self.data.len() {
             let v = self.data[self.pos];
@@ -302,6 +310,7 @@ fn parse_classic_skp(bytes: &[u8]) -> Result<SkpImportResult, String> {
     let mut edge_uses: HashMap<usize, SkpEdgeUse> = HashMap::new();
     let mut loops: HashMap<usize, Vec<usize>> = HashMap::new(); // loop_id -> edge_use_ids or vertex_ids
     let mut faces: Vec<Vec<usize>> = Vec::new(); // each face -> outer loop vertex_ids
+    let mut tags: Vec<String> = Vec::new();
 
     // Scan structured MFC CArchive object records starting with 0xFFFF (new class def)
     // or 0x8000 | class_pid (instance of known class).
@@ -348,6 +357,7 @@ fn parse_classic_skp(bytes: &[u8]) -> Result<SkpImportResult, String> {
                 &mut edge_uses,
                 &mut loops,
                 &mut faces,
+                &mut tags,
             );
         } else if (tag & 0x8000) != 0 {
             let class_pid = tag & 0x7FFF;
@@ -363,6 +373,7 @@ fn parse_classic_skp(bytes: &[u8]) -> Result<SkpImportResult, String> {
                     &mut edge_uses,
                     &mut loops,
                     &mut faces,
+                    &mut tags,
                 );
             }
         }
@@ -451,12 +462,16 @@ fn parse_classic_skp(bytes: &[u8]) -> Result<SkpImportResult, String> {
 
     let triangle_count = indices.len() / 3;
     let mesh = mesh_io::finalize_mesh(positions, normals, indices)?;
+    if tags.is_empty() {
+        tags = scan_skp_tag_names(bytes);
+    }
     Ok(SkpImportResult {
         mesh,
         format: "skp".into(),
         version,
         face_count,
         triangle_count,
+        tags: normalize_tag_names(tags),
     })
 }
 
@@ -470,6 +485,7 @@ fn parse_mfc_object(
     edge_uses: &mut HashMap<usize, SkpEdgeUse>,
     loops: &mut HashMap<usize, Vec<usize>>,
     faces: &mut Vec<Vec<usize>>,
+    tags: &mut Vec<String>,
 ) {
     match cname {
         "CVertex" => {
@@ -537,8 +553,98 @@ fn parse_mfc_object(
                 }
             }
         }
+        "CLayer" | "CLayerStub" => {
+            // SketchUp stores the tag name as an MFC UTF-16 string when present.
+            if cur.looks_like_utf16_prefixed() {
+                if let Some(name) = cur.read_utf16_prefixed() {
+                    push_tag_name(tags, &name);
+                }
+            }
+        }
         _ => {}
     }
+}
+
+fn push_tag_name(tags: &mut Vec<String>, raw: &str) {
+    let name = raw.trim();
+    if name.is_empty() {
+        return;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower == "layer0" || lower == "untagged" || lower == "layer 0" {
+        return;
+    }
+    if !tags.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+        tags.push(name.to_string());
+    }
+}
+
+fn normalize_tag_names(tags: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in tags {
+        push_tag_name(&mut out, &t);
+    }
+    out
+}
+
+/// Fallback scan: SketchUp files keep the ASCII class name `CLayer` near each tag record.
+fn scan_skp_tag_names(bytes: &[u8]) -> Vec<String> {
+    let mut tags = Vec::new();
+    let needle = b"CLayer";
+    let mut i = 0usize;
+    while i + needle.len() < bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let window_end = (i + 96).min(bytes.len());
+            let mut j = i + needle.len();
+            while j + 4 < window_end {
+                if bytes[j] == 0xFF && bytes[j + 1] == 0xFE && bytes[j + 2] == 0xFF {
+                    let mut cur = BinCursor::new(&bytes[j..window_end]);
+                    if let Some(name) = cur.read_utf16_prefixed() {
+                        push_tag_name(&mut tags, &name);
+                    }
+                    break;
+                }
+                j += 1;
+            }
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    tags
+}
+
+fn extract_dae_tag_names(xml: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = xml[pos..].find("layer=") {
+        let start = pos + rel + 6;
+        let rest = &xml[start..];
+        let quote = rest.chars().next();
+        if quote == Some('"') || quote == Some('\'') {
+            let q = quote.unwrap();
+            if let Some(end) = rest[1..].find(q) {
+                push_tag_name(&mut tags, &rest[1..1 + end]);
+                pos = start + 1 + end;
+                continue;
+            }
+        }
+        pos = start;
+    }
+    pos = 0;
+    while let Some(rel) = xml[pos..].find("<layer") {
+        let start = pos + rel;
+        if let Some(gt) = xml[start..].find('>') {
+            let body_start = start + gt + 1;
+            if let Some(end) = xml[body_start..].find("</layer>") {
+                push_tag_name(&mut tags, xml[body_start..body_start + end].trim());
+                pos = body_start + end;
+                continue;
+            }
+        }
+        pos = start + 6;
+    }
+    tags
 }
 
 fn resolve_loop_points(
@@ -759,6 +865,7 @@ pub fn parse_dae(xml: &str) -> Result<SkpImportResult, String> {
         version: "COLLADA".into(),
         face_count,
         triangle_count,
+        tags: extract_dae_tag_names(xml),
     })
 }
 
@@ -1100,5 +1207,36 @@ mod tests {
         assert_eq!(res.triangle_count, 2);
         assert!((res.mesh.bbox_max[0] - 50.8).abs() < 1e-3);
         assert!((res.mesh.bbox_max[1] - 25.4).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_dae_maps_sketchup_tags() {
+        let dae = r##"<?xml version="1.0" encoding="utf-8"?>
+<COLLADA version="1.4.1">
+  <asset><unit meter="0.0254" name="inch"/></asset>
+  <library_visual_scenes>
+    <visual_scene id="s1">
+      <node id="n1" name="Panel" layer="Casework">
+        <instance_geometry url="#g1"/>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <library_geometries>
+    <geometry id="g1">
+      <mesh>
+        <source id="pos-src">
+          <float_array id="pos-arr" count="12">0 0 0  2 0 0  2 1 0  0 1 0</float_array>
+        </source>
+        <vertices id="verts"><input semantic="POSITION" source="#pos-src"/></vertices>
+        <triangles count="2">
+          <input semantic="VERTEX" source="#verts" offset="0"/>
+          <p>0 1 2 0 2 3</p>
+        </triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+</COLLADA>"##;
+        let res = parse_dae(dae).expect("tagged COLLADA should parse");
+        assert_eq!(res.tags, vec!["Casework".to_string()]);
     }
 }
