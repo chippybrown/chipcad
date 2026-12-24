@@ -155,6 +155,7 @@ pub enum PartBase {
         source_name: String,
     },
     /// Parametric PolyPipe: path, profile, wall, and orientation are stored and rebuilt.
+    #[serde(rename = "polypipe")]
     PolyPipe {
         req: PolyPipeReq,
     },
@@ -203,6 +204,7 @@ pub enum PartBaseSummary {
         source_name: String,
         triangle_count: usize,
     },
+    #[serde(rename = "polypipe")]
     PolyPipe {
         shape: String,
         diameter: f64,
@@ -452,6 +454,7 @@ pub enum PartOp {
         #[serde(default)]
         items: Vec<crate::artwork::ArtworkItem>,
     },
+    #[serde(rename = "polypipe")]
     PolyPipe {
         id: String,
         req: PolyPipeReq,

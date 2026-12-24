@@ -10981,6 +10981,7 @@ function renderInspector() {
   });
 
   if (window.ChipCADHistory) window.ChipCADHistory.wire(part);
+  try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {}
   if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
 
   document.getElementById('btn-toggle-history').onclick = () => {
@@ -11272,7 +11273,8 @@ function applyState(state, focusPartId = null) {
   renderInspector();
   rebuildScene();
   updateDimensionOverlays();
-  try { window.ChipCADHistoryOps?.restoreSketches?.(state); window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {}
+  try { window.ChipCADHistoryOps?.restoreSketches?.(state); } catch (_) {}
+  setTimeout(() => { try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {} }, 0);
 }
 
 // ---- Prefs & Toolbar Wiring ----

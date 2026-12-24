@@ -1384,10 +1384,13 @@
     const live = (proj.parts || []).find(p => p.id === partId) || part;
     let rec = metaMap(proj)[partId];
     if (stepId) {
-      const step = (live.steps || []).find(s => s.id === stepId && s.kind === 'polypipe');
+      const step = (live.steps || []).find(s => s.id === stepId && (s.kind === 'polypipe' || s.kind === 'poly_pipe'));
       if (step && step.req) rec = { req: step.req, partId, mode: step.req.mode || 'add', stepId };
-    } else if (live.base && live.base.kind === 'polypipe' && live.base.req) {
+    } else if (live.base && (live.base.kind === 'polypipe' || live.base.kind === 'poly_pipe') && live.base.req) {
       rec = { req: live.base.req, partId, mode: 'new' };
+    } else {
+      const step = [...(live.steps || [])].reverse().find(s => (s.kind === 'polypipe' || s.kind === 'poly_pipe') && s.req);
+      if (step) rec = { req: step.req, partId, mode: step.req.mode || 'add', stepId: step.id };
     }
     if (rec && rec.req) {
       applyReqToState(rec.req);

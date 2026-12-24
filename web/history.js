@@ -86,6 +86,7 @@
       case 'joinery': return (st.label || 'Joinery') + (st.role ? ' (' + (st.role === 'host' ? 'Host' : 'Mating') + ')' : '') + (st.dogbones ? ' + dogbones' : '');
       case 'artwork': return 'Artwork' + (st.label ? ': ' + st.label : ' (V-Carve ' + (st.v_angle_deg || 90) + '°)');
       case 'scale': return 'Scale';
+      case 'poly_pipe':
       case 'polypipe': {
         const req = st.req || {};
         const shape = req.profile?.shape || 'circle';
@@ -297,7 +298,7 @@
         if (isRollbackMode(live())) {
           setIndex(live(), n);
         } else {
-          openEditor(live(), n, row);
+          triggerEditForRow(live(), n);
         }
       });
       row.addEventListener('contextmenu', (e) => {
@@ -449,6 +450,10 @@
   }
 
   function openEditor(part, n, anchorEl) {
+    const step = n > 1 ? (part.steps || [])[n - 2] : null;
+    if ((n === 1 && (part.base?.kind === 'polypipe' || part.base?.kind === 'poly_pipe' || isPolyPipePart(part))) || step?.kind === 'polypipe' || step?.kind === 'poly_pipe') {
+      if (window.ChipCADPolyPipe?.openEdit) { window.ChipCADPolyPipe.openEdit(part.id, step?.id || null); return; }
+    }
     closeEditor();
     editor = { partId: part.id, stepId: null, n };
     const b = editorBodyHtml(part, n);
@@ -542,7 +547,7 @@
     'push_pull', 'sketch_extrude', 'cut_hole', 'cut_pocket', 'cut_rect',
     'fillet', 'chamfer', 'shell', 'hole_wizard', 'draft',
     'transform', 'scale', 'mirror', 'thread', 'rib_emboss', 'direct_face_edit', 'polypipe',
-    'boolean', 'woodwork', 'split', 'artwork', 'joinery',
+    'boolean', 'woodwork', 'split', 'artwork', 'joinery', 'poly_pipe',
   ]);
 
   function isPolyPipePart(part) {
@@ -580,7 +585,7 @@
     if (isRollbackMode(part)) exitRollback();
     const row = document.querySelector('#hist-section .hist-row[data-hist-n="' + n + '"]');
     const step = n > 1 ? (part.steps || [])[n - 2] : null;
-    if ((n === 1 && (part.base?.kind === 'polypipe' || isPolyPipePart(part))) || step?.kind === 'polypipe') {
+    if ((n === 1 && (part.base?.kind === 'polypipe' || part.base?.kind === 'poly_pipe' || isPolyPipePart(part))) || step?.kind === 'polypipe' || step?.kind === 'poly_pipe') {
       if (window.ChipCADPolyPipe?.openEdit) { window.ChipCADPolyPipe.openEdit(part.id, step?.id || null); return; }
       if (row) {
         row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
