@@ -16284,6 +16284,7 @@ const ChipCADFiles = (() => {
         else if (a === 'save') saveProject(false);
         else if (a === 'saveas') saveProject(true);
         else if (a === 'sheet') window.ChipCADSheets?.openDrawingSheet?.();
+        else if (a === 'labels') window.ChipCADLabels?.openLabelsModal?.();
         else if (a === 'sharelan') window.ChipCADSheets?.openShareLan?.();
         else if (a === 'settings') openSettings();
         else if (a === 'undo') { if (!item.disabled) doUndo(); }
@@ -16844,6 +16845,7 @@ window.ChipCADFiles = ChipCADFiles;
 
 // CC-83: Load Scaled 2D Drawing Sheets (PDF/SVG), Searchable Settings, and LAN Live View
 import('./sheets.js?v=0.1.38').catch(err => console.error('Failed to load sheets.js:', err));
+import('./labels.js?v=0.1.41-labels2').catch(err => console.error('Failed to load labels.js:', err));
 
 // ==== CC-84: hooks for Multi-Project Document Tabs (web/tabs.js) ====
 window.ChipCADDocHost = {
@@ -16917,6 +16919,7 @@ window.ChipCADDocHost = {
   applyState: (st) => applyState(st),
 };
 import('./sheets.js?v=0.1.38').catch(err => console.error('Failed to load sheets.js:', err));
+import('./labels.js?v=0.1.41-labels2').catch(err => console.error('Failed to load labels.js:', err));
 
 // ---- CC-91: Tabbed Settings modal (left category tabs, search across tabs, factory reset) ----
 (function initTabbedSettings() {

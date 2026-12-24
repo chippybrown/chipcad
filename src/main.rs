@@ -13,6 +13,7 @@ mod skp;
 mod polypipe;
 mod joinery;
 mod dovetail;
+mod labels_js;
 mod history;
 mod updater;
 mod ref_images;

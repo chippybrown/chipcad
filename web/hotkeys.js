@@ -66,6 +66,7 @@ const HK_DEFS = [
   ['mesh_slicer', 'Mesh & Slicer', 'I/O & Sheets', '', 'stl 3mf obj'],
   ['parameters', 'Parameters & Configs', 'I/O & Sheets', '', ''],
   ['drawings', 'Shop Drawings', 'I/O & Sheets', '', ''],
+  ['part_labels', 'Part Labels', 'I/O & Sheets', '', 'labels print qr'],
   ['view_home', 'Home View', 'View', 'h', 'iso'],
   ['view_fit', 'Fit All in View', 'View', 'shift+z', 'zoom extents'],
 ];
