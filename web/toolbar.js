@@ -6,7 +6,7 @@ export const PIN_STORAGE_KEY = 'chipcad_pinned_tools';
 export const DEFAULT_PINNED = [
   'select', 'line', 'rect', 'circle', 'arc',
   'push_pull', 'offset', 'move', 'rotate', 'scale',
-  'tape', 'dim', 'eraser',
+  'tape', 'dim', 'text_tool', 'eraser',
 ];
 
 export const TOOL_GROUPS = [
@@ -54,7 +54,6 @@ export const TOOL_GROUPS = [
       { id: 'follow_me', name: 'Follow Me / Sweep', key: 'Shift+F', desc: 'Sweep a profile along a line/arc/spline path' },
       { id: 'revolve', name: 'Revolve', key: '', desc: 'Revolve a closed profile around an axis (up to 360°)' },
       { id: 'loft', name: 'Loft', key: '', desc: 'Blend smoothly between 2 or more sketch profiles' },
-      { id: 'text_tool', name: 'Text', key: '', desc: 'Place callout labels or extruded solid text' },
       { id: 'artwork_vcarve', name: 'Artwork & V-Carve', key: '', desc: 'Add TTF Text & Vector linework with 3D V-Carve simulation on a face' },
     ],
   },
@@ -97,6 +96,9 @@ export const TOOL_GROUPS = [
     tools: [
       { id: 'tape', name: 'Tape Measure', key: 'T', desc: 'Measure distances and pull persistent construction guide lines' },
       { id: 'dim', name: 'Dimension', key: 'D', desc: 'Place clickable linear, radius, and diameter callouts' },
+      { id: 'text_tool', name: 'Leader Label', key: '', desc: 'Click a point, edge, face, vertex, or Part, drag a leader, and type a note' },
+      { id: 'text_screen', name: 'Screen Text', key: '', desc: 'Place a text note on the screen with no leader' },
+      { id: 'text_3d', name: '3D Text', key: '', desc: 'Extrude solid 3D text' },
       { id: 'protractor', name: 'Protractor', key: '', desc: '3-click angled construction guide lines with exact degree input' },
       { id: 'construction_geom', name: 'Construction Geom', key: '', desc: 'Create Offset Plane, Midplane, Angled Plane, Axis, and Point' },
       { id: 'section', name: 'Section Plane', key: 'X', desc: 'Live draggable cross-section cut plane' },
@@ -348,11 +350,13 @@ export const LEFT_DOCK = [
   { id: 'polygon', variants: [] },
   { id: 'spline', variants: [] },
   { id: 'slot', variants: [] },
+  { sep: true },
+  { id: 'text_tool', variants: ['text_screen', 'text_3d'] },
 ];
 
 export const TOP_RIBBON = [
   { label: 'Build', tools: [
-    { id: 'push_pull', featured: true, shortLabel: 'Push/Pull' }, { id: 'follow_me' }, { id: 'revolve' }, { id: 'loft' }, { id: 'text_tool' },
+    { id: 'push_pull', featured: true, shortLabel: 'Push/Pull' }, { id: 'follow_me' }, { id: 'revolve' }, { id: 'loft' },
   ] },
   { label: 'Modify', tools: [
     { id: 'fillet', variants: ['chamfer', 'sketch_fillet'] }, { id: 'chamfer' }, { id: 'shell' },
@@ -366,7 +370,7 @@ export const TOP_RIBBON = [
     { id: 'pattern_3d' }, { id: 'align' }, { id: 'woodwork_joints' }, { id: 'assemblies' },
   ] },
   { label: 'Measure', tools: [
-    { id: 'tape' }, { id: 'dim' }, { id: 'protractor' }, { id: 'construction_geom' }, { id: 'section' }, { id: 'mass_props' },
+    { id: 'tape' }, { id: 'dim' }, { id: 'text_tool', variants: ['text_screen', 'text_3d'] }, { id: 'protractor' }, { id: 'construction_geom' }, { id: 'section' }, { id: 'mass_props' },
   ] },
 ];
 

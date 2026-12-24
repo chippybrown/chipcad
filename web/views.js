@@ -47,7 +47,7 @@ function init(C) {
     '  <button type="button" class="cvp-collapse" id="cvp-collapse" title="Collapse / expand View panel">&#9662;</button>',
     '</div>',
     '<div class="cvp-body" id="cvp-body">',
-    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="labels" title="Labels: show or hide all part labels / callouts (click to toggle)"><span class="cvp-name">Labels</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="labels" title="Labels: show or hide part labels, balloons, and leader text notes (click to toggle)"><span class="cvp-name">Labels</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="measurements" title="Measurements: show or hide dimension lines and measurement badges (click to toggle)"><span class="cvp-name">Measurements</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="hideBack" title="Hide Back Labels: hide labels whose anchor is behind solid parts (click to toggle)"><span class="cvp-name">Hide Back Labels</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="grid" title="Grid: show or hide the grid (click to toggle)"><span class="cvp-name">Grid</span><span class="cvp-eye-wrap"></span></div>',
@@ -379,8 +379,12 @@ function init(C) {
   }
 
   function labelEls() {
+    const out = [];
     const g = document.getElementById('v014-2d-labels');
-    return g ? Array.from(g.children) : [];
+    if (g) out.push(...g.children);
+    const t = document.getElementById('chipcad-text-labels');
+    if (t) out.push(...t.querySelectorAll('.ctl-box'));
+    return out;
   }
 
   function updateOcclusion(force) {
@@ -418,6 +422,12 @@ function init(C) {
   if (labelRoot) {
     new MutationObserver(() => { updateOcclusion(true); updateHiddenPartAnnotations(); }).observe(labelRoot, { childList: true });
   }
+  const watchTextLabels = () => {
+    const textRoot = document.getElementById('chipcad-text-labels');
+    if (!textRoot) { setTimeout(watchTextLabels, 80); return; }
+    new MutationObserver(() => { updateOcclusion(true); updateHiddenPartAnnotations(); }).observe(textRoot, { childList: true });
+  };
+  watchTextLabels();
 
 
 

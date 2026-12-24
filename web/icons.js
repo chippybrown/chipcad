@@ -34,7 +34,9 @@ export const ICONS = {
   revolve: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="3" x2="12" y2="21" stroke-dasharray="2.5 2"/><path d="M12 6c5 0 8 2.7 8 6s-3 6-8 6" fill="currentColor" fill-opacity="0.14"/><path d="M5 9.5A8 4 0 1 0 19 9.5"/></svg>',
   loft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="5" ry="2.5" fill="currentColor" fill-opacity="0.14"/><rect x="4" y="15" width="16" height="5" rx="1.5" fill="currentColor" fill-opacity="0.14"/><line x1="7" y1="6.5" x2="4.5" y2="16"/><line x1="17" y1="6.5" x2="19.5" y2="16"/></svg>',
   artwork_vcarve: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M12 6v12M8 18h8"/><path d="M5 14l7 5 7-5" stroke-dasharray="2 2"/></svg>',
-  text_tool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M12 6v13"/><path d="M8 19h8"/></svg>',
+  text_tool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 19.5l4.2-4.2"/><path d="M3.2 19.8l.9-3.1 2.2 2.2z" fill="currentColor"/><path d="M9 4.5h11.2a1.6 1.6 0 0 1 1.6 1.6v7.2a1.6 1.6 0 0 1-1.6 1.6H13l-3.2 2.6V14.9H9A1.6 1.6 0 0 1 7.4 13.3V6.1A1.6 1.6 0 0 1 9 4.5z" fill="currentColor" fill-opacity="0.14"/><path d="M10.4 8h8M10.4 10.6h5.6"/></svg>',
+  text_screen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="currentColor" fill-opacity="0.12"/><path d="M7 10h10M7 13.2h7"/></svg>',
+  text_3d: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 19.2L11.2 4.8h2.2L19.4 19.2h-2.7l-1.2-3.3H9.1L7.9 19.2H5.2zm4.6-5.6h4.8L12.2 7.8 9.8 13.6z" fill="currentColor" stroke="none"/><path d="M13.4 4.8l2.1-1.1 5.6 13.4-2.1 1.1" fill="currentColor" fill-opacity="0.22" stroke="none"/></svg>',
 
   // Solid Modify
   fillet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V11a7 7 0 0 1 7-7h9v16H4z" fill="currentColor" fill-opacity="0.12"/><path d="M4 11a7 7 0 0 1 7-7" stroke-width="2.5"/></svg>',
@@ -107,13 +109,13 @@ export const ICON_CATEGORY = {
   line: 'draw', rect: 'draw', rot_rect: 'draw', circle: 'draw', polygon: 'draw', arc: 'draw',
   spline: 'draw', slot: 'draw', ellipse: 'draw', rounded_rect: 'draw',
   sketch_fillet: 'draw', mirror_2d: 'draw', sketch_pattern: 'draw', construction_toggle: 'draw',
-  constraints: 'draw', project_intersect: 'draw', text_tool: 'draw',
+  constraints: 'draw', project_intersect: 'draw',
   offset: 'create', push_pull: 'create', follow_me: 'create', revolve: 'create', loft: 'create',
   fillet: 'create', chamfer: 'create', shell: 'create', rib_emboss: 'create', draft: 'create',
   thread: 'create', direct_face: 'create',
   woodwork_joints: 'transform', move: 'transform', rotate: 'transform', scale: 'transform',
   mirror_3d: 'transform', pattern_3d: 'transform', align: 'transform', assemblies: 'transform',
-  tape: 'measure', dim: 'measure', protractor: 'measure', construction_geom: 'measure',
+  tape: 'measure', dim: 'measure', text_tool: 'measure', text_screen: 'measure', text_3d: 'create', protractor: 'measure', construction_geom: 'measure',
   section: 'measure', mass_props: 'measure',
   dxf_svg: 'util', mesh_slicer: 'util', parameters: 'util', drawings: 'util',
 };
