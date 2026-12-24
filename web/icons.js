@@ -75,6 +75,7 @@ export const ICONS = {
   mesh_slicer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><polygon points="12,3 21,8 21,16 12,21 3,16 3,8" fill="currentColor" fill-opacity="0.12"/><line x1="12" y1="3" x2="12" y2="21"/><line x1="3" y1="8" x2="21" y2="16"/><line x1="21" y1="8" x2="3" y2="16"/></svg>',
   parameters: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 19c2-6 3-12 6-14 1.5-1 3.5-1 4 .5"/><line x1="5" y1="11" x2="13" y2="11"/><path d="M14 14l5 5m0-5l-5 5"/></svg>',
   drawings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="1.5" fill="currentColor" fill-opacity="0.08"/><rect x="6" y="7" width="6" height="5"/><rect x="14" y="7" width="4" height="5"/><rect x="6" y="14" width="12" height="3" fill="currentColor" fill-opacity="0.16"/></svg>',
+  part_labels: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="1.6" fill="currentColor" fill-opacity="0.1"/><circle cx="8" cy="12" r="2.2"/><path d="M12 9.5h6M12 12h6M12 14.5h4"/></svg>',
 
   // Chrome icons
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3-1-5z"/><line x1="12" y1="13" x2="12" y2="21"/></svg>',
@@ -119,7 +120,7 @@ export const ICON_CATEGORY = {
   mirror_3d: 'transform', pattern_3d: 'transform', align: 'transform', assemblies: 'transform',
   tape: 'measure', dim: 'measure', protractor: 'measure', construction_geom: 'measure',
   section: 'measure', mass_props: 'measure',
-  dxf_svg: 'util', mesh_slicer: 'util', parameters: 'util', drawings: 'util',
+  dxf_svg: 'util', mesh_slicer: 'util', parameters: 'util', drawings: 'util', part_labels: 'util',
 };
 
 export function iconCategory(name) {

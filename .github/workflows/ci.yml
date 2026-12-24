@@ -23,6 +23,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run unit tests
         run: cargo test --locked
+      - name: Run part label tests
+        run: node --test tests/labels.test.js
       - name: Build release binary
         run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
@@ -39,6 +41,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build Windows release binary
         run: cargo build --release --locked
+      - name: Run part label tests
+        run: node --test tests/labels.test.js
       - uses: actions/upload-artifact@v4
         with:
           name: chipcad-windows-x86_64

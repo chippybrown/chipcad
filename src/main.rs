@@ -12,6 +12,7 @@ mod skp;
 mod polypipe;
 mod joinery;
 mod dovetail;
+mod labels_js;
 mod updater;
 
 use std::env;

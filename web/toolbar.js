@@ -122,6 +122,7 @@ export const TOOL_GROUPS = [
       { id: 'mesh_slicer', name: 'Mesh & Slicer', key: '', desc: 'Import STL/OBJ/3MF meshes or send 3MF/STL directly to your slicer' },
       { id: 'parameters', name: 'Parameters & Configs', key: '', desc: 'Named variables, math expressions, and switchable configurations' },
       { id: 'drawings', name: 'Shop Drawings', key: '', desc: 'Auto orthographic Top/Front/Right/Iso sheets, BOM & SVG/PDF print' },
+      { id: 'part_labels', name: 'Part Labels', key: '', desc: 'Printable part labels from the cut list and balloon numbers' },
     ],
   },
 ];

@@ -259,7 +259,7 @@ function handleSetTool(tool) {
     'boolean_combine', 'split_body', 'rib_emboss', 'draft', 'thread',
     'mirror_3d', 'pattern_3d', 'direct_face', 'align', 'assemblies',
     'protractor', 'text_tool', 'artwork_vcarve', 'construction_geom', 'mass_props',
-    'dxf_svg', 'mesh_slicer', 'parameters', 'drawings', 'sketch_heal',
+    'dxf_svg', 'mesh_slicer', 'parameters', 'drawings', 'sketch_heal', 'part_labels',
   ]);
   if (!V014_TOOLS.has(tool)) return false;
 
@@ -298,6 +298,7 @@ function handleSetTool(tool) {
     case 'mesh_slicer': openMeshSlicerHud(); break;
     case 'parameters': openParametersHud(); break;
     case 'drawings': openDrawingsModal(); break;
+    case 'part_labels': window.ChipCADLabels?.openLabelsModal?.(); break;
   }
   return true;
 }
