@@ -4046,6 +4046,61 @@ mod tests {
     }
 
     #[test]
+    fn text_labels_roundtrip_in_scene_meta_and_chipcad_json() {
+        let mut app = AppState::new();
+        app.set_scene_meta(serde_json::json!({
+            "textLabelSettings": { "fontSize": 15, "arrow": "dot", "pin": "view" },
+            "textLabels": [{
+                "id": "tl_1",
+                "text": "Start here\nsecond line",
+                "kind": "face",
+                "partId": "part_1",
+                "faceIndex": 0,
+                "anchor": [10.0, 20.0, 30.0],
+                "textPos": [40.0, 20.0, 50.0],
+                "leader": true,
+                "arrow": "closed",
+                "pin": "3d",
+                "fontSize": 14
+            }],
+            "scenes": [{ "id": "sc_1", "name": "Front", "labels": false }]
+        }));
+        let dto = app.state_dto();
+        let meta = dto.scene_meta.expect("scene_meta");
+        assert_eq!(meta["textLabels"][0]["text"], "Start here\nsecond line");
+        assert_eq!(meta["textLabelSettings"]["arrow"], "dot");
+        assert_eq!(meta["scenes"][0]["labels"], false);
+
+        let bytes = serde_json::to_vec(&app.project).unwrap();
+        let loaded: Project = serde_json::from_slice(&bytes).unwrap();
+        let loaded_meta = loaded.scene_meta.expect("loaded scene_meta");
+        assert_eq!(loaded_meta["textLabels"][0]["kind"], "face");
+        assert_eq!(loaded_meta["textLabels"][0]["leader"], true);
+        assert_eq!(loaded_meta["scenes"][0]["name"], "Front");
+    }
+
+    #[test]
+    fn text_labels_frontend_unit_tests() {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest.join("web/text-labels.test.mjs");
+        assert!(script.is_file(), "missing {}", script.display());
+        let node = std::process::Command::new("node").arg(&script).output();
+        match node {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "node tests failed:\n{stdout}\n{stderr}");
+                assert!(stdout.contains("text-labels tests passed"), "{stdout}");
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Node is present on GitHub-hosted Linux and Windows runners.
+                // Skip only when a local environment has no node binary.
+            }
+            Err(err) => panic!("failed to launch node: {err}"),
+        }
+    }
+
+    #[test]
     fn project_without_layers_still_loads() {
         let json = r#"{
             "name": "Legacy",

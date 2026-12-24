@@ -364,6 +364,10 @@ function init(C) {
     if (!next.items.some(l => l.id === id)) return false;
     const t = selectedTargets();
     let n = 0;
+    const labelsApi = window.ChipCADTextLabels;
+    if (labelsApi && labelsApi.getSelectedId && labelsApi.getSelectedId() && labelsApi.assignSelectedLayer) {
+      if (labelsApi.assignSelectedLayer(id)) n++;
+    }
     if (t.faces.length) {
       for (const f of t.faces) { next.assign.faces[String(f.partId) + ':' + String(f.faceIndex)] = id; n++; }
     } else if (t.subparts.length) {

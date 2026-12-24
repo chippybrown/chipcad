@@ -284,6 +284,24 @@
               </div>
               <div class="sp-help">Show or hide the floor grid, part edge lines, the coloured origin axes, and automatic size labels.</div>
             </div>
+            <div class="sp-item" data-sp-item data-sp-kw="text label leader arrow size font note callout">
+              <div class="sp-row">
+                <span class="sp-label">Default Text Size</span>
+                <input id="proj-text-size" class="sp-select" type="number" min="8" max="48" step="1" value="13" aria-label="Default text size">
+              </div>
+              <div class="sp-row">
+                <span class="sp-label">Default Arrow Style</span>
+                <select id="proj-text-arrow" class="sp-select" aria-label="Default arrow style">
+                  <option value="none">None</option>
+                  <option value="closed" selected>Closed arrow</option>
+                  <option value="open">Open arrow</option>
+                  <option value="dot">Dot</option>
+                  <option value="slash">Slash</option>
+                  <option value="tick">Tick</option>
+                </select>
+              </div>
+              <div class="sp-help">Used for new Text labels in this project. Each label can still change its own arrow, leader, and size.</div>
+            </div>
             <div class="sp-item" data-sp-item data-sp-kw="viewport background brightness darkness contrast canvas">
               <div class="sp-row sp-bg-row">
                 <span class="sp-label">Viewport Background</span>
@@ -585,6 +603,7 @@
   <script type="module" src="/app.js?v=0.1.42-hw-layers-rect-pick2"></script>
   <script defer src="/sketch-select.js?v=0.1.42-pick4"></script>
   <script type="module" src="/parametric.js?v=0.1.42-cc138"></script>
+  <script defer src="/text-labels.js?v=0.1.42-text"></script>
   <script type="module" src="/views.js?v=0.1.42-layers"></script>
   <script src="/layers.js?v=0.1.42-layers3"></script>
   <script type="module" src="/adaptive-grid.js?v=0.1.38-cc98"></script>

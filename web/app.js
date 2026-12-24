@@ -11357,6 +11357,9 @@ function applyState(state, focusPartId = null) {
   if (appState?.scene_meta?.v014 && v014Ctrl) {
     v014Ctrl.loadMeta(appState.scene_meta.v014);
   }
+  if (window.ChipCADTextLabels && window.ChipCADTextLabels.loadFromState) {
+    try { window.ChipCADTextLabels.loadFromState(appState); } catch (_) {}
+  }
   if (Array.isArray(appState?.scene_meta?.upToLinks)) {
     upToLinks = appState.scene_meta.upToLinks.map(l => ({ ...l }));
   }
@@ -16060,6 +16063,9 @@ syncActiveToolInToolbar(activeTool);
 setTimeout(() => {
   if (appState?.scene_meta?.v014 && v014Ctrl) {
     v014Ctrl.loadMeta(appState.scene_meta.v014);
+  }
+  if (window.ChipCADTextLabels && window.ChipCADTextLabels.loadFromState) {
+    try { window.ChipCADTextLabels.loadFromState(appState); } catch (_) {}
   }
 }, 400);
 
