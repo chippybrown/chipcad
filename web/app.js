@@ -5650,6 +5650,7 @@ function deleteSketchesById(ids) {
 
 function finalizeSketch(sk) {
   persistDrawnSketch(sk);
+  try { window.ChipCADHistoryOps?.recordSketch?.(sk, activeTool || sk?.kind || 'rect'); } catch (_) {}
   drawState = null;
   setDragReadout(null);
   showSnapVisual(null);
@@ -11088,6 +11089,7 @@ function renderInspector() {
   });
 
   if (window.ChipCADHistory) window.ChipCADHistory.wire(part);
+  try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {}
   if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
 
   document.getElementById('btn-toggle-history').onclick = () => {
@@ -11382,6 +11384,8 @@ function applyState(state, focusPartId = null) {
   renderInspector();
   rebuildScene();
   updateDimensionOverlays();
+  try { window.ChipCADHistoryOps?.restoreSketches?.(state); } catch (_) {}
+  setTimeout(() => { try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {} }, 0);
 }
 
 // ---- Prefs & Toolbar Wiring ----
@@ -14127,14 +14131,16 @@ function finishOpenLineChain() {
   for (let i = 0; i < wp.length - 1; i++) {
     pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
   }
-  drawnSketches.push({
+  const lineSk = {
     id: 'sk_' + (nextLocalId++),
     kind: 'polyline',
     closed: false,
     planeOrigin: lineState.planeOrigin, uAxis: lineState.uAxis, vAxis: lineState.vAxis, normal: lineState.normal,
     worldPoints: wp,
     pathSegs,
-  });
+  };
+  drawnSketches.push(lineSk);
+  try { window.ChipCADHistoryOps?.recordSketch?.(lineSk, 'line'); } catch (_) {}
   lineState = null;
   clearGroup(toolPreviewGroup);
   setDragReadout(null);
@@ -14195,7 +14201,7 @@ function finishSpline(closed) {
     for (let i = 0; i < wp.length - 1; i++) {
       pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
     }
-    drawnSketches.push({
+    const splineSk = {
       id: 'sk_' + (nextLocalId++),
       kind: 'spline',
       closed: false,
@@ -14203,7 +14209,9 @@ function finishSpline(closed) {
       worldPoints: wp,
       pathSegs,
       ctrlUV: splineState.ptsUV.map(p => p.slice()),
-    });
+    };
+    drawnSketches.push(splineSk);
+    try { window.ChipCADHistoryOps?.recordSketch?.(splineSk, 'spline'); } catch (_) {}
     splineState = null;
     clearGroup(toolPreviewGroup);
     setDragReadout(null);
@@ -16343,6 +16351,7 @@ const ChipCADFiles = (() => {
 
   async function doSave(name, overwrite) {
     try { await hierSave(); } catch (_) {}
+    try { await window.ChipCADHistoryOps?.syncSketches?.(); } catch (_) {}
     const body = {};
     if (name) body.name = name;
     if (overwrite) body.overwrite = true;

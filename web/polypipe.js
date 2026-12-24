@@ -1376,12 +1376,22 @@
     setActiveFromPaths();
   }
 
-  async function openEdit(partId) {
+  async function openEdit(partId, stepId) {
     const st = C().getState ? C().getState() : null;
     const part = st && (st.parts || []).find(p => p.id === partId);
     if (!part) return false;
     const proj = await getProject();
-    const rec = metaMap(proj)[partId];
+    const live = (proj.parts || []).find(p => p.id === partId) || part;
+    let rec = metaMap(proj)[partId];
+    if (stepId) {
+      const step = (live.steps || []).find(s => s.id === stepId && (s.kind === 'polypipe' || s.kind === 'poly_pipe'));
+      if (step && step.req) rec = { req: step.req, partId, mode: step.req.mode || 'add', stepId };
+    } else if (live.base && (live.base.kind === 'polypipe' || live.base.kind === 'poly_pipe') && live.base.req) {
+      rec = { req: live.base.req, partId, mode: 'new' };
+    } else {
+      const step = [...(live.steps || [])].reverse().find(s => (s.kind === 'polypipe' || s.kind === 'poly_pipe') && s.req);
+      if (step) rec = { req: step.req, partId, mode: step.req.mode || 'add', stepId: step.id };
+    }
     if (rec && rec.req) {
       applyReqToState(rec.req);
       state.edit = { partId, legacy: false, name: part.name, rec: clone(rec) };
@@ -1420,6 +1430,16 @@
       const rec = ed.rec || null;
       const body = requestBody();
       if (ed.legacy) { body.mode = 'new'; body.target_part_id = null; }
+      if (!ed.legacy) {
+        const updated = await postJson('/api/parts/polypipe/update', { part_id: ed.partId, step_id: rec && rec.stepId ? rec.stepId : null, req: body });
+        try { C().applyState(updated.state || updated, ed.partId); } catch (_) {}
+        toast('PolyPipe updated');
+        state.edit = null;
+        clearPathState();
+        state.createdSinceOpen = true;
+        close();
+        return;
+      }
       const bool = isBoolMode(body.mode);
       let newBefore = null;
       let destPartId = ed.partId;

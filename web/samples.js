@@ -433,6 +433,7 @@
         } catch (_) {}
         throw new Error(friendlyLoadError(s.title, r.status, detail));
       }
+      try { await window.ChipCADHistoryOps?.recordOp?.('sample', { sample_id: s.id, title: s.title, file: s.file }, { label: 'Sample ' + s.title }); } catch (_) {}
       const st = await r.json();
       loadingId = null;
       close(true);
