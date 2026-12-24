@@ -89,6 +89,7 @@ export function initV014(chipCadBridge) {
   v014Hud.id = 'hud-v014';
   v014Hud.className = 'float-hud v014-hud hidden';
   document.getElementById('viewport-wrap')?.appendChild(v014Hud);
+  window.addEventListener('wheel', onParametersHudWheel, { passive: false, capture: true });
 
   drawingModal = document.createElement('div');
   drawingModal.id = 'v014-drawing-modal';
@@ -184,6 +185,7 @@ function escapeHtml(s) {
 }
 
 function showHud(title, bodyHtml, onBind) {
+  v014Hud.classList.remove('v-par-open');
   v014Hud.innerHTML = `
     <div class="hud-title">
       <span>${title}</span>
@@ -2312,34 +2314,232 @@ function openMeshSlicerHud() {
 }
 
 // ---- 30. PARAMETERS & CONFIGURATIONS ----
+function optionalParamNumber(v) {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function paramSliderSpec(p) {
+  return {
+    min: optionalParamNumber(p?.min),
+    max: optionalParamNumber(p?.max),
+    step: (() => {
+      const s = optionalParamNumber(p?.step);
+      return s != null && s > 0 ? s : null;
+    })(),
+  };
+}
+
+function resolvedSliderRange(p) {
+  const spec = paramSliderSpec(p);
+  const v = Number.isFinite(p?.value) ? p.value : 0;
+  let lo = spec.min != null ? spec.min : (v < 0 ? v * 2 : 0);
+  let hi = spec.max != null ? spec.max : Math.max(Math.abs(v) * 2, lo + 10, v + 1);
+  if (hi <= lo) hi = lo + (spec.step || 1);
+  if (v < lo) lo = v;
+  if (v > hi) hi = v;
+  return { min: lo, max: hi, step: spec.step };
+}
+
+function defaultSliderStep(p) {
+  const spec = paramSliderSpec(p);
+  if (spec.step) return spec.step;
+  const a = Math.abs(Number(p?.value) || 0);
+  return a > 0 && a < 2 ? 0.1 : 1;
+}
+
+function snapParamValue(mm, p) {
+  const spec = paramSliderSpec(p);
+  let v = mm;
+  if (!Number.isFinite(v)) return v;
+  if (spec.min != null && v < spec.min) v = spec.min;
+  if (spec.max != null && v > spec.max) v = spec.max;
+  if (spec.step) {
+    const origin = spec.min != null ? spec.min : 0;
+    v = origin + Math.round((v - origin) / spec.step) * spec.step;
+    if (spec.min != null && v < spec.min) v = spec.min;
+    if (spec.max != null && v > spec.max) v = spec.max;
+  }
+  return v;
+}
+
+function parseOptionalParamMm(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { empty: true, value: null };
+  const v = evalParamExpressionSync(s);
+  if (Number.isFinite(v)) return { empty: false, value: v };
+  const n = bridge?.parseLenMm?.(s);
+  if (Number.isFinite(n)) return { empty: false, value: n };
+  return { empty: false, value: NaN };
+}
+
+function formatOptionalParamMm(v) {
+  const n = optionalParamNumber(v);
+  if (n == null) return '';
+  return bridge?.fmtLen ? bridge.fmtLen(n) : String(n);
+}
+
+function writeParamMm(p, mm) {
+  p.value = mm;
+  p.expr = String(Number(mm.toFixed(6))) + 'mm';
+}
+
+function roundSliderNum(n) {
+  return Number(Number(n).toFixed(6));
+}
+
+function refreshParamCard(card, p) {
+  if (!card || !p) return;
+  const range = resolvedSliderRange(p);
+  const slider = card.querySelector('.v-par-slider');
+  const valueEl = card.querySelector('.v-par-value');
+  const exprEl = card.querySelector('.v-par-edit');
+  if (slider) {
+    slider.min = String(roundSliderNum(range.min));
+    slider.max = String(roundSliderNum(range.max));
+    slider.step = String(roundSliderNum(range.step || defaultSliderStep(p)));
+    slider.value = String(roundSliderNum(p.value || 0));
+  }
+  if (valueEl) valueEl.textContent = bridge.fmtLen(p.value || 0);
+  if (exprEl && document.activeElement !== exprEl) exprEl.value = p.expr || '';
+}
+
+let refreshParametersHud = null;
+
+let paramWheelCommitTimer = 0;
+let paramSliderDrag = null;
+
+async function ensureParamLive() {
+  const api = window.ChipCADParametric;
+  if (!api?.beginLiveEdit) return false;
+  if (api.liveEditActive?.()) return true;
+  return await api.beginLiveEdit();
+}
+
+function previewParamLive(p) {
+  window.ChipCADParametric?.previewParameters?.({ [p.name]: p.value }, { toast: false });
+}
+
+async function commitParamLive() {
+  if (paramWheelCommitTimer) {
+    clearTimeout(paramWheelCommitTimer);
+    paramWheelCommitTimer = 0;
+  }
+  await window.ChipCADParametric?.commitLiveEdit?.({ toast: false });
+}
+
+function scheduleWheelCommit() {
+  if (paramWheelCommitTimer) clearTimeout(paramWheelCommitTimer);
+  paramWheelCommitTimer = setTimeout(() => {
+    paramWheelCommitTimer = 0;
+    commitParamLive().then(() => {
+      saveV014Meta();
+      if (typeof refreshParametersHud === 'function') refreshParametersHud();
+    });
+  }, 280);
+}
+
+function nudgeParamFromWheel(p, card, e) {
+  const step = defaultSliderStep(p) * (e.shiftKey ? 0.1 : (e.ctrlKey || e.altKey) ? 10 : 1);
+  const dir = e.deltaY < 0 ? 1 : -1;
+  const next = snapParamValue((Number(p.value) || 0) + dir * step, p);
+  if (Math.abs(next - (Number(p.value) || 0)) < 1e-9) return;
+  writeParamMm(p, next);
+  refreshParamCard(card, p);
+  ensureParamLive().then((ok) => {
+    if (!ok) return;
+    previewParamLive(p);
+    scheduleWheelCommit();
+  });
+}
+
+function forwardViewportZoom(e) {
+  const canvas = bridge?.renderer?.domElement || document.querySelector('#viewport canvas');
+  if (!canvas) return;
+  canvas.dispatchEvent(new WheelEvent('wheel', {
+    deltaX: e.deltaX,
+    deltaY: e.deltaY,
+    deltaZ: e.deltaZ,
+    deltaMode: e.deltaMode,
+    clientX: e.clientX,
+    clientY: e.clientY,
+    screenX: e.screenX,
+    screenY: e.screenY,
+    ctrlKey: e.ctrlKey,
+    shiftKey: e.shiftKey,
+    altKey: e.altKey,
+    metaKey: e.metaKey,
+    bubbles: true,
+    cancelable: true,
+  }));
+}
+
+function onParametersHudWheel(e) {
+  if (!v014Hud || v014Hud.classList.contains('hidden')) return;
+  if (!v014Hud.querySelector('#v-par-list')) return;
+  const t = e.target;
+  if (!(t instanceof Element) || !v014Hud.contains(t)) return;
+  const hit = t.closest('.v-par-slider, .v-par-value');
+  if (hit) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const card = hit.closest('.v-par-card');
+    const idx = Number(card?.dataset.idx);
+    const p = v014Meta.parameters?.[idx];
+    if (p) nudgeParamFromWheel(p, card, e);
+    return;
+  }
+  const ae = document.activeElement;
+  if (ae && v014Hud.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT' || ae.tagName === 'TEXTAREA')) {
+    return;
+  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  forwardViewportZoom(e);
+}
+
 function openParametersHud() {
-  bridge.setHint('Parameters & Configs: Define named variables usable in any dimension or VCB input (e.g. width / 2 - thickness).');
+  bridge.setHint('Parameters & Configs: Drag a slider to resize the model live. Set optional min, max, and step. Hover a slider or value and roll the wheel to nudge it.');
   showHud('Parameters & Configurations', `
     <div class="hud-row"><label class="hud-label">Config</label>
       <select id="v-cfg-sel" class="v-in"></select>
     </div>
-    <div id="v-par-list" class="v-list" style="max-height:180px;overflow-y:auto"></div>
+    <div id="v-par-list" class="v-list v-par-list"></div>
     <div class="hud-row">
       <input id="v-par-name" class="v-in" placeholder="name" style="width:80px"/>
       <input id="v-par-expr" class="v-in" placeholder="e.g. width/2" style="flex:1"/>
       <button id="v-par-add" class="tb-btn primary">+</button>
     </div>
   `, () => {
+    v014Hud.classList.add('v-par-open');
     const cfgSel = document.getElementById('v-cfg-sel');
     const renderAll = () => {
+      refreshParametersHud = renderAll;
       recomputeParams();
       cfgSel.innerHTML = (v014Meta.configurations || []).map(c =>
         `<option value="${escapeHtml(c.name)}"${c.name === v014Meta.activeConfig ? ' selected' : ''}>${escapeHtml(c.name)}</option>`
       ).join('');
       const el = document.getElementById('v-par-list');
-      el.innerHTML = (v014Meta.parameters || []).map((p, idx) => `
-        <div class="v-list-row">
-          <strong style="min-width:66px">${escapeHtml(p.name)}</strong>
-          <input class="v-in v-par-edit" data-idx="${idx}" value="${escapeHtml(p.expr)}" style="flex:1;padding:2px 5px"/>
-          <span style="font-size:11px;color:#64748b;min-width:52px;text-align:right">${bridge.fmtLen(p.value || 0)}</span>
-          <button class="mini-x" data-idx="${idx}">×</button>
-        </div>
-      `).join('');
+      el.innerHTML = (v014Meta.parameters || []).map((p, idx) => {
+        const range = resolvedSliderRange(p);
+        const step = range.step || defaultSliderStep(p);
+        return `
+        <div class="v-par-card" data-idx="${idx}">
+          <div class="v-list-row">
+            <strong class="v-par-name">${escapeHtml(p.name)}</strong>
+            <input class="v-in v-par-edit" data-idx="${idx}" value="${escapeHtml(p.expr)}" />
+            <span class="v-par-value" data-idx="${idx}" title="Hover and roll the wheel to change this value">${bridge.fmtLen(p.value || 0)}</span>
+            <button class="mini-x" data-idx="${idx}">×</button>
+          </div>
+          <input class="v-par-slider" data-idx="${idx}" type="range" min="${roundSliderNum(range.min)}" max="${roundSliderNum(range.max)}" step="${roundSliderNum(step)}" value="${roundSliderNum(Number(p.value) || 0)}" title="Drag to change ${escapeHtml(p.name)}" />
+          <div class="v-par-limits">
+            <label>min <input class="v-in v-par-min" data-idx="${idx}" value="${escapeHtml(formatOptionalParamMm(p.min))}" placeholder="optional" /></label>
+            <label>max <input class="v-in v-par-max" data-idx="${idx}" value="${escapeHtml(formatOptionalParamMm(p.max))}" placeholder="optional" /></label>
+            <label>step <input class="v-in v-par-step" data-idx="${idx}" value="${escapeHtml(formatOptionalParamMm(p.step))}" placeholder="optional" /></label>
+          </div>
+        </div>`;
+      }).join('');
       el.querySelectorAll('.v-par-edit').forEach(inp => {
         inp.onchange = () => {
           v014Meta.parameters[Number(inp.dataset.idx)].expr = inp.value;
@@ -2348,11 +2548,75 @@ function openParametersHud() {
           window.ChipCADParametric?.onParametersEdited?.();
         };
       });
+      const bindLimit = (sel, key) => {
+        el.querySelectorAll(sel).forEach(inp => {
+          inp.addEventListener('focus', () => inp.select());
+          inp.onchange = () => {
+            const p = v014Meta.parameters[Number(inp.dataset.idx)];
+            const parsed = parseOptionalParamMm(inp.value);
+            if (!parsed.empty && !Number.isFinite(parsed.value)) {
+              bridge.showToast('Invalid ' + key + ' value', true);
+              renderAll();
+              return;
+            }
+            if (parsed.empty) delete p[key];
+            else p[key] = parsed.value;
+            if (key === 'step' && p.step != null && !(p.step > 0)) {
+              delete p.step;
+              bridge.showToast('Step must be greater than zero', true);
+            }
+            saveV014Meta();
+            renderAll();
+          };
+        });
+      };
+      bindLimit('.v-par-min', 'min');
+      bindLimit('.v-par-max', 'max');
+      bindLimit('.v-par-step', 'step');
+      el.querySelectorAll('.v-par-slider').forEach(slider => {
+        const idx = Number(slider.dataset.idx);
+        const card = slider.closest('.v-par-card');
+        slider.addEventListener('pointerdown', async (ev) => {
+          ev.stopPropagation();
+          const p = v014Meta.parameters[idx];
+          paramSliderDrag = { idx, name: p?.name, start: p?.value };
+          await ensureParamLive();
+        });
+        slider.addEventListener('input', async () => {
+          const p = v014Meta.parameters[idx];
+          if (!p) return;
+          if (!window.ChipCADParametric?.liveEditActive?.()) await ensureParamLive();
+          const mm = snapParamValue(Number(slider.value), p);
+          writeParamMm(p, mm);
+          refreshParamCard(card, p);
+          previewParamLive(p);
+        });
+        const finishDrag = async () => {
+          if (!paramSliderDrag || paramSliderDrag.idx !== idx) return;
+          paramSliderDrag = null;
+          await commitParamLive();
+          saveV014Meta();
+          renderAll();
+        };
+        slider.addEventListener('pointerup', finishDrag);
+        slider.addEventListener('pointercancel', finishDrag);
+        slider.addEventListener('change', async () => {
+          if (paramSliderDrag && paramSliderDrag.idx === idx) { await finishDrag(); return; }
+          if (window.ChipCADParametric?.liveEditActive?.()) {
+            await commitParamLive();
+            saveV014Meta();
+            renderAll();
+          }
+        });
+      });
       el.querySelectorAll('.mini-x').forEach(b => {
         b.onclick = () => { v014Meta.parameters.splice(Number(b.dataset.idx), 1); saveV014Meta(); renderAll(); window.ChipCADParametric?.onParametersEdited?.(); };
       });
     };
-    cfgSel.onchange = () => {
+    cfgSel.onchange = async () => {
+      if (window.ChipCADParametric?.liveEditActive?.()) {
+        await commitParamLive();
+      }
       v014Meta.activeConfig = cfgSel.value;
       const cfg = v014Meta.configurations.find(c => c.name === cfgSel.value);
       if (cfg?.overrides) {
