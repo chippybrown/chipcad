@@ -78,6 +78,7 @@ fn safe_sample_filename(name: &str) -> bool {
     }
     name.ends_with(".chipcad.json.gz")
         || name.ends_with(".chipcad.json")
+        || name.ends_with(".chipcad")
         || name.ends_with(".png")
         || name == "catalog.json"
 }

@@ -44,6 +44,8 @@ const EMBED_LEN_PARSE: &str = include_str!("../web/len-parse.js");
 const EMBED_RECT_GEOM: &str = include_str!("../web/rect-geom.js");
 const EMBED_WHEEL_STEP: &str = include_str!("../web/wheel-step.js");
 const EMBED_TOOL_FAMILIES: &str = include_str!("../web/tool-families.js");
+const EMBED_CAD_OPS: &str = include_str!("../web/cad-ops.js");
+const EMBED_PAVER: &str = include_str!("../web/paver-layout.js");
 const EMBED_THREE: &str = include_str!("../web/vendor/three.module.min.js");
 const EMBED_ORBIT: &str = include_str!("../web/vendor/OrbitControls.js");
 
@@ -208,6 +210,8 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         "/rect-geom.js" => Some(("rect-geom.js", "application/javascript; charset=utf-8", EMBED_RECT_GEOM)),
         "/wheel-step.js" => Some(("wheel-step.js", "application/javascript; charset=utf-8", EMBED_WHEEL_STEP)),
         "/tool-families.js" => Some(("tool-families.js", "application/javascript; charset=utf-8", EMBED_TOOL_FAMILIES)),
+        "/cad-ops.js" => Some(("cad-ops.js", "application/javascript; charset=utf-8", EMBED_CAD_OPS)),
+        "/paver-layout.js" => Some(("paver-layout.js", "application/javascript; charset=utf-8", EMBED_PAVER)),
         "/vendor/three.module.min.js" => Some((
             "vendor/three.module.min.js",
             "application/javascript; charset=utf-8",
@@ -246,8 +250,8 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         } else if rel.ends_with(".gz") {
             // CC-99: gzip-compressed bundled Sample Projects
             "application/gzip"
-        } else if rel.ends_with(".json") {
-            // CC-99: bundled Sample Projects (.chipcad.json) served from web/samples
+        } else if rel.ends_with(".json") || rel.ends_with(".chipcad") {
+            // CC-99: bundled Sample Projects (.chipcad.json / .chipcad) served from web/samples
             "application/json; charset=utf-8"
         } else {
             return None;
@@ -854,6 +858,57 @@ fn handle_request(
                 st.record_history(&tool, &kind, label, params, part_id, step_id, sketch_id);
             }
             json_ok(&st.state_dto())
+        }
+
+        (Method::Post, "/api/scene/commit") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            let sketches = body
+                .get("sketches")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_else(|| st.project.sketches.clone());
+            let dims = body.get("placedDims").cloned();
+            let tool = body.get("tool").and_then(|v| v.as_str()).unwrap_or("line");
+            let label = body
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or(tool);
+            if let Some(guides) = body.get("guides") {
+                let mut meta = st.project.scene_meta.clone().unwrap_or_else(|| serde_json::json!({}));
+                if !meta.is_object() {
+                    meta = serde_json::json!({});
+                }
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("guides".into(), guides.clone());
+                }
+                st.project.scene_meta = Some(meta);
+            }
+            st.commit_client_scene(sketches, dims, tool, label);
+            let mut extra = serde_json::Map::new();
+            if let Some(snap) = body.get("snap") {
+                extra.insert("snap".into(), snap.clone());
+            }
+            if let Some(snap_label) = body.get("snapLabel").and_then(|v| v.as_str()) {
+                extra.insert("snapLabel".into(), serde_json::json!(snap_label));
+            }
+            if !extra.is_empty() {
+                st.annotate_latest_history(serde_json::Value::Object(extra));
+            }
+            json_ok(&st.state_dto())
+        }
+
+        (Method::Get, "/api/scene/history_preview") => {
+            let upto = query_param(query, "upto").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+            let st = state.lock().unwrap();
+            json_ok(&st.scene_history_preview(upto))
         }
 
         (Method::Post, "/api/sketches") => {

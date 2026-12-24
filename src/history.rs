@@ -47,6 +47,8 @@ pub struct ToolSpec {
 pub const TOOL_REGISTRY: &[ToolSpec] = &[
     ToolSpec { id: "select", records_history: false },
     ToolSpec { id: "eraser", records_history: true },
+    ToolSpec { id: "trim", records_history: true },
+    ToolSpec { id: "extend", records_history: true },
     ToolSpec { id: "paint", records_history: true },
     ToolSpec { id: "line", records_history: true },
     ToolSpec { id: "rect", records_history: true },
@@ -367,6 +369,125 @@ impl AppState {
         self.project.sketches = sketches;
     }
 
+    /// One global undo step for client sketch, dimension, trim/extend, and delete edits.
+    pub fn commit_client_scene(
+        &mut self,
+        sketches: Vec<SketchRecord>,
+        placed_dims: Option<Value>,
+        tool: &str,
+        label: &str,
+    ) {
+        self.push_undo();
+        self.project.sketches = sketches;
+        if let Some(dims) = placed_dims.clone() {
+            let mut meta = self.project.scene_meta.clone().unwrap_or_else(|| json!({}));
+            if !meta.is_object() {
+                meta = json!({});
+            }
+            if let Some(obj) = meta.as_object_mut() {
+                obj.insert("placedDims".into(), dims);
+            }
+            self.project.scene_meta = Some(meta);
+        }
+        let tool_id = if tool_records_history(tool) == Some(true) {
+            tool
+        } else {
+            "line"
+        };
+        let sketches_json = serde_json::to_value(&self.project.sketches).unwrap_or(json!([]));
+        let guides = self
+            .project
+            .scene_meta
+            .as_ref()
+            .and_then(|m| m.get("guides").cloned())
+            .unwrap_or(json!([]));
+        self.record_history(
+            tool_id,
+            "client",
+            label.to_string(),
+            json!({
+                "tool": tool,
+                "label": label,
+                "sketches": sketches_json,
+                "placedDims": placed_dims.clone().unwrap_or(json!([])),
+                "guides": guides,
+                "partIds": self.project.parts.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
+            }),
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// Attach the inference / snap used for the latest client history step.
+    pub fn annotate_latest_history(&mut self, extra: Value) {
+        let Some(entry) = self.project.history.last_mut() else { return };
+        if let Some(obj) = extra.as_object() {
+            if let Some(params) = entry.params.as_object_mut() {
+                for (k, v) in obj {
+                    params.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(snap) = obj.get("snapLabel").and_then(|v| v.as_str()) {
+                if !snap.is_empty() && !entry.label.contains(snap) {
+                    entry.label = format!("{} · {}", entry.label, snap);
+                }
+            }
+        }
+    }
+
+    /// Non-destructive scene rollback: sketches, guides, and parts as of history index `upto`.
+    pub fn scene_history_preview(&self, upto: usize) -> Value {
+        let hist = &self.project.history;
+        if hist.is_empty() {
+            return json!({
+                "upto": 0,
+                "history_len": 0,
+                "sketches": self.project.sketches,
+                "placedDims": self.project.scene_meta.as_ref().and_then(|m| m.get("placedDims")).cloned().unwrap_or(json!([])),
+                "guides": self.project.scene_meta.as_ref().and_then(|m| m.get("guides")).cloned().unwrap_or(json!([])),
+                "partIds": self.project.parts.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
+                "label": "Empty",
+            });
+        }
+        let n = upto.min(hist.len() - 1);
+        let mut sketches = json!([]);
+        let mut placed = json!([]);
+        let mut guides = json!([]);
+        let mut part_ids: Vec<String> = Vec::new();
+        for (i, entry) in hist.iter().enumerate() {
+            if i > n {
+                break;
+            }
+            if let Some(s) = entry.params.get("sketches") {
+                sketches = s.clone();
+            }
+            if let Some(d) = entry.params.get("placedDims") {
+                placed = d.clone();
+            }
+            if let Some(g) = entry.params.get("guides") {
+                guides = g.clone();
+            }
+            if let Some(ids) = entry.params.get("partIds").and_then(|v| v.as_array()) {
+                part_ids = ids.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+            } else if let Some(pid) = &entry.part_id {
+                if !part_ids.contains(pid) {
+                    part_ids.push(pid.clone());
+                }
+            }
+        }
+        json!({
+            "upto": n,
+            "history_len": hist.len(),
+            "sketches": sketches,
+            "placedDims": placed,
+            "guides": guides,
+            "partIds": part_ids,
+            "label": hist[n].label,
+            "tool": hist[n].tool,
+        })
+    }
+
     pub fn assign_layer(&mut self, part_id: &str, layer_id: &str, layer_name: &str) -> Result<(), String> {
         if !self.project.parts.iter().any(|p| p.id == part_id) {
             return Err("Part not found".into());
@@ -543,7 +664,7 @@ mod tests {
             "line" | "rect" | "center_rect" | "rot_rect" | "rounded_rect" | "circle" | "circle_2pt" | "circle_3pt" | "polygon" | "arc" | "spline"
             | "slot" | "ellipse" | "offset" | "sketch_fillet" | "mirror_2d" | "sketch_pattern"
             | "construction_toggle" | "constraints" | "project_intersect" | "tape" | "dim"
-            | "protractor" | "construction_geom" | "parameters" | "sketch_heal" => {
+            | "protractor" | "construction_geom" | "parameters" | "sketch_heal" | "trim" | "extend" => {
                 app.add_sketch(tool, json!({
                     "id": format!("sk_{tool}"),
                     "kind": tool,
@@ -802,5 +923,100 @@ mod tests {
         let entry = last_for(&app, "polypipe");
         assert_params(entry);
         assert_eq!(entry.params["profile"]["diameter"], 6.0);
+    }
+
+    #[test]
+    fn undo_pops_newest_client_edit_before_earlier_part_change() {
+        let mut app = AppState::new();
+        let id = app.add_box(None, 80.0, 60.0, 20.0, [0.0, 0.0, 0.0]).unwrap();
+        app.push_undo();
+        if let crate::model::PartBase::Box { height, .. } = &mut app.project.parts[0].base {
+            *height = 26.0;
+        }
+        app.commit_client_scene(
+            vec![SketchRecord {
+                id: "sk_rect".into(),
+                tool: "rect".into(),
+                kind: "rect".into(),
+                data: json!({ "id": "sk_rect", "kind": "rect", "uMin": 0.0, "uMax": 10.0, "vMin": 0.0, "vMax": 8.0 }),
+            }],
+            None,
+            "rect",
+            "Rectangle",
+        );
+        assert_eq!(app.project.sketches.len(), 1);
+        app.undo().unwrap();
+        assert!(app.project.sketches.is_empty(), "Ctrl+Z must undo the rectangle first");
+        match &app.project.parts.iter().find(|p| p.id == id).unwrap().base {
+            crate::model::PartBase::Box { height, .. } => assert_eq!(*height, 26.0),
+            other => panic!("expected box, got {other:?}"),
+        }
+        app.undo().unwrap();
+        match &app.project.parts.iter().find(|p| p.id == id).unwrap().base {
+            crate::model::PartBase::Box { height, .. } => assert_eq!(*height, 20.0),
+            other => panic!("expected box, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn undo_after_delete_then_line_removes_the_line_first() {
+        let mut app = AppState::new();
+        let id = app.add_box(None, 40.0, 30.0, 18.0, [0.0, 0.0, 0.0]).unwrap();
+        app.commit_client_scene(
+            vec![SketchRecord {
+                id: "sk_r".into(),
+                tool: "rect".into(),
+                kind: "rect".into(),
+                data: json!({ "id": "sk_r", "kind": "rect" }),
+            }],
+            None,
+            "rect",
+            "Rectangle",
+        );
+        app.delete_part(&id).unwrap();
+        app.commit_client_scene(Vec::new(), None, "eraser", "Delete rectangle");
+        app.commit_client_scene(
+            vec![SketchRecord {
+                id: "sk_l".into(),
+                tool: "line".into(),
+                kind: "polyline".into(),
+                data: json!({ "id": "sk_l", "kind": "polyline" }),
+            }],
+            None,
+            "line",
+            "Line",
+        );
+        app.undo().unwrap();
+        assert!(app.project.sketches.is_empty(), "newest undo must remove the line");
+        assert!(app.project.parts.is_empty(), "deleted part stays deleted until its own undo");
+        app.undo().unwrap();
+        assert_eq!(app.project.sketches.len(), 1, "undo of sketch delete restores the rectangle");
+        app.undo().unwrap();
+        assert_eq!(app.project.parts.len(), 1);
+        app.undo().unwrap();
+        assert!(app.project.sketches.is_empty());
+    }
+
+    #[test]
+    fn scene_history_preview_restores_sketches_and_snap_label() {
+        let mut app = AppState::new();
+        app.commit_client_scene(
+            vec![SketchRecord {
+                id: "sk_r".into(),
+                tool: "rect".into(),
+                kind: "rect".into(),
+                data: json!({ "id": "sk_r", "kind": "rect" }),
+            }],
+            None,
+            "rect",
+            "Rectangle",
+        );
+        app.annotate_latest_history(json!({ "snapLabel": "Origin" }));
+        assert!(app.project.history.last().unwrap().label.contains("Origin"));
+        app.commit_client_scene(Vec::new(), None, "eraser", "Delete rectangle");
+        let preview = app.scene_history_preview(0);
+        assert_eq!(preview["sketches"].as_array().unwrap().len(), 1);
+        let later = app.scene_history_preview(1);
+        assert_eq!(later["sketches"].as_array().unwrap().len(), 0);
     }
 }

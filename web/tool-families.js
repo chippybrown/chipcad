@@ -3,7 +3,7 @@
 export const DEFAULT_PINNED = [
   'select', 'line', 'rect', 'circle',
   'push_pull', 'offset', 'move', 'rotate', 'scale',
-  'tape', 'dim', 'text_tool', 'eraser',
+  'tape', 'dim', 'text_tool', 'eraser', 'trim', 'extend',
 ];
 
 export const TOOL_FAMILIES = [
@@ -41,6 +41,12 @@ export function migratePinnedTools(arr, knownIds) {
     if (known && !known.has(head) && !known.has(id)) continue;
     if (!out.includes(head)) out.push(head);
     if (head !== id) variantPatch[head] = id;
+  }
+  if (out.length && (!out.includes('trim') || !out.includes('extend'))) {
+    const at = out.indexOf('eraser');
+    let insertAt = at >= 0 ? at + 1 : out.length;
+    if (!out.includes('trim')) { out.splice(insertAt, 0, 'trim'); insertAt += 1; }
+    if (!out.includes('extend')) out.splice(insertAt, 0, 'extend');
   }
   return { pins: out.length ? out : [...DEFAULT_PINNED], variantPatch };
 }

@@ -31,12 +31,13 @@
 
   async function recordSketch(sk, tool) {
     if (!sk) return;
-    const payload = sketchPayload(sk, tool);
+    const sketches = (C().getDrawnSketches ? C().getDrawnSketches() : []).map(s => sketchPayload(s, s.tool || s.kind || tool));
+    if (sk && !sketches.some(s => s.id === sk.id)) sketches.push(sketchPayload(sk, tool));
     try {
-      const res = await fetch('/api/sketches', {
+      const res = await fetch('/api/scene/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ sketches, tool: tool || 'line', label: (tool || 'line') + ' sketch' }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.parts && C().applyState) C().applyState(data);
@@ -69,10 +70,14 @@
   }
 
   function restoreSketches(state) {
-    if (!state || !Array.isArray(state.sketches) || !state.sketches.length) return;
+    if (!state || !Array.isArray(state.sketches)) return;
+    if (C().hydrateDrawnSketches) {
+      C().hydrateDrawnSketches(state.sketches);
+      return;
+    }
     const cur = C().getDrawnSketches ? C().getDrawnSketches() : null;
     if (!cur) return;
-    if (cur.length) return;
+    cur.splice(0, cur.length);
     for (const rec of state.sketches) {
       const sk = { ...(rec.data || {}), id: rec.id, kind: rec.kind || rec.data?.kind, tool: rec.tool };
       cur.push(sk);
@@ -105,14 +110,53 @@
       el.innerHTML = '';
       return;
     }
-    el.innerHTML = '<div class="insp-title" style="margin-top:8px"><span>Scene History</span></div>'
-      + hist.map((h, i) => '<div class="hist-row scene-hist-row" data-hist-id="' + h.id + '" data-tool="' + h.tool + '" title="Click to edit this History entry">'
+    el.innerHTML = '<div class="insp-title" style="margin-top:8px"><span>Scene History</span>'
+      + '<label class="scene-hist-wheel-lab" title="Hover the Scene History list and roll the mouse wheel to scrub"><input type="checkbox" id="scene-hist-wheel-check"> Wheel</label></div>'
+      + hist.map((h, i) => '<div class="hist-row scene-hist-row" data-hist-id="' + h.id + '" data-hist-index="' + i + '" data-tool="' + h.tool + '" title="' + String(h.label || h.tool).replace(/"/g, '') + '">'
         + '<div class="hist-row-head"><span class="hist-num">' + (i + 1) + '</span><span class="hist-label">' + String(h.label || h.tool).replace(/[&<>]/g, '') + '</span></div></div>').join('');
     el.querySelectorAll('.scene-hist-row').forEach(row => {
-      row.onclick = () => editSceneEntry(row.dataset.histId);
+      row.onclick = () => previewSceneHistory(Number(row.dataset.histIndex));
       row.ondblclick = () => editSceneEntry(row.dataset.histId);
     });
+    wireSceneHistoryWheel(el, hist.length);
     void host;
+  }
+
+  let sceneHistIndex = null;
+  async function previewSceneHistory(index) {
+    const state = C().getState ? C().getState() : null;
+    const hist = state && Array.isArray(state.history) ? state.history : [];
+    if (!hist.length) return;
+    const n = Math.max(0, Math.min(hist.length - 1, index));
+    sceneHistIndex = n;
+    try {
+      const res = await fetch('/api/scene/history_preview?upto=' + n, { cache: 'no-store' });
+      const preview = await res.json();
+      if (C().applySceneHistoryPreview) C().applySceneHistoryPreview(preview);
+      document.querySelectorAll('.scene-hist-row').forEach((row) => {
+        row.classList.toggle('active', Number(row.dataset.histIndex) === n);
+      });
+    } catch (err) {
+      console.warn('Scene history preview failed', err);
+    }
+  }
+
+  function wireSceneHistoryWheel(el, len) {
+    if (el._sceneWheelWired) return;
+    el._sceneWheelWired = true;
+    el.addEventListener('wheel', (e) => {
+      const box = document.getElementById('scene-hist-wheel-check');
+      if (box && !box.checked && !e.altKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const state = C().getState ? C().getState() : null;
+      const hist = state && Array.isArray(state.history) ? state.history : [];
+      if (!hist.length) return;
+      const cur = sceneHistIndex == null ? hist.length - 1 : sceneHistIndex;
+      const next = e.deltaY > 0 ? Math.min(hist.length - 1, cur + 1) : Math.max(0, cur - 1);
+      previewSceneHistory(next);
+    }, { passive: false });
+    void len;
   }
 
   async function editSceneEntry(id) {
