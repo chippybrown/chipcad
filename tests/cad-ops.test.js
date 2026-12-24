@@ -55,6 +55,36 @@ describe('endpoint welding and face creation', () => {
     const snapped = Ops.snapToExisting([10.1, 0, 0], [[0, 0, 0], [10, 0, 0]]);
     assert.deepEqual(snapped, [10, 0, 0]);
   });
+
+  it('splits a rectangle when a line is drawn across the face', () => {
+    const faces = Ops.planarFaces([
+      { a: [0, 0, 0], b: [40, 0, 0] },
+      { a: [40, 0, 0], b: [40, 30, 0] },
+      { a: [40, 30, 0], b: [0, 30, 0] },
+      { a: [0, 30, 0], b: [0, 0, 0] },
+      { a: [0, 15, 0], b: [40, 15, 0] },
+    ]);
+    assert.equal(faces.length, 2);
+    assert.equal(faces.every(f => f.points.length === 4 && f.holes.length === 0), true);
+  });
+
+  it('keeps an inner rectangle as its own face and records the hole', () => {
+    const faces = Ops.planarFaces([
+      { a: [0, 0, 0], b: [40, 0, 0] },
+      { a: [40, 0, 0], b: [40, 30, 0] },
+      { a: [40, 30, 0], b: [0, 30, 0] },
+      { a: [0, 30, 0], b: [0, 0, 0] },
+      { a: [10, 8, 0], b: [25, 8, 0] },
+      { a: [25, 8, 0], b: [25, 20, 0] },
+      { a: [25, 20, 0], b: [10, 20, 0] },
+      { a: [10, 20, 0], b: [10, 8, 0] },
+    ]);
+    assert.equal(faces.length, 2);
+    const outer = faces.find(f => f.holes.length === 1);
+    const inner = faces.find(f => f.holes.length === 0);
+    assert.ok(outer);
+    assert.ok(inner);
+  });
 });
 
 describe('Esc commits a line chain', () => {

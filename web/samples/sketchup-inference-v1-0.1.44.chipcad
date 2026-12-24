@@ -1,0 +1,239 @@
+{
+  "name": "sketchup-inference-v1-0.1.44",
+  "parts": [],
+  "next_id": 3,
+  "scene_meta": {
+    "guides": [],
+    "layers": {
+      "active": "layer_default",
+      "assign": {
+        "faces": {},
+        "parts": {},
+        "subparts": {}
+      },
+      "items": [
+        {
+          "color": "#94a3b8",
+          "id": "layer_default",
+          "name": "Default",
+          "visible": true
+        }
+      ]
+    },
+    "partHierarchy": {
+      "assemblies": [],
+      "collapsed": {},
+      "hidden": {},
+      "parents": {}
+    },
+    "placedDims": []
+  },
+  "history": [
+    {
+      "id": "hist_1",
+      "tool": "rect",
+      "kind": "client",
+      "label": "Rectangle · Ground",
+      "params": {
+        "guides": [],
+        "label": "Rectangle",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_13",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 300,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 200,
+            "vMin": 0
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "ground",
+          "label": "Ground",
+          "partId": null
+        },
+        "snapLabel": "Ground",
+        "tool": "rect"
+      }
+    },
+    {
+      "id": "hist_2",
+      "tool": "rect",
+      "kind": "client",
+      "label": "Rectangle · Endpoint",
+      "params": {
+        "guides": [],
+        "label": "Rectangle",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_13",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 300,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 200,
+            "vMin": 0
+          },
+          {
+            "closed": true,
+            "id": "sk_14",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 300,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 200,
+            "vMin": 0
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "endpoint",
+          "label": "Endpoint",
+          "partId": null
+        },
+        "snapLabel": "Endpoint",
+        "tool": "rect"
+      }
+    }
+  ],
+  "sketches": [
+    {
+      "id": "sk_13",
+      "tool": "rect",
+      "kind": "rect",
+      "closed": true,
+      "layerId": "layer_default",
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "planeOrigin": [
+        0,
+        0,
+        0
+      ],
+      "targetPartId": null,
+      "uAxis": [
+        1,
+        0,
+        0
+      ],
+      "uMax": 300,
+      "uMin": 0,
+      "vAxis": [
+        0,
+        1,
+        0
+      ],
+      "vMax": 200,
+      "vMin": 0
+    },
+    {
+      "id": "sk_14",
+      "tool": "rect",
+      "kind": "rect",
+      "closed": true,
+      "layerId": "layer_default",
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "planeOrigin": [
+        0,
+        0,
+        0
+      ],
+      "targetPartId": null,
+      "uAxis": [
+        1,
+        0,
+        0
+      ],
+      "uMax": 300,
+      "uMin": 0,
+      "vAxis": [
+        0,
+        1,
+        0
+      ],
+      "vMax": 200,
+      "vMin": 0
+    }
+  ]
+}

@@ -298,13 +298,33 @@
     if (C().clearPartSelectionForSketch) C().clearPartSelectionForSketch();
   }
 
+  function modifierMode(e) {
+    const shift = !!(e && e.shiftKey);
+    const ctrl = !!(e && (e.ctrlKey || e.metaKey));
+    if (shift && ctrl) return 'subtract';
+    if (ctrl) return 'add';
+    if (shift) return 'toggle';
+    return 'replace';
+  }
+
+  function sameRec(a, b) {
+    return a.id === b.id && a.mode === b.mode && a.segIndex === b.segIndex && a.vertIndex === b.vertIndex;
+  }
+
   function applySelection(next, additive, opts) {
     opts = opts || {};
-    if (!additive) selected = [];
+    const mode = opts.mode || (additive ? 'toggle' : 'replace');
+    if (mode === 'replace') selected = [];
     for (const rec of next) {
-      const idx = selected.findIndex(s => s.id === rec.id && s.mode === rec.mode && s.segIndex === rec.segIndex && s.vertIndex === rec.vertIndex);
-      if (additive && idx >= 0) selected.splice(idx, 1);
-      else if (idx < 0) selected.push(rec);
+      const idx = selected.findIndex(s => sameRec(s, rec));
+      if (mode === 'subtract') {
+        if (idx >= 0) selected.splice(idx, 1);
+      } else if (mode === 'toggle') {
+        if (idx >= 0) selected.splice(idx, 1);
+        else selected.push(rec);
+      } else if (idx < 0) {
+        selected.push(rec);
+      }
     }
     if (selected.length && !opts.keepParts) clearPartSelection();
     for (const rec of selected) {
@@ -350,7 +370,8 @@
     if (!C() || C().getActiveTool() !== 'select') return false;
     const handle = hitSelectedHandle(e);
     const hit = pickAtEvent(e, { allowFace: true, preferVertex: false });
-    const additive = !!(e.shiftKey || e.ctrlKey || e.metaKey);
+    const mode = modifierMode(e);
+    const additive = mode !== 'replace';
     const curveId = (hit && hit.curve && hit.curve.id) || (handle && handle.sk.id) || null;
     if (!hit && !handle) {
       if (!additive && selected.length) {
@@ -367,34 +388,43 @@
     const wasSelectedBeforeSequence = same ? !!lastClick.wasSelected : selected.some(s => s.id === curveId);
     lastClick = { t: now, x: e.clientX, y: e.clientY, count, id: curveId, wasSelected: wasSelectedBeforeSequence };
     if (count === 1 && handle && selected.some(s => s.id === handle.sk.id)) {
-      applySelection([{ id: handle.sk.id, mode: 'vertex', vertIndex: handle.handleIndex }], additive);
+      applySelection([{ id: handle.sk.id, mode: 'vertex', vertIndex: handle.handleIndex }], additive, { mode });
       return true;
     }
     if (!hit) return true;
 
+    const edgeCount = (hit.curve.world && hit.curve.world.length > 1) ? hit.curve.world.length - 1 : 0;
+    const bounding = [];
+    for (let i = 0; i < edgeCount; i++) bounding.push({ id: hit.curve.id, mode: 'segment', segIndex: i });
+
     if (count === 3) {
-      applySelection(connectedIds(hit.curve.id).map(id => ({ id, mode: 'curve' })), additive);
-      if (hit.curve.closed) applySelection([{ id: hit.curve.id, mode: 'face' }], true);
+      const recs = [];
+      for (const id of connectedIds(hit.curve.id)) {
+        recs.push({ id, mode: 'curve' });
+        const rec = sketchRecords().find(r => r.id === id);
+        if (rec && rec.sk && rec.sk.closed) recs.push({ id, mode: 'face' });
+      }
+      applySelection(recs, additive, { mode });
       if (C().showToast) C().showToast('Selected everything connected');
       return true;
     }
     if (count === 2) {
-      const recs = [{ id: hit.curve.id, mode: 'curve' }];
-      if (hit.curve.closed || hit.kind === 'face') recs.push({ id: hit.curve.id, mode: 'face' });
-      applySelection(recs, false);
-      if (wasSelectedBeforeSequence && addPointOnCurve(hit, e)) {
+      if (hit.kind === 'face' || (hit.curve.closed && hit.kind !== 'edge')) {
+        applySelection([{ id: hit.curve.id, mode: 'face' }].concat(bounding), false);
+        if (C().showToast) C().showToast('Selected face and bounding edges');
+      } else {
+        const recs = [{ id: hit.curve.id, mode: 'segment', segIndex: hit.index }];
+        if (hit.curve.closed) recs.push({ id: hit.curve.id, mode: 'face' });
         applySelection(recs, false);
-        if (C().showToast) C().showToast('Added curve point and selected the bounded face');
-        return true;
+        if (C().showToast) C().showToast(hit.curve.closed ? 'Selected edge and connected face' : 'Selected edge');
       }
-      if (C().showToast) C().showToast(hit.curve.closed ? 'Selected curve and bounded face' : 'Selected curve');
       return true;
     }
-    if (e.altKey) {
-      applySelection([{ id: hit.curve.id, mode: 'segment', segIndex: hit.index }], additive);
+    if (hit.kind === 'face') {
+      applySelection([{ id: hit.curve.id, mode: 'face' }], additive, { mode });
       return true;
     }
-    applySelection([{ id: hit.curve.id, mode: hit.kind === 'face' ? 'face' : 'curve' }], additive);
+    applySelection([{ id: hit.curve.id, mode: 'segment', segIndex: hit.index }], additive, { mode });
     return true;
   }
 
@@ -404,7 +434,7 @@
       return false;
     }
     const hit = pickAtEvent(e, { allowFace: true, preferVertex: false });
-    const next = hit ? { id: hit.curve.id, kind: 'curve', index: hit.index } : null;
+    const next = hit ? { id: hit.curve.id, kind: hit.kind === 'face' ? 'face' : 'edge', index: hit.index } : null;
     const changed = JSON.stringify(next) !== JSON.stringify(hover);
     hover = next;
     if (changed) refresh();
@@ -460,7 +490,14 @@
     const byId = new Map(records.map(r => [r.id, r]));
     if (hover && byId.has(hover.id) && !isSelected(hover.id)) {
       const rec = byId.get(hover.id);
-      addLine(rec.world.map(p => p.clone().addScaledVector(rec.sk.normal, 0.18)), 0xfacc15, 935);
+      if (hover.kind === 'edge' && rec.world[hover.index] && rec.world[hover.index + 1]) {
+        addLine([
+          rec.world[hover.index].clone().addScaledVector(rec.sk.normal, 0.18),
+          rec.world[hover.index + 1].clone().addScaledVector(rec.sk.normal, 0.18),
+        ], 0xfacc15, 935);
+      } else {
+        addLine(rec.world.map(p => p.clone().addScaledVector(rec.sk.normal, 0.18)), 0xfacc15, 935);
+      }
     }
     for (const sel of selected) {
       const rec = byId.get(sel.id);
@@ -513,7 +550,7 @@
       '<button type="button" class="tb-btn" id="insp-sk-del">Delete</button>' +
       '<button type="button" class="tb-btn" id="insp-sk-lock">' + lockLbl + '</button>' +
       '</div>' +
-      '<div class="empty-inspector" style="margin-top:8px;">Drag fit points or cyan tangent handles to reshape. Double-click selects the curve and its face; double-click again to add a point. Triple-click selects everything connected. Delete removes the selected point. Alt-click picks a segment.</div>' +
+      '<div class="empty-inspector" style="margin-top:8px;">Drag fit points or cyan tangent handles to reshape. Double-click selects the curve and its face; double-click again to add a point. Triple-click selects everything connected. Delete removes the selected point. Click an edge to select that edge.</div>' +
       '</div>'
     );
   }
