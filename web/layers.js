@@ -376,6 +376,7 @@ function init(C) {
       return false;
     }
     await writeLayers(next, true);
+    try { window.ChipCADHistoryOps?.recordOp?.('layers', { layer_id: id, count: n, parts: t.parts, faces: t.faces, subparts: t.subparts }, { label: 'Layers assignment' }); } catch (_) {}
     const layer = next.items.find(l => l.id === id);
     if (C.showToast) C.showToast('Assigned ' + n + ' item' + (n === 1 ? '' : 's') + ' to "' + (layer ? layer.name : 'layer') + '"');
     return true;

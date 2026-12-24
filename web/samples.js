@@ -401,6 +401,7 @@
       window.ChipCADTabs?.markNextLoadAsOpen?.(s.title);
       const r = await fetch('/api/project/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj) });
       if (!r.ok) throw new Error('Could not load sample (' + r.status + ')');
+      try { await window.ChipCADHistoryOps?.recordOp?.('sample', { sample_id: s.id, title: s.title, file: s.file }, { label: 'Sample ' + s.title }); } catch (_) {}
       const st = await r.json();
       loadingId = null;
       close(true);
