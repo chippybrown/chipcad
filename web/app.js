@@ -9770,6 +9770,7 @@ function cc125BoxSelectAllowed() {
   if (window.ChipCADShell?.isActive?.()) return false;
   if (window.ChipCADInteract?.isActive?.()) return false;
   if (window.ChipCADSection?.isDragging?.()) return false;
+  if (window.ChipCADSketchSelect?.isDragging?.()) return false;
   const fcHud = document.getElementById('hud-fillet');
   if (fcHud && !fcHud.classList.contains('hidden')) return false;
   if (typeof cc66Live !== 'undefined' && cc66Live) return false;
@@ -9894,6 +9895,7 @@ window.addEventListener('pointermove', (e) => {
   b.x1 = e.clientX; b.y1 = e.clientY;
   if (!b.active) {
     if (Math.hypot(b.x1 - b.x0, b.y1 - b.y0) < 5) return;
+    if (window.ChipCADSketchSelect?.isDragging?.()) { cc125Box = null; return; }
     if (!cc125BoxSelectAllowed()) { cc125Box = null; return; }
     b.active = true;
     try { renderer.domElement.setPointerCapture?.(b.pointerId); } catch {}

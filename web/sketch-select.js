@@ -364,7 +364,8 @@
     const now = performance.now();
     const same = lastClick && (now - lastClick.t) < 500 && Math.hypot(e.clientX - lastClick.x, e.clientY - lastClick.y) < 12 && lastClick.id === curveId;
     const count = same ? Math.min(lastClick.count + 1, 3) : 1;
-    lastClick = { t: now, x: e.clientX, y: e.clientY, count, id: curveId };
+    const wasSelectedBeforeSequence = same ? !!lastClick.wasSelected : selected.some(s => s.id === curveId);
+    lastClick = { t: now, x: e.clientX, y: e.clientY, count, id: curveId, wasSelected: wasSelectedBeforeSequence };
     if (count === 1 && handle && selected.some(s => s.id === handle.sk.id)) {
       applySelection([{ id: handle.sk.id, mode: 'vertex', vertIndex: handle.handleIndex }], additive);
       return true;
@@ -378,11 +379,10 @@
       return true;
     }
     if (count === 2) {
-      const already = selected.some(s => s.id === hit.curve.id);
       const recs = [{ id: hit.curve.id, mode: 'curve' }];
       if (hit.curve.closed || hit.kind === 'face') recs.push({ id: hit.curve.id, mode: 'face' });
       applySelection(recs, false);
-      if (already && addPointOnCurve(hit, e)) {
+      if (wasSelectedBeforeSequence && addPointOnCurve(hit, e)) {
         applySelection(recs, false);
         if (C().showToast) C().showToast('Added curve point and selected the bounded face');
         return true;
