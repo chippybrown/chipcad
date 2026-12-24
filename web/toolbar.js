@@ -76,7 +76,7 @@ export const TOOL_GROUPS = [
       { id: 'chamfer', name: 'Chamfer', key: 'Shift+G', desc: 'Bevel real B-Rep edges with exact distance' },
       { id: 'shell', name: 'Shell / Thicken', key: '', desc: 'Hollow out a solid part to a specified wall thickness' },
       { id: 'hole_wizard', name: 'Hole Wizard', key: '', desc: 'Simple, Counterbore, Countersink, and Tapped standard holes' },
-      { id: 'woodwork_joints', name: 'Woodwork Joints', key: '', desc: 'CNC Dogbone reliefs, Finger Joints, and Tab & Slot joinery' },
+      { id: 'woodwork_joints', name: 'Woodwork Joints', key: '', desc: 'CNC Dogbone reliefs, Finger Joints, Tab & Slot, and interlocking Dovetails' },
       { id: 'boolean_combine', name: 'Boolean Combine', key: '', desc: 'Union, Subtract, or Intersect multiple B-Rep parts' },
       { id: 'split_body', name: 'Split Body / Face', key: '', desc: 'Slice a part cleanly along an X/Y/Z or custom plane' },
       { id: 'rib_emboss', name: 'Rib / Web / Emboss', key: '', desc: 'Add structural ribs or raised/recessed face emboss' },

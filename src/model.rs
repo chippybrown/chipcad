@@ -374,7 +374,7 @@ pub enum PartOp {
         normal: [f64; 3],
         depth: f64,
     },
-    /// CC-95: Click-a-Seam cabinet joinery (dado / rabbet / tab & slot) recorded as one History step.
+    /// CC-95: Click-a-Seam cabinet joinery (dado / rabbet / tab & slot / dovetail) recorded as one History step.
     Joinery {
         id: String,
         #[serde(default)]
