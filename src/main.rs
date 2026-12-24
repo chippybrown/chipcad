@@ -8,11 +8,14 @@ mod ops_v014;
 mod params;
 mod catalog;
 mod projects;
+mod samples;
 mod skp;
 mod polypipe;
 mod joinery;
 mod dovetail;
+mod history;
 mod updater;
+mod ref_images;
 
 use std::env;
 use std::fs;
@@ -31,6 +34,8 @@ const EMBED_APP: &str = include_str!("../web/app.js");
 const EMBED_ICONS: &str = include_str!("../web/icons.js");
 const EMBED_TOOLBAR: &str = include_str!("../web/toolbar.js");
 const EMBED_V014: &str = include_str!("../web/v014.js");
+const EMBED_EXPR: &str = include_str!("../web/expr.js");
+const EMBED_TEXT_LABELS: &str = include_str!("../web/text-labels.js");
 const EMBED_INFERENCE: &str = include_str!("../web/inference.js");
 const EMBED_THREEMF: &str = include_str!("../web/threemf.js");
 const EMBED_CATALOG: &str = include_str!("../web/catalog.js");
@@ -142,7 +147,7 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Resu
     serde_json::from_slice(&bytes).map_err(|e| format!("Invalid JSON: {e}"))
 }
 
-fn query_param<'a>(query: &'a str, key: &str) -> Option<String> {
+pub(crate) fn query_param<'a>(query: &'a str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if k == key {
@@ -154,6 +159,14 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<String> {
 }
 
 fn percent_decode(s: &str) -> String {
+    percent_decode_impl(s, true)
+}
+
+fn percent_decode_path(s: &str) -> String {
+    percent_decode_impl(s, false)
+}
+
+fn percent_decode_impl(s: &str, plus_as_space: bool) -> String {
     let mut out = Vec::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -166,7 +179,7 @@ fn percent_decode(s: &str) -> String {
                     continue;
                 }
             }
-        } else if bytes[i] == b'+' {
+        } else if plus_as_space && bytes[i] == b'+' {
             out.push(b' ');
             i += 1;
             continue;
@@ -185,6 +198,8 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         "/icons.js" => Some(("icons.js", "application/javascript; charset=utf-8", EMBED_ICONS)),
         "/toolbar.js" => Some(("toolbar.js", "application/javascript; charset=utf-8", EMBED_TOOLBAR)),
         "/v014.js" => Some(("v014.js", "application/javascript; charset=utf-8", EMBED_V014)),
+        "/expr.js" => Some(("expr.js", "application/javascript; charset=utf-8", EMBED_EXPR)),
+        "/text-labels.js" => Some(("text-labels.js", "application/javascript; charset=utf-8", EMBED_TEXT_LABELS)),
         "/inference.js" => Some(("inference.js", "application/javascript; charset=utf-8", EMBED_INFERENCE)),
         "/threemf.js" => Some(("threemf.js", "application/javascript; charset=utf-8", EMBED_THREEMF)),
         "/catalog.js" => Some(("catalog.js", "application/javascript; charset=utf-8", EMBED_CATALOG)),
@@ -778,13 +793,15 @@ fn handle_request(
     web_dir: &Option<PathBuf>,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     let raw_url = req.url().to_string();
-    let (path, query) = match raw_url.split_once('?') {
+    let (path_raw, query) = match raw_url.split_once('?') {
         Some((p, q)) => (p, q),
         None => (raw_url.as_str(), ""),
     };
+    let path_decoded = percent_decode_path(path_raw);
+    let path = path_decoded.as_str();
     let method = req.method().clone();
 
-    if method == Method::Get {
+    if method == Method::Get || method == Method::Head {
         if let Some(resp) = serve_static(path, web_dir) {
             return resp;
         }
@@ -799,10 +816,85 @@ fn handle_request(
     if let Some(resp) = catalog::handle(req, &method, path, state) {
         return resp;
     }
+    if let Some(resp) = samples::handle(req, &method, path, query, web_dir, state) {
+        return resp;
+    }
 
     match (method, path) {
         (Method::Get, "/api/health") => {
             json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": env!("CARGO_PKG_VERSION") }))
+        }
+
+        (Method::Post, "/api/history") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let tool = body.get("tool").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if crate::history::tool_records_history(&tool) != Some(true) {
+                return json_err(400, format!("Unknown or non-mutating tool '{tool}'"));
+            }
+            let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or(&tool).to_string();
+            let label = body.get("label").and_then(|v| v.as_str()).unwrap_or(&tool).to_string();
+            let params = body.get("params").cloned().unwrap_or(body.clone());
+            if params.as_object().map(|o| o.is_empty()).unwrap_or(false) {
+                return json_err(400, "History parameters are required");
+            }
+            let part_id = body.get("part_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let step_id = body.get("step_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let sketch_id = body.get("sketch_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let mut st = state.lock().unwrap();
+            st.push_undo();
+            if let Some(sketch) = body.get("sketch") {
+                let _ = st.add_sketch(&tool, sketch.clone());
+                // add_sketch already pushed undo and recorded history
+                st.undo_stack.pop();
+            } else {
+                st.record_history(&tool, &kind, label, params, part_id, step_id, sketch_id);
+            }
+            json_ok(&st.state_dto())
+        }
+
+        (Method::Post, "/api/sketches") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let mut st = state.lock().unwrap();
+            if let Some(arr) = body.get("sketches").and_then(|v| v.as_array()) {
+                let sketches = arr.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect();
+                st.replace_sketches(sketches);
+            } else if body.get("tool").is_some() {
+                let tool = body.get("tool").and_then(|v| v.as_str()).unwrap_or("line").to_string();
+                if let Err(e) = st.add_sketch(&tool, body) {
+                    return json_err(400, e);
+                }
+            }
+            json_ok(&st.state_dto())
+        }
+
+        (Method::Post, "/api/parts/polypipe/update") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let part_id = body.get("part_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let step_id = body.get("step_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let req_v = body.get("req").cloned().unwrap_or(body.clone());
+            let req: polypipe::PolyPipeReq = match serde_json::from_value(req_v) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e.to_string()),
+            };
+            let mut st = state.lock().unwrap();
+            let result = if let Some(sid) = step_id {
+                st.update_polypipe_step(&part_id, &sid, req)
+            } else {
+                st.update_polypipe_base(&part_id, req)
+            };
+            match result {
+                Ok(()) => json_ok(&st.state_dto()),
+                Err(e) => json_err(400, e),
+            }
         }
 
         (Method::Post, "/api/scene/meta") => {
@@ -813,6 +905,105 @@ fn handle_request(
             let mut st = state.lock().unwrap();
             st.set_scene_meta(meta);
             json_ok(&serde_json::json!({ "ok": true }))
+        }
+
+        (Method::Get, "/api/ref-images") => {
+            let st = state.lock().unwrap();
+            json_ok(&serde_json::json!({
+                "images": crate::ref_images::images_from_meta(&st.project.scene_meta)
+            }))
+        }
+
+        (Method::Post, "/api/ref-images/commit") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let images = body
+                .get("images")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let undo = body.get("undo").and_then(|v| v.as_bool()).unwrap_or(true);
+            let mut st = state.lock().unwrap();
+            match st.commit_reference_images(images, undo) {
+                Ok(clean) => json_ok(&serde_json::json!({ "images": clean, "state": st.state_dto() })),
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/ref-images/scale") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let p1 = match body.get("p1").and_then(|v| v.as_array()) {
+                Some(a) if a.len() == 3 => [
+                    a[0].as_f64().unwrap_or(f64::NAN),
+                    a[1].as_f64().unwrap_or(f64::NAN),
+                    a[2].as_f64().unwrap_or(f64::NAN),
+                ],
+                _ => return json_err(400, "p1 must be [x,y,z]".to_string()),
+            };
+            let p2 = match body.get("p2").and_then(|v| v.as_array()) {
+                Some(a) if a.len() == 3 => [
+                    a[0].as_f64().unwrap_or(f64::NAN),
+                    a[1].as_f64().unwrap_or(f64::NAN),
+                    a[2].as_f64().unwrap_or(f64::NAN),
+                ],
+                _ => return json_err(400, "p2 must be [x,y,z]".to_string()),
+            };
+            let units = body.get("units").and_then(|v| v.as_str()).unwrap_or("mm");
+            let text = body.get("distance").and_then(|v| v.as_str()).unwrap_or("");
+            let real = match crate::ref_images::parse_length_mm(text, units) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            match crate::ref_images::scale_factor(p1, p2, real) {
+                Ok(factor) => {
+                    let origin = body
+                        .get("origin")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| {
+                            if a.len() == 3 {
+                                Some([
+                                    a[0].as_f64().unwrap_or(0.0),
+                                    a[1].as_f64().unwrap_or(0.0),
+                                    a[2].as_f64().unwrap_or(0.0),
+                                ])
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(p1);
+                    let width = body.get("widthMm").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    let height = body.get("heightMm").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    let (new_origin, new_w, new_h) =
+                        crate::ref_images::apply_uniform_scale(origin, width, height, p1, factor);
+                    json_ok(&serde_json::json!({
+                        "factor": factor,
+                        "distanceMm": real,
+                        "measuredMm": crate::ref_images::dist3(p1, p2),
+                        "origin": new_origin,
+                        "widthMm": new_w,
+                        "heightMm": new_h
+                    }))
+                }
+                Err(e) => json_err(400, e),
+            }
+        }
+
+        (Method::Post, "/api/ref-images/parse-length") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let units = body.get("units").and_then(|v| v.as_str()).unwrap_or("mm");
+            match crate::ref_images::parse_length_mm(text, units) {
+                Ok(mm) => json_ok(&serde_json::json!({ "mm": mm })),
+                Err(e) => json_err(400, e),
+            }
         }
 
         (Method::Get, "/api/state") => {
@@ -1100,12 +1291,26 @@ fn handle_request(
         }
 
         (Method::Post, "/api/project/load") => {
-            let proj: Project = match read_json(req) {
+            let bytes = match read_body_bytes(req) {
+                Ok(v) => v,
+                Err(_) => {
+                    return json_err(
+                        400,
+                        "ChipCAD could not read the project data. Try opening the sample again.",
+                    )
+                }
+            };
+            let proj: Project = match samples::parse_project_bytes(&bytes) {
                 Ok(v) => v,
                 Err(e) => return json_err(400, e),
             };
             let mut st = state.lock().unwrap();
-            st.load_project(proj);
+            st.push_undo();
+            st.project = proj;
+            crate::history::prepare_loaded_project(&mut st.project);
+            st.sanitize_reference_images();
+            st.rebuild_all();
+            st.synthesize_history_if_empty();
             json_ok(&st.state_dto())
         }
 
@@ -1373,7 +1578,19 @@ fn handle_request(
                 Err(e) => return json_err(400, e),
             };
             let tol = body.tolerance_mm.unwrap_or(sketch_heal::DEFAULT_TOLERANCE_MM);
-            json_ok(&sketch_heal::heal_segments(&body.segments, tol))
+            let result = sketch_heal::heal_segments(&body.segments, tol);
+            let mut st = state.lock().unwrap();
+            st.push_undo();
+            st.record_history(
+                "sketch_heal",
+                "sketch_heal",
+                "Heal & Check",
+                serde_json::json!({ "tolerance_mm": tol, "segment_count": body.segments.len() }),
+                None,
+                None,
+                None,
+            );
+            json_ok(&result)
         }
 
         (Method::Post, "/api/import/mesh") => {
@@ -1915,7 +2132,7 @@ fn handle_request(
                                 *through = v;
                             }
                         }
-                        PartOp::Transform { .. } | PartOp::Scale { .. } | PartOp::Shell { .. } | PartOp::HoleWizard { .. } | PartOp::Draft { .. } | PartOp::DirectFaceEdit { .. } | PartOp::Mirror { .. } | PartOp::Thread { .. } | PartOp::RibEmboss { .. } | PartOp::Joinery { .. } | PartOp::Artwork { .. } => {}
+                        PartOp::Transform { .. } | PartOp::Scale { .. } | PartOp::Shell { .. } | PartOp::HoleWizard { .. } | PartOp::Draft { .. } | PartOp::DirectFaceEdit { .. } | PartOp::Mirror { .. } | PartOp::Thread { .. } | PartOp::RibEmboss { .. } | PartOp::Joinery { .. } | PartOp::Artwork { .. } | PartOp::PolyPipe { .. } | PartOp::Boolean { .. } | PartOp::Woodwork { .. } | PartOp::Split { .. } => {}
                         PartOp::Fillet { radius, .. } => {
                             if let Some(v) = body.radius {
                                 *radius = v;
@@ -1973,8 +2190,22 @@ fn handle_request(
     }
 }
 
+fn default_web_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("web"));
+        }
+    }
+    candidates.push(PathBuf::from("web"));
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
 fn main() {
-    let cfg = parse_args();
+    let mut cfg = parse_args();
+    if cfg.web_dir.is_none() {
+        cfg.web_dir = default_web_dir();
+    }
     let addr = format!("127.0.0.1:{}", cfg.port);
     let url = format!("http://{addr}");
 

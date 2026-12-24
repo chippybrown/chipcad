@@ -46,6 +46,7 @@
           <button class="dd-item fm-item" data-file-action="saveas" role="menuitem"><span>Save As…</span><kbd>Ctrl+Shift+S</kbd></button>
           <div class="dd-sep"></div>
           <button class="dd-item fm-item" id="btn-import-step" role="menuitem" title="Import a .step/.stp, .3mf, .stl, .obj, .skp, or .dae file as part(s) (or drag a file onto the 3D view)"><span>Import…</span></button>
+          <button class="dd-item fm-item" id="btn-import-refimg" role="menuitem" title="Import a JPG, PNG, or WebP as a reference (trace) image on a plane or face"><span>Import Reference Image…</span></button>
           <button class="dd-item fm-item" id="btn-catalog-hub" role="menuitem" title="Import parts from McMaster-Carr, Thingiverse, Printables, Onshape, or SketchUp (.skp)"><span>Insert from Catalog / Web…</span></button>
           <div class="fm-sub-wrap">
             <button class="dd-item fm-item fm-sub-toggle" id="btn-export-menu" role="menuitem" aria-haspopup="menu" title="Export STEP, STL, 3MF, DXF, or SVG"><span>Export</span><span class="fm-arrow">▸</span></button>
@@ -75,6 +76,7 @@
         <span class="cad-ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4338ca" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.5C10 5 7.5 4.5 4 4.5v14c3.5 0 6 .5 8 2 2-1.5 4.5-2 8-2v-14c-3.5 0-6 .5-8 2z" fill="#6366f1" fill-opacity="0.16"/><line x1="12" y1="6.5" x2="12" y2="20.5"/><path d="M6.5 8.5c1.2 0 2.3.2 3.2.6M6.5 11.5c1.2 0 2.3.2 3.2.6M14.3 9.1c.9-.4 2-.6 3.2-.6M14.3 12.1c.9-.4 2-.6 3.2-.6" stroke-width="1.3"/></svg></span><span class="cad-grp-lbl">Catalog</span>
       </button>
       <input id="file-import-step" type="file" accept=".step,.stp,.STEP,.STP,.3mf,.3MF,.stl,.STL,.obj,.OBJ,.skp,.SKP,.dae,.DAE" hidden />
+      <input id="file-import-refimg" type="file" accept=".jpg,.jpeg,.png,.webp,.JPG,.JPEG,.PNG,.WEBP,image/jpeg,image/png,image/webp" hidden />
       <input id="file-load-proj" type="file" accept=".json" hidden />
     </div>
 
@@ -282,6 +284,24 @@
               </div>
               <div class="sp-help">Show or hide the floor grid, part edge lines, the coloured origin axes, and automatic size labels.</div>
             </div>
+            <div class="sp-item" data-sp-item data-sp-kw="text label leader arrow size font note callout">
+              <div class="sp-row">
+                <span class="sp-label">Default Text Size</span>
+                <input id="proj-text-size" class="sp-select" type="number" min="8" max="48" step="1" value="13" aria-label="Default text size">
+              </div>
+              <div class="sp-row">
+                <span class="sp-label">Default Arrow Style</span>
+                <select id="proj-text-arrow" class="sp-select" aria-label="Default arrow style">
+                  <option value="none">None</option>
+                  <option value="closed" selected>Closed arrow</option>
+                  <option value="open">Open arrow</option>
+                  <option value="dot">Dot</option>
+                  <option value="slash">Slash</option>
+                  <option value="tick">Tick</option>
+                </select>
+              </div>
+              <div class="sp-help">Used for new Text labels in this project. Each label can still change its own arrow, leader, and size.</div>
+            </div>
             <div class="sp-item" data-sp-item data-sp-kw="viewport background brightness darkness contrast canvas">
               <div class="sp-row sp-bg-row">
                 <span class="sp-label">Viewport Background</span>
@@ -477,7 +497,7 @@
         </div>
         <div class="hud-row">
           <label class="hud-label">Segments</label>
-          <input id="arc-segs" type="number" min="4" max="128" step="1" value="24" class="hud-input" />
+          <input id="arc-segs" type="text" inputmode="decimal" min="4" max="128" step="1" value="24" class="hud-input" />
         </div>
       </div>
 
@@ -569,8 +589,11 @@
     <span id="vcb-pill" class="vcb-pill hidden"></span>
   </footer>
 
+  <script src="/pick-geom.js?v=0.1.41-pick"></script>
+  <script src="/curve-edit.js?v=0.1.41-pick"></script>
   <script src="/inference.js?v=0.1.38"></script>
   <script src="/history.js?v=0.1.42-hw"></script>
+  <script src="/history-ops.js?v=0.1.42-hist"></script>
   <script src="/history-highlight.js?v=0.1.42-cc142"></script>
   <script src="/history-params.js?v=0.1.38"></script>
   <script src="/hotkeys.js?v=0.1.38"></script>
@@ -578,8 +601,10 @@
   <script src="/shapes-library.js?v=0.1.38-cc110"></script>
   <script src="/catalog.js?v=0.1.42-layers"></script>
   <script src="/tangent-chain.js?v=0.1.38-cc115"></script>
-  <script type="module" src="/app.js?v=0.1.42-hw-layers-rect"></script>
+  <script type="module" src="/app.js?v=0.1.42-hw-layers-rect-pick2"></script>
+  <script defer src="/sketch-select.js?v=0.1.42-pick4"></script>
   <script type="module" src="/parametric.js?v=0.1.42-pslider"></script>
+  <script defer src="/text-labels.js?v=0.1.42-text"></script>
   <script type="module" src="/views.js?v=0.1.42-layers"></script>
   <script src="/layers.js?v=0.1.42-layers3"></script>
   <script type="module" src="/adaptive-grid.js?v=0.1.38-cc98"></script>
@@ -594,6 +619,7 @@
   <script defer src="/build-walkthrough.js?v=0.1.42-hw"></script>
   <script defer src="/feedback.js?v=0.1.43-cc172"></script>
   <script defer src="/sketch-heal.js?v=0.1.41-heal"></script>
+  <script defer src="/ref-images.js"></script>
 
   <!-- CC-112: Parts tree delete confirmation -->
   <div id="cc112-del-backdrop" class="cc112-del-backdrop hidden" role="presentation">

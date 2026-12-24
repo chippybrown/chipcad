@@ -71,9 +71,9 @@
       "summary": "Classic billet oscillating-cylinder steam/air engine: turned flywheel & crankshaft, pivoting cylinder with port face, connecting rod and base plate, with Interact crank rotation.",
       "file": "oscillating-air-engine.chipcad.json.gz",
       "thumb": "oscillating-air-engine.png",
-      "bundled": false,
-      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/oscillating-air-engine.chipcad.json.gz",
-      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/oscillating-air-engine.png"
+      "bundled": true,
+      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/oscillating-air-engine.chipcad.json.gz",
+      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/oscillating-air-engine.png"
     },
     {
       "id": "cnc-milling-vise",
@@ -83,9 +83,9 @@
       "summary": "Precision machinist vise milled from billet: fixed & moving jaws, hardened jaw plates, lead screw and handle, with Interact jaw travel.",
       "file": "cnc-milling-vise.chipcad.json.gz",
       "thumb": "cnc-milling-vise.png",
-      "bundled": false,
-      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/cnc-milling-vise.chipcad.json.gz",
-      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/cnc-milling-vise.png"
+      "bundled": true,
+      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/cnc-milling-vise.chipcad.json.gz",
+      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/cnc-milling-vise.png"
     },
     {
       "id": "billet-gearbox",
@@ -95,9 +95,9 @@
       "summary": "Open-frame billet gearbox with meshing spur gears on bearing-supported shafts, side plates, standoffs and fasteners, with Interact gear rotation.",
       "file": "billet-gearbox.chipcad.json.gz",
       "thumb": "billet-gearbox.png",
-      "bundled": false,
-      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/billet-gearbox.chipcad.json.gz",
-      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/billet-gearbox.png"
+      "bundled": true,
+      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/billet-gearbox.chipcad.json.gz",
+      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/billet-gearbox.png"
     },
     {
       "id": "cross-slide-table",
@@ -107,9 +107,9 @@
       "summary": "Two-axis compound slide table with dovetail ways, lead screws, handwheels and dials, with Interact X/Y slide travel.",
       "file": "cross-slide-table.chipcad.json.gz",
       "thumb": "cross-slide-table.png",
-      "bundled": false,
-      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/cross-slide-table.chipcad.json.gz",
-      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/cross-slide-table.png"
+      "bundled": true,
+      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/cross-slide-table.chipcad.json.gz",
+      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/cross-slide-table.png"
     },
     {
       "id": "billet-housing",
@@ -156,9 +156,9 @@
       "summary": "SketchUp-style site scene: shop studio building exterior, sidewalks, street, street lamps, trees and landscaping — showing ChipCAD at full campus scale.",
       "file": "streetscape-campus.chipcad.json.gz",
       "thumb": "streetscape-campus.png",
-      "bundled": false,
-      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/streetscape-campus.chipcad.json.gz",
-      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/samples-library/streetscape-campus.png"
+      "bundled": true,
+      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/streetscape-campus.chipcad.json.gz",
+      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/streetscape-campus.png"
     }
   ]
 }

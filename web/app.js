@@ -1,8 +1,8 @@
 import * as THREE from '/vendor/three.module.min.js';
 import { initToolbar, syncActiveToolInToolbar } from '/toolbar.js';
 import { initV014, evalParamExpressionSync } from '/v014.js';
+import { evalLengthMm, evalNumberOrNaN, installExprInputs, showExprHint, clearExprHint } from '/expr.js';
 import { parse3mf, soupToBinaryStl, bytesToBase64, readZip } from '/threemf.js';
-import { parseLengthMm } from '/len-parse.js';
 import {
   rectFromCorners, rectFromCenter, rectSize, rectFromTypedCorner, rectFromTypedCenter,
   pointInRect, isRectTool, squareCenterCorner,
@@ -959,6 +959,7 @@ if (!window.SketchUpInference) {
       // 1. Vertex (highest priority, visible)
       let bestV = null, bestVD = vTol;
       for (const ep of endpoints) {
+        if (ep.sketchId) continue;
         if (!isPartVisible(ep.partId)) continue;
         if (secClip && secClip(ep.pos)) continue;
         const sc = projectToScreen(ep.pos);
@@ -974,6 +975,7 @@ if (!window.SketchUpInference) {
       // 2. Edge (visible)
       let bestE = null, bestED = eTol;
       for (const seg of segments) {
+        if (seg.sketchId) continue;
         if (!isPartVisible(seg.partId)) continue;
         const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
         if (sd.dist < bestED) {
@@ -1252,15 +1254,22 @@ function parseDimNumber(t) {
   const n = parseFloat(t);
   return Number.isFinite(n) && /^[-+]?\d*\.?\d+$/.test(t) ? n : NaN;
 }
+function currentParamVars() {
+  const vars = {};
+  try {
+    const list = v014Ctrl?.getMeta?.()?.parameters || appState?.scene_meta?.v014?.parameters || [];
+    for (const p of list) {
+      if (p?.name && Number.isFinite(p.value)) vars[p.name] = p.value;
+    }
+  } catch (_) {}
+  return vars;
+}
 function parseLenMm(str) {
-  const s = String(str || '').trim();
-  if (!s) return NaN;
-  // Shared parser: feet/inches/metric, mixed units, bare numbers in project units.
-  const parsed = parseLengthMm(s, prefs.units);
-  if (Number.isFinite(parsed)) return parsed;
-  const paramVal = evalParamExpressionSync(s);
-  if (Number.isFinite(paramVal)) return paramVal;
-  return NaN;
+  const r = evalLengthMm(str, { units: prefs.units, vars: currentParamVars() });
+  return r.ok ? r.valueMm : NaN;
+}
+function parseNumberExpr(str) {
+  return evalNumberOrNaN(str, { vars: currentParamVars() });
 }
 function fmtVol(mm3) {
   if (prefs.units === 'in') {
@@ -4515,10 +4524,8 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
   if (ok) {
     ppBidirectional = false;
     if (sk && sk.id) {
-      const idx = drawnSketches.findIndex(s => s.id === sk.id);
-      if (idx !== -1) drawnSketches.splice(idx, 1);
+      deleteSketchesById([sk.id]);
       if (selectedSketch && selectedSketch.id === sk.id) selectedSketch = null;
-      renderDrawnSketches();
     }
     clearActiveSketch();
     hideHuds();
@@ -5628,12 +5635,35 @@ function renderSketchShape(sk, colorHex = 0x2563eb) {
   sketchGroup.add(line);
 }
 
+function persistDrawnSketch(sk) {
+  if (!sk) return sk;
+  if (!sk.id) sk.id = 'sk_' + (nextLocalId++);
+  if (window.ChipCADLayers && window.ChipCADLayers.getState && !sk.layerId) {
+    sk.layerId = window.ChipCADLayers.getState().active || null;
+  }
+  if (!drawnSketches.includes(sk) && !drawnSketches.some(s => s.id === sk.id)) drawnSketches.push(sk);
+  return sk;
+}
+
+function deleteSketchesById(ids) {
+  const gone = new Set(ids || []);
+  for (let i = drawnSketches.length - 1; i >= 0; i--) {
+    if (gone.has(drawnSketches[i].id)) drawnSketches.splice(i, 1);
+  }
+  if (activeSketch && gone.has(activeSketch.id)) clearActiveSketch();
+  renderDrawnSketches();
+  rebuildSnapCache();
+}
+
 function finalizeSketch(sk) {
+  persistDrawnSketch(sk);
+  try { window.ChipCADHistoryOps?.recordSketch?.(sk, activeTool || sk?.kind || 'rect'); } catch (_) {}
   drawState = null;
   setDragReadout(null);
   showSnapVisual(null);
   activeSketch = sk;
   renderSketchShape(sk, 0x10b981);
+  renderDrawnSketches();
   renderer.render(scene, camera);
   selectedFace = null;
   refreshHighlights();
@@ -5870,6 +5900,11 @@ async function commitMove(delta) {
   resetMovePreview();
   moveState = null;
   if (delta.length() < 0.01 && !st.copy) return;
+  if (st.sketchMove) {
+    if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.moveSelected(delta);
+    showToast('Moved sketch');
+    return;
+  }
   const res = await apiCall(`/api/parts/${st.partId}/transform`, {
     method: 'POST',
     body: { dx: delta.x, dy: delta.y, dz: delta.z, copy: st.copy },
@@ -6799,9 +6834,25 @@ function startInlineDimEdit(rec) {
 
   const finish = async (commit) => {
     if (done) return;
+    const raw = inp.value;
+    if (commit) {
+      const probe = parseLenMm(raw);
+      let radialOk = false;
+      if (rec.kind === 'placed' && rec.ref?.radial) {
+        const m = String(raw).trim().match(/^([rRØø]|dia|diam)?\s*(.+)$/);
+        if (m && Number.isFinite(parseLenMm(m[2]))) radialOk = true;
+      }
+      if (!Number.isFinite(probe) && !radialOk) {
+        showExprHint(inp, 'Invalid expression');
+        done = false;
+        return;
+      }
+      clearExprHint(inp);
+    } else {
+      clearExprHint(inp);
+    }
     done = true;
     clearTimeout(wheelTimer);
-    const raw = inp.value;
     rec.editing = false;
     if (dimEditRec === rec) dimEditRec = null;
     rec.el.classList.remove('editing');
@@ -6824,8 +6875,6 @@ function startInlineDimEdit(rec) {
       }
       if (Number.isFinite(targetMm) && targetMm >= 0.5 && Math.abs(targetMm - lastAppliedMm) > 0.005) {
         await applyDimEditValue(rec, targetMm);
-      } else if (!Number.isFinite(targetMm) && Math.abs(lastAppliedMm - startMm) > 1e-6) {
-        // keep wheel result if typed text is invalid
       }
     } else if (Math.abs(lastAppliedMm - startMm) > 1e-6) {
       await applyDimEditValue(rec, startMm); // Escape reverts wheel changes too
@@ -7272,6 +7321,11 @@ function pickFaceAtEvent(e) {
   const partId = hit.object.userData.partId;
   const entry = partMeshes.get(partId);
   if (!entry || hit.faceIndex == null) return null;
+  if (!partPickable(partId)) return null;
+  if (window.ChipCADLayers && window.ChipCADLayers.faceVisible && hit.faceIndex != null) {
+    const brepGuess = entry.triFaces ? entry.triFaces[hit.faceIndex] : hit.faceIndex;
+    if (!window.ChipCADLayers.faceVisible(partId, brepGuess)) return null;
+  }
   const brepFaceIndex = entry.triFaces[hit.faceIndex];
   const part = appState?.parts.find(p => p.id === partId);
   const face = part?.faces.find(f => f.index === brepFaceIndex) || null;
@@ -7690,6 +7744,13 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 
   // v0.1.5a: Sub-entity hover highlighting (Vertex > Edge > Face) + split-loop region hover
   if (activeTool === 'select') {
+    if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.handleHover(e)) {
+      hoveredFace = null;
+      hoveredSubEntity = null;
+      showSnapVisual(null);
+      statusFaceEl.textContent = 'Sketch';
+      return;
+    }
     const eng = ensureInferenceEngine();
     const sub = eng ? eng.pickSubEntity(e) : null;
     hoveredSubEntity = sub;
@@ -7808,6 +7869,15 @@ function cc124TreeMultiClick(e, partId) {
 function selectSubEntityAtEvent(e) {
   const eng = ensureInferenceEngine();
   if (!(typeof cc124IsMulti === "function" ? cc124IsMulti(e) : (e.shiftKey || e.ctrlKey || e.metaKey)) && hierGroupSel && hierGroupSel.size) hierGroupSel = new Set(); // CC-125
+  const curveEdgeHit = window.ChipCADSketchSelect && window.ChipCADSketchSelect.pickAtEvent
+    ? window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: false, preferVertex: false })
+    : null;
+  if (curveEdgeHit && window.ChipCADSketchSelect.handleSelectClick(e)) {
+    closeFaceCaddy();
+    hideHuds();
+    refreshHighlights();
+    return;
+  }
   const sketchHit = pickSketchFaceAtEvent(e);
   if (sketchHit) {
     selectSketchFace(sketchHit.sketch);
@@ -7820,7 +7890,15 @@ function selectSubEntityAtEvent(e) {
   }
   closeFaceCaddy();
   selectedSketch = null;
+  if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.handleSelectClick(e)) {
+    hideHuds();
+    refreshHighlights();
+    return;
+  }
   const sub = eng ? eng.pickSubEntity(e) : null;
+  if (sub && sub.partId && !partPickable(sub.partId)) {
+    return;
+  }
   if (!sub) {
     if (!cc124IsMulti(e)) {
       selectedPartId = null;
@@ -7830,8 +7908,8 @@ function selectSubEntityAtEvent(e) {
       selectedEdges = [];
       selectedVertex = null;
       smartFitState = null;
+      if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.clear();
     }
-    clearActiveSketch();
     hideHuds();
     renderPartsList();
     renderInspector();
@@ -7839,6 +7917,7 @@ function selectSubEntityAtEvent(e) {
     syncFitButtonTitle();
     return;
   }
+  if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.clear();
 
   const now = performance.now();
   const sameClick = lastSelectClick &&
@@ -7848,7 +7927,6 @@ function selectSubEntityAtEvent(e) {
   const clickCount = sameClick ? Math.min(lastSelectClick.count + 1, 3) : 1;
   lastSelectClick = { time: now, x: e.clientX, y: e.clientY, count: clickCount, partId: sub.partId, faceIndex: sub.faceIndex ?? null, edgeKey: sub.edgeKey ?? null };
 
-  clearActiveSketch();
   selectedPartId = sub.partId;
   hideHuds();
 
@@ -8268,6 +8346,13 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
 
   if (activeTool === 'move') {
     if (!moveState) {
+      if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.hasSelection()) {
+        const snap = findSnap(e);
+        if (!snap) { showToast('Click a base point to move the selected sketch'); return; }
+        moveState = { sketchMove: true, basePt: snap.pos.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: false };
+        statusHintEl.textContent = 'Move: Click destination to relocate the selected sketch.';
+        return;
+      }
       const snap = findSnap(e);
       const pid = snap?.partId || pickFaceAtEvent(e)?.partId || selectedPartId;
       if (!pid || !snap) { showToast('Click a point on a part to start moving'); return; }
@@ -8643,6 +8728,11 @@ async function applyPushPull() {
 async function applyPushPullInner() {
   const distMm = parseLenMm(ppDistInput.value);
   const activeDrag = ppDrag;
+  if (String(ppDistInput.value || '').trim() && !Number.isFinite(distMm)) {
+    showExprHint(ppDistInput, 'Invalid expression');
+    return false;
+  }
+  clearExprHint(ppDistInput);
   if (activeSketch) {
     if (!ppThroughInput.checked && (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4)) {
       showToast('Enter a non-zero distance', true); return false;
@@ -9345,6 +9435,28 @@ function openContextMenu(clientX, clientY, kind, partId) {
     addItem('Rename Part', () => cc71RenamePart(partId), { id: 'rename' });
     cc92AddIsolateItems(addItem, divider, partId);
     addItem('Delete Part', () => cc112RequestDelete(pk(partId)), { id: 'delete', danger: true });
+  } else if (kind === 'curve') {
+    const api = window.ChipCADSketchSelect;
+    const sk = api && api.primarySketch && api.primarySketch();
+    const closed = !!(sk && sk.closed);
+    header(closed ? 'Closed curve' : 'Curve');
+    addItem('Move', () => api.runAction('move'), { id: 'sk_move' });
+    addItem('Rotate', () => api.runAction('rotate'), { id: 'sk_rotate' });
+    addItem('Copy', () => api.runAction('copy'), { id: 'sk_copy' });
+    addItem('Offset', () => api.runAction('offset'), { id: 'sk_offset' });
+    addItem('Edit points / handles', () => api.runAction('edit'), { id: 'sk_edit' });
+    addItem('Add Point', () => api.runAction('add_point'), { id: 'sk_add_point' });
+    addItem('Split', () => api.runAction('split'), { id: 'sk_split' });
+    addItem('Explode Curve', () => api.runAction('explode'), { id: 'sk_explode' });
+    addItem('Join Curve', () => api.runAction('join'), { id: 'sk_join' });
+    addItem('Reverse', () => api.runAction('reverse'), { id: 'sk_reverse' });
+    if (closed) addItem('Push / Pull', () => api.runAction('push_pull'), { id: 'sk_push_pull' });
+    if (closed) addItem('Make Face', () => api.runAction('make_face'), { id: 'sk_make_face' });
+    divider();
+    addItem('Hide', () => api.runAction('hide'), { id: 'sk_hide' });
+    addItem(sk && sk.locked ? 'Unlock' : 'Lock', () => api.runAction('lock'), { id: 'sk_lock' });
+    addItem('Assign Layer', () => api.runAction('layer'), { id: 'sk_layer' });
+    addItem('Delete', () => api.runAction('delete'), { id: 'sk_delete', danger: true });
   } else if (kind === 'corner') {
     header('Corner · ' + pname);
     addItem('Move from Corner', () => cc66HandleContextAction('corner', 'cc66_move_corner'), { id: 'move_corner' });
@@ -9556,6 +9668,10 @@ function openPushPullContextMenu(clientX, clientY) {
 
 // Right-click selection: same hit priority as left-click (corner > edge > face).
 function cc71SelectForRightClick(e) {
+  if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.handleRightClick) {
+    const curveHit = window.ChipCADSketchSelect.handleRightClick(e);
+    if (curveHit) return curveHit;
+  }
   const eng = ensureInferenceEngine();
   const sub = eng ? eng.pickSubEntity(e) : null;
   if (!sub) return { kind: 'empty', partId: null };
@@ -9612,7 +9728,10 @@ function cc71SelectForRightClick(e) {
       openPushPullContextMenu(e.clientX, e.clientY);
       return;
     }
-    const sketchHit = pickSketchFaceAtEvent(e);
+    const curveEdge = window.ChipCADSketchSelect && window.ChipCADSketchSelect.pickAtEvent
+      ? window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: false, preferVertex: false })
+      : null;
+    const sketchHit = curveEdge ? null : pickSketchFaceAtEvent(e);
     if (sketchHit) {
       selectSketchFace(sketchHit.sketch);
       openSketchFaceContextMenu(e.clientX, e.clientY, sketchHit.sketch);
@@ -9678,6 +9797,7 @@ function cc125BoxSelectAllowed() {
   if (window.ChipCADShell?.isActive?.()) return false;
   if (window.ChipCADInteract?.isActive?.()) return false;
   if (window.ChipCADSection?.isDragging?.()) return false;
+  if (window.ChipCADSketchSelect?.isDragging?.()) return false;
   const fcHud = document.getElementById('hud-fillet');
   if (fcHud && !fcHud.classList.contains('hidden')) return false;
   if (typeof cc66Live !== 'undefined' && cc66Live) return false;
@@ -9802,6 +9922,7 @@ window.addEventListener('pointermove', (e) => {
   b.x1 = e.clientX; b.y1 = e.clientY;
   if (!b.active) {
     if (Math.hypot(b.x1 - b.x0, b.y1 - b.y0) < 5) return;
+    if (window.ChipCADSketchSelect?.isDragging?.()) { cc125Box = null; return; }
     if (!cc125BoxSelectAllowed()) { cc125Box = null; return; }
     b.active = true;
     try { renderer.domElement.setPointerCapture?.(b.pointerId); } catch {}
@@ -9824,6 +9945,11 @@ window.addEventListener('pointerup', (e) => {
   for (const id of hits) ids.add(id);
   window.__cc129BoxSelectAt = performance.now(); // CC-129: box selection has no click order
   cc125ApplyPartSelection(ids);
+  if (window.ChipCADSketchSelect) {
+    const skIds = window.ChipCADSketchSelect.sketchesInBox(b.x0, b.y0, b.x1, b.y1);
+    if (skIds.length) window.ChipCADSketchSelect.applyBox(skIds, additive);
+    else if (!additive && !hits.length) window.ChipCADSketchSelect.clear();
+  }
 }, true);
 window.addEventListener('pointercancel', () => { if (cc125Box) cc125CancelBox(); }, true);
 window.addEventListener('keydown', (e) => {
@@ -9915,9 +10041,14 @@ function hierHiddenByGroup(key) {
 }
 function partShown(part) {
   if (!part || !part.visible) return false;
+  if (part.locked) return false;
   if (hier.hidden && Object.keys(hier.hidden).length && hierHiddenByGroup(pk(part.id))) return false;
-  if (window.ChipCADLayers && !window.ChipCADLayers.partLayerVisible(part.id)) return false;
+  if (window.ChipCADLayers && window.ChipCADLayers.partLayerVisible && !window.ChipCADLayers.partLayerVisible(part.id)) return false;
   return true;
+}
+function partPickable(partId) {
+  const part = appState?.parts.find(p => p.id === partId);
+  return !!(part && partShown(part) && !part.locked);
 }
 function hierNodeShown(key) {
   if (hierHiddenByGroup(key)) return false;
@@ -10782,7 +10913,11 @@ function renderInspector() {
     ? [...hierGroupSel].map(id => appState?.parts.find(p => p.id === id)).filter(Boolean) : [];
   if (!part) {
     closeDimsPopover();
-    inspectorEl.innerHTML = '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div><div id="insp-motion-root"></div>';
+    const sketchHtml = window.ChipCADSketchSelect && window.ChipCADSketchSelect.hasSelection()
+      ? window.ChipCADSketchSelect.inspectorHtml()
+      : '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div>';
+    inspectorEl.innerHTML = sketchHtml + '<div id="insp-motion-root"></div>';
+    if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.hasSelection()) window.ChipCADSketchSelect.bindInspector();
     if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
     return;
   }
@@ -10839,7 +10974,7 @@ function renderInspector() {
                 <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
               <div class="step-fields">
-                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="number" step="any" value="${fmtLen(st.distance)}"/></div>
+                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="text" inputmode="decimal" value="${fmtLen(st.distance)}"/></div>
               </div>
             </div>`;
         } else if (st.kind === 'sketch_extrude') {
@@ -10851,7 +10986,7 @@ function renderInspector() {
                 <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
               <div class="step-fields">
-                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="number" step="any" value="${fmtLen(st.distance)}" ${st.through ? 'disabled' : ''}/></div>
+                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="text" inputmode="decimal" value="${fmtLen(st.distance)}" ${st.through ? 'disabled' : ''}/></div>
               </div>
             </div>`;
         } else if (st.kind === 'transform') {
@@ -10871,8 +11006,8 @@ function renderInspector() {
                 <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
               <div class="step-fields">
-                <div class="dim-field"><label>Dia (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="diameter" type="number" step="any" value="${fmtLen(st.diameter)}"/></div>
-                <div class="dim-field"><label>${st.through ? 'Through' : `Depth (${u})`}</label><input class="dim-input step-inp" data-step="${st.id}" data-field="depth" type="number" step="any" value="${fmtLen(st.depth)}" ${st.through ? 'disabled' : ''}/></div>
+                <div class="dim-field"><label>Dia (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="diameter" type="text" inputmode="decimal" value="${fmtLen(st.diameter)}"/></div>
+                <div class="dim-field"><label>${st.through ? 'Through' : `Depth (${u})`}</label><input class="dim-input step-inp" data-step="${st.id}" data-field="depth" type="text" inputmode="decimal" value="${fmtLen(st.depth)}" ${st.through ? 'disabled' : ''}/></div>
               </div>
             </div>`;
         } else if (st.kind === 'shell') {
@@ -10891,8 +11026,8 @@ function renderInspector() {
                 <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
               <div class="step-fields">
-                <div class="dim-field"><label>W (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="width" type="number" step="any" value="${fmtLen(st.width)}"/></div>
-                <div class="dim-field"><label>H (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="height" type="number" step="any" value="${fmtLen(st.height)}"/></div>
+                <div class="dim-field"><label>W (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="width" type="text" inputmode="decimal" value="${fmtLen(st.width)}"/></div>
+                <div class="dim-field"><label>H (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="height" type="text" inputmode="decimal" value="${fmtLen(st.height)}"/></div>
               </div>
             </div>`;
         } else {
@@ -10966,13 +11101,21 @@ function renderInspector() {
   wireDimsSummary(part);
 
   inspectorEl.querySelectorAll('.step-inp').forEach(inp => {
-    inp.addEventListener('change', () => {
-      const v = fromDisplay(parseFloat(inp.value));
-      if (Number.isNaN(v)) return;
+    inp.type = 'text';
+    inp.inputMode = 'decimal';
+    const applyStep = () => {
+      const v = parseLenMm(inp.value);
+      if (!Number.isFinite(v)) { showExprHint(inp, 'Invalid expression'); return; }
+      clearExprHint(inp);
       apiCall(`/api/parts/${part.id}/steps/${inp.dataset.step}`, {
         method: 'PATCH',
         body: { [inp.dataset.field]: v },
       });
+    };
+    inp.addEventListener('change', applyStep);
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); applyStep(); }
+      else if (e.key === 'Escape') { e.preventDefault(); inp.value = inp.dataset.exprOrig ?? inp.value; clearExprHint(inp); inp.blur(); }
     });
   });
   inspectorEl.querySelectorAll('[data-del-step]').forEach(btn => {
@@ -10980,6 +11123,7 @@ function renderInspector() {
   });
 
   if (window.ChipCADHistory) window.ChipCADHistory.wire(part);
+  try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {}
   if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
 
   document.getElementById('btn-toggle-history').onclick = () => {
@@ -10999,25 +11143,25 @@ function dimsFieldsHtml(part) {
   if (part.base.kind === 'box') {
     return `
       <div class="dim-grid cols-3">
-        <div class="dim-field"><label>Width (X)</label><input class="dim-input" data-dim="width" type="number" step="any" value="${fmtLen(part.base.width)}"/></div>
-        <div class="dim-field"><label>Depth (Y)</label><input class="dim-input" data-dim="depth" type="number" step="any" value="${fmtLen(part.base.depth)}"/></div>
-        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="number" step="any" value="${fmtLen(part.base.height)}"/></div>
+        <div class="dim-field"><label>Width (X)</label><input class="dim-input" data-dim="width" type="text" inputmode="decimal" value="${fmtLen(part.base.width)}"/></div>
+        <div class="dim-field"><label>Depth (Y)</label><input class="dim-input" data-dim="depth" type="text" inputmode="decimal" value="${fmtLen(part.base.depth)}"/></div>
+        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="text" inputmode="decimal" value="${fmtLen(part.base.height)}"/></div>
       </div>
       <div class="dim-grid cols-3" style="margin-top:8px">
-        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="number" step="any" value="${fmtLen(part.base.origin[0])}"/></div>
-        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="number" step="any" value="${fmtLen(part.base.origin[1])}"/></div>
-        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
+        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[0])}"/></div>
+        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[1])}"/></div>
+        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[2])}"/></div>
       </div>`;
   }
   return `
       <div class="dim-grid">
-        <div class="dim-field"><label>Diameter</label><input class="dim-input" data-dim="diameter" type="number" step="any" value="${fmtLen(part.base.diameter)}"/></div>
-        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="number" step="any" value="${fmtLen(part.base.height)}"/></div>
+        <div class="dim-field"><label>Diameter</label><input class="dim-input" data-dim="diameter" type="text" inputmode="decimal" value="${fmtLen(part.base.diameter)}"/></div>
+        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="text" inputmode="decimal" value="${fmtLen(part.base.height)}"/></div>
       </div>
       <div class="dim-grid cols-3" style="margin-top:8px">
-        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="number" step="any" value="${fmtLen(part.base.origin[0])}"/></div>
-        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="number" step="any" value="${fmtLen(part.base.origin[1])}"/></div>
-        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
+        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[0])}"/></div>
+        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[1])}"/></div>
+        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[2])}"/></div>
       </div>`;
 }
 
@@ -11031,15 +11175,21 @@ function makeDimsCommit(partId) {
     const dimRoot = dimsPopover.pop || inspectorEl;
     const cur = appState.parts.find(p => p.id === partId);
     if (!cur) return;
-    const getVal = (k) => fromDisplay(parseFloat(dimRoot.querySelector(`[data-dim="${k}"]`)?.value));
+    const getVal = (k) => parseLenMm(dimRoot.querySelector(`[data-dim="${k}"]`)?.value);
     const ox = getVal('ox'), oy = getVal('oy'), oz = getVal('oz');
     if (cur.base.kind === 'box') {
       const width = getVal('width'), depth = getVal('depth'), height = getVal('height');
-      if ([width, depth, height, ox, oy, oz].some(Number.isNaN)) return;
+      if ([width, depth, height, ox, oy, oz].some(v => !Number.isFinite(v))) {
+        dimRoot.querySelectorAll('[data-dim]').forEach(inp => { if (!Number.isFinite(parseLenMm(inp.value))) showExprHint(inp, 'Invalid expression'); });
+        return;
+      }
       apiCall(`/api/parts/${cur.id}`, { method: 'PATCH', body: { base: { kind: 'box', width, depth, height, origin: [ox, oy, oz] } } });
     } else if (cur.base.kind === 'cylinder') {
       const diameter = getVal('diameter'), height = getVal('height');
-      if ([diameter, height, ox, oy, oz].some(Number.isNaN)) return;
+      if ([diameter, height, ox, oy, oz].some(v => !Number.isFinite(v))) {
+        dimRoot.querySelectorAll('[data-dim]').forEach(inp => { if (!Number.isFinite(parseLenMm(inp.value))) showExprHint(inp, 'Invalid expression'); });
+        return;
+      }
       apiCall(`/api/parts/${cur.id}`, { method: 'PATCH', body: { base: { kind: 'cylinder', diameter, height, origin: [ox, oy, oz] } } });
     }
   };
@@ -11049,8 +11199,11 @@ function wireDimsPopoverInputs(pop) {
   const commit = makeDimsCommit(dimsPopover.partId);
   pop.querySelectorAll('[data-dim]').forEach(inp => {
     inp.addEventListener('change', commit);
+    inp.type = 'text';
+    inp.inputMode = 'decimal';
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); inp.value = inp.dataset.exprOrig ?? inp.value; clearExprHint(inp); }
     });
   });
 }
@@ -11249,6 +11402,9 @@ function applyState(state, focusPartId = null) {
   if (appState?.scene_meta?.v014 && v014Ctrl) {
     v014Ctrl.loadMeta(appState.scene_meta.v014);
   }
+  if (window.ChipCADTextLabels && window.ChipCADTextLabels.loadFromState) {
+    try { window.ChipCADTextLabels.loadFromState(appState); } catch (_) {}
+  }
   if (Array.isArray(appState?.scene_meta?.upToLinks)) {
     upToLinks = appState.scene_meta.upToLinks.map(l => ({ ...l }));
   }
@@ -11271,6 +11427,8 @@ function applyState(state, focusPartId = null) {
   renderInspector();
   rebuildScene();
   updateDimensionOverlays();
+  try { window.ChipCADHistoryOps?.restoreSketches?.(state); } catch (_) {}
+  setTimeout(() => { try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {} }, 0);
 }
 
 // ---- Prefs & Toolbar Wiring ----
@@ -11736,7 +11894,17 @@ async function commitVcbBuffer() {
   const raw = vcbBuffer.trim();
   vcbBuffer = '';
   updateVcbPill();
+  vcbPillEl.classList.remove('expr-invalid');
   if (!raw) return;
+  const looksMath = /[+\-*/^()]/.test(raw) || /[a-zA-Z]/.test(raw);
+  if (looksMath && !Number.isFinite(parseLenMm(raw)) && !Number.isFinite(parseNumberExpr(raw)) && !/^\d+\s*[sS]$/.test(raw) && !raw.includes(',')) {
+    vcbBuffer = raw;
+    updateVcbPill();
+    vcbPillEl.classList.add('expr-invalid');
+    vcbPillEl.textContent = `Invalid: ${raw}`;
+    showToast('Invalid expression', true);
+    return;
+  }
 
   if (typeof handleV013Vcb === 'function' && await handleV013Vcb(raw)) return;
 
@@ -11794,8 +11962,12 @@ async function commitVcbBuffer() {
   }
 
   if (rotState && rotState.phase === 'angle') {
-    const deg = parseFloat(raw);
+    const deg = parseNumberExpr(raw);
     if (Number.isFinite(deg)) await commitRotate(deg);
+    else {
+      vcbPillEl.classList.add('expr-invalid');
+      showToast('Invalid expression', true);
+    }
     return;
   }
 
@@ -11834,7 +12006,7 @@ document.addEventListener('keydown', (e) => {
 
   const vcbActive = drawState || activeSketch || (activeTool === 'push_pull' && selectedFace) || moveState || (rotState && rotState.phase === 'angle') || (tapeState && tapeState.kind === 'guide') || (!tapeState && lastPlacedGuide) || (typeof isV013VcbActive === 'function' && isV013VcbActive());
   if (vcbActive) {
-    if (/^[0-9.,\-"'xXsSiImMnN/]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
+    if (/^[0-9.,\-"'xXsSiImMnN/+\-*/()^ a-zA-Z]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
       vcbBuffer += e.key;
       updateVcbPill();
       if (circleSizingActive()) circleApplyTypedLive();
@@ -11890,6 +12062,11 @@ document.addEventListener('keydown', (e) => {
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
+    if (window.ChipCADSketchSelect && (e.shiftKey ? window.ChipCADSketchSelect.canRedo?.() : window.ChipCADSketchSelect.canUndo?.())) {
+      if (e.shiftKey) window.ChipCADSketchSelect.redo();
+      else window.ChipCADSketchSelect.undo();
+      return;
+    }
     if (e.shiftKey) {
       if (splitLoopRedoStack.length) {
         splitLoopUndoStack.push(cloneSplitLoops(faceSplitLoops));
@@ -12417,7 +12594,17 @@ function catmullRomToCubics(pts, closed) {
 function renderDrawnSketches() {
   clearGroup(drawnSketchGroup);
   for (const sk of drawnSketches) {
-    const isSel = selectedSketch === sk || (followMeState.profile && followMeState.profile.id === sk.id) || (followMeState.path && followMeState.path.id === sk.id);
+    if (!sk.id) sk.id = 'sk_' + (nextLocalId++);
+    if (window.ChipCADLayers && window.ChipCADLayers.getState && !sk.layerId) {
+      sk.layerId = window.ChipCADLayers.getState().active || null;
+    }
+    if (sk.hidden) continue;
+    if (sk.layerId && window.ChipCADLayers && window.ChipCADLayers.getState) {
+      const layer = (window.ChipCADLayers.getState().items || []).find(l => l.id === sk.layerId);
+      if (layer && layer.visible === false) continue;
+    }
+    const isSel = selectedSketch === sk || (followMeState.profile && followMeState.profile.id === sk.id) || (followMeState.path && followMeState.path.id === sk.id)
+      || (window.ChipCADSketchSelect && window.ChipCADSketchSelect.getSelection().some(s => s.id === sk.id));
     const col = isSel ? 0xf59e0b : (sk.closed ? 0x0ea5e9 : 0x6366f1);
     if (sk.kind === 'rect') {
       const w = Math.abs(sk.uMax - sk.uMin), h = Math.abs(sk.vMax - sk.vMin);
@@ -12616,11 +12803,17 @@ function extractFaceBoundarySketch(hit) {
 
 // ---- Pick Closest 2D Drawn Sketch Near Cursor ----
 function pickDrawnSketchAtEvent(e) {
+  if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.pickAtEvent) {
+    const hit = window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: true });
+    return hit ? hit.curve.sk : null;
+  }
   const rect = renderer.domElement.getBoundingClientRect();
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-  let best = null, bestDist = 18;
+  const tol = (window.ChipCADPick && window.ChipCADPick.PICK_TOL_PX) || 5;
+  let best = null, bestDist = tol;
   const all = activeSketch ? [activeSketch, ...drawnSketches] : drawnSketches;
   for (const sk of all) {
+    if (sk.hidden || sk.locked) continue;
     let pts3 = [];
     if (sk.closed || sk === activeSketch) {
       pts3 = sampleSketchOutlineUV(sk).map(([u, v]) => uvToWorld(sk, u, v, 0.14));
@@ -13414,8 +13607,13 @@ document.querySelectorAll('#hud-arc [data-arcmode]').forEach(b => {
   b.onclick = () => { arcMode = b.dataset.arcmode; arcState = null; clearGroup(toolPreviewGroup); syncArcHudUi(); };
 });
 document.getElementById('arc-segs')?.addEventListener('change', (e) => {
-  const n = parseInt(e.target.value, 10);
+  const n = Math.round(parseNumberExpr(e.target.value));
   if (n >= 4 && n <= 128) arcSegments = n;
+  else showExprHint(e.target, 'Invalid expression');
+});
+document.getElementById('arc-segs')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); e.target.dispatchEvent(new Event('change')); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.target.value = e.target.dataset.exprOrig ?? e.target.value; clearExprHint(e.target); }
 });
 document.getElementById('arc-close')?.addEventListener('click', () => setTool('select'));
 
@@ -13620,8 +13818,14 @@ document.getElementById('fc-clear')?.addEventListener('click', () => {
 async function applyFilletOrChamfer() {
   const pid = fcState.partId || selectedPartId || appState?.parts?.[0]?.id;
   if (!pid) { showToast('Select a part or click edge(s) first', true); return false; }
-  const valMm = parseLenMm(document.getElementById('fc-val')?.value || '');
-  if (!Number.isFinite(valMm) || valMm <= 1e-3) { showToast('Enter a positive radius/distance', true); return false; }
+  const fcInp = document.getElementById('fc-val');
+  const valMm = parseLenMm(fcInp?.value || '');
+  if (!Number.isFinite(valMm) || valMm <= 1e-3) {
+    if (fcInp && String(fcInp.value || '').trim() && !Number.isFinite(valMm)) showExprHint(fcInp, 'Invalid expression');
+    else showToast('Enter a positive radius/distance', true);
+    return false;
+  }
+  if (fcInp) clearExprHint(fcInp);
   if (!fcState.allEdges && fcState.edges.length === 0) { showToast('Click one or more edges, or click All Edges', true); return false; }
   const ep = fcState.mode === 'fillet' ? '/api/parts/' + pid + '/fillet' : '/api/parts/' + pid + '/chamfer';
   const body = fcState.mode === 'fillet'
@@ -13995,14 +14199,16 @@ function finishOpenLineChain() {
   for (let i = 0; i < wp.length - 1; i++) {
     pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
   }
-  drawnSketches.push({
+  const lineSk = {
     id: 'sk_' + (nextLocalId++),
     kind: 'polyline',
     closed: false,
     planeOrigin: lineState.planeOrigin, uAxis: lineState.uAxis, vAxis: lineState.vAxis, normal: lineState.normal,
     worldPoints: wp,
     pathSegs,
-  });
+  };
+  drawnSketches.push(lineSk);
+  try { window.ChipCADHistoryOps?.recordSketch?.(lineSk, 'line'); } catch (_) {}
   lineState = null;
   clearGroup(toolPreviewGroup);
   setDragReadout(null);
@@ -14040,6 +14246,7 @@ function finishSpline(closed) {
       planeOrigin: splineState.planeOrigin, uAxis: splineState.uAxis, vAxis: splineState.vAxis, normal: splineState.normal,
       targetPartId: splineState.targetPartId,
       segments: segs,
+      ctrlUV: splineState.ptsUV.map(p => p.slice()),
     };
     drawnSketches.push(sk);
     splineState = null;
@@ -14062,14 +14269,17 @@ function finishSpline(closed) {
     for (let i = 0; i < wp.length - 1; i++) {
       pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
     }
-    drawnSketches.push({
+    const splineSk = {
       id: 'sk_' + (nextLocalId++),
       kind: 'spline',
       closed: false,
       planeOrigin: splineState.planeOrigin, uAxis: splineState.uAxis, vAxis: splineState.vAxis, normal: splineState.normal,
       worldPoints: wp,
       pathSegs,
-    });
+      ctrlUV: splineState.ptsUV.map(p => p.slice()),
+    };
+    drawnSketches.push(splineSk);
+    try { window.ChipCADHistoryOps?.recordSketch?.(splineSk, 'spline'); } catch (_) {}
     splineState = null;
     clearGroup(toolPreviewGroup);
     setDragReadout(null);
@@ -15488,7 +15698,7 @@ window.ChipCAD = {
   renderPartsList: () => renderPartsList(),
   fromDisplay: (v) => fromDisplay(v),
   fmtLenNum: (mm) => fmtLen(mm),
-  clearSelection: () => { selectedPartId = null; hierGroupSel = new Set(); selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null; smartFitState = null; hideHuds(); renderPartsList(); renderInspector(); refreshHighlights(); syncFitButtonTitle(); },
+  clearSelection: () => { selectedPartId = null; hierGroupSel = new Set(); selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null; smartFitState = null; if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.clear(); hideHuds(); renderPartsList(); renderInspector(); refreshHighlights(); syncFitButtonTitle(); },
   saveSceneMeta: (patch) => {
     const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
     Object.assign(cur, patch || {});
@@ -15516,6 +15726,20 @@ window.ChipCAD = {
   getPrefs: () => prefs,
   makePartMaterial: (part) => makePartMaterial(part),
   getActiveSketch: () => activeSketch,
+  getDrawnSketches: () => drawnSketches,
+  sampleSketchOutlineUV: (sk) => sampleSketchOutlineUV(sk),
+  uvToWorld: (sk, u, v, lift) => uvToWorld(sk, u, v, lift),
+  worldToUV: (sk, pt) => worldToUV(sk, pt),
+  catmullRomToCubics: (pts, closed) => catmullRomToCubics(pts, closed),
+  computeCircleFrom3Pts: (p0, p1, p2) => computeCircleFrom3Pts(p0, p1, p2),
+  renderDrawnSketches: () => renderDrawnSketches(),
+  rebuildSnapCache: () => rebuildSnapCache(),
+  deleteSketchesById: (ids) => deleteSketchesById(ids),
+  partPickable: (id) => partPickable(id),
+  clearPartSelectionForSketch: () => {
+    selectedPartId = null; hierGroupSel = new Set(); selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null;
+    renderPartsList(); refreshHighlights();
+  },
   getLineState: () => lineState,
   // True when an active modeling tool owns ArrowUp/ArrowDown (axis locks, drawing, Move, etc.).
   arrowsOwnedByTool: () => {
@@ -15594,12 +15818,16 @@ window.ChipCAD = {
     return sk;
   },
   getLastFacePick: () => lastFacePickV014,
+  pickFaceAtEvent: (ev) => pickFaceAtEvent(ev),
   getUnits: () => prefs.units,
   setTool: (t) => setTool(t),
+  activateSketchForPushPull: (sk) => { if (sk) finalizeSketch(sk); },
   setHint: (msg) => { if (statusHintEl) statusHintEl.textContent = msg; },
   showToast: (msg, err = false) => showToast(msg, err),
   fmtLen: (mm) => fmtLenUnit(mm),
   parseLenMm: (s) => parseLenMm(s),
+  parseNumberExpr: (s) => parseNumberExpr(s),
+  getParamVars: () => currentParamVars(),
   sampleSketchOutlineUV: (sk) => sampleSketchOutlineUV(sk),
   refreshSketches: () => { renderDrawnSketches(); if (activeSketch) renderSketchShape(activeSketch); },
   projectToScreen: (pt) => projectToScreen(new THREE.Vector3(pt[0], pt[1], pt[2])),
@@ -15907,6 +16135,7 @@ window.addEventListener('keydown', (e) => {
 
 // Initialize v0.1.4 toolbar and controllers
 v014Ctrl = initV014(window.ChipCAD);
+installExprInputs({ getUnits: () => prefs.units, getVars: () => currentParamVars() });
 initToolbar();
 syncActiveToolInToolbar(activeTool);
 
@@ -15914,6 +16143,9 @@ syncActiveToolInToolbar(activeTool);
 setTimeout(() => {
   if (appState?.scene_meta?.v014 && v014Ctrl) {
     v014Ctrl.loadMeta(appState.scene_meta.v014);
+  }
+  if (window.ChipCADTextLabels && window.ChipCADTextLabels.loadFromState) {
+    try { window.ChipCADTextLabels.loadFromState(appState); } catch (_) {}
   }
 }, 400);
 
@@ -16191,6 +16423,7 @@ const ChipCADFiles = (() => {
 
   async function doSave(name, overwrite) {
     try { await hierSave(); } catch (_) {}
+    try { await window.ChipCADHistoryOps?.syncSketches?.(); } catch (_) {}
     const body = {};
     if (name) body.name = name;
     if (overwrite) body.overwrite = true;

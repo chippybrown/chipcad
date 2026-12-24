@@ -316,7 +316,9 @@ fn open_from_path(state: &Mutex<AppState>, raw: &str) -> Response<std::io::Curso
     let mut st = state.lock().unwrap();
     st.push_undo();
     st.project = proj;
+    crate::history::prepare_loaded_project(&mut st.project);
     st.rebuild_all();
+    st.synthesize_history_if_empty();
     let cref = current_ref_for(&target);
     *CURRENT_FILE.lock().unwrap() = Some(cref.clone());
     crate::json_ok(&serde_json::json!({
@@ -795,7 +797,9 @@ pub fn handle(
             let mut st = state.lock().unwrap();
             st.push_undo();
             st.project = proj;
+            crate::history::prepare_loaded_project(&mut st.project);
             st.rebuild_all();
+            st.synthesize_history_if_empty();
             *CURRENT_FILE.lock().unwrap() = Some(body.filename.clone());
             Some(crate::json_ok(&serde_json::json!({
                 "ok": true,
@@ -815,7 +819,7 @@ pub fn handle(
         (Method::Post, "/api/projects/new") => {
             let mut st = state.lock().unwrap();
             st.push_undo();
-            st.project = Project { name: "Untitled".into(), parts: Vec::new(), next_id: 1, scene_meta: None };
+            st.project = Project::new_default();
             st.rebuild_all();
             *CURRENT_FILE.lock().unwrap() = None;
             Some(crate::json_ok(&st.state_dto()))
