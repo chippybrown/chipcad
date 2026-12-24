@@ -81,7 +81,7 @@ async function main() {
   record('center rectangle Auto Dims are driving, not parenthesized', dims.length >= 2 && dims.every((d) => d.mode === 'driving') && labels.every((t) => !t.includes('(')), JSON.stringify({ dims, labels }));
 
   const badge = page.locator('.placed-dim-badge').first();
-  await badge.click();
+  await badge.dblclick();
   await page.waitForTimeout(80);
   const editor = page.locator('.placed-dim-badge input, .dim-edit-input, input.dim-val-input');
   if (await editor.count()) {

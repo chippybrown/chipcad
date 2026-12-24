@@ -164,7 +164,7 @@
       const cy = uAxis[2] * d[0] - uAxis[0] * d[2];
       const cz = uAxis[0] * d[1] - uAxis[1] * d[0];
       const cl = Math.hypot(cx, cy, cz);
-      if (cl > 1e-6) {
+      if (cl / len > 1e-3) {
         normal = [cx / cl, cy / cl, cz / cl];
         vAxis = [
           normal[1] * uAxis[2] - normal[2] * uAxis[1],
@@ -221,11 +221,11 @@
         }
         for (const end of [C, D]) {
           const ab = closestPointOnSegment(end, A, B);
-          if (dist3(end, ab.point) <= t) addCut(i, ab.t);
+          if (Math.hypot(end[0] - ab.point[0], end[1] - ab.point[1]) <= t) addCut(i, ab.t);
         }
         for (const end of [A, B]) {
           const cd = closestPointOnSegment(end, C, D);
-          if (dist3(end, cd.point) <= t) addCut(j, cd.t);
+          if (Math.hypot(end[0] - cd.point[0], end[1] - cd.point[1]) <= t) addCut(j, cd.t);
         }
       }
     }
@@ -338,6 +338,65 @@
       kept.push(face);
     }
     return kept.map(f => ({ points: f.points, holes: f.holes, closed: true }));
+  }
+
+  function planeFromPoints(a, b, c) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-8) return null;
+    nx /= len; ny /= len; nz /= len;
+    if (nx < -1e-8 || (Math.abs(nx) <= 1e-8 && ny < -1e-8) || (Math.abs(nx) <= 1e-8 && Math.abs(ny) <= 1e-8 && nz < 0)) {
+      nx = -nx; ny = -ny; nz = -nz;
+    }
+    const d = nx * a[0] + ny * a[1] + nz * a[2];
+    return { n: [nx, ny, nz], d, o: a.slice() };
+  }
+
+  function pointPlaneDist(p, plane) {
+    return Math.abs(plane.n[0] * p[0] + plane.n[1] * p[1] + plane.n[2] * p[2] - plane.d);
+  }
+
+  function samePlane(a, b, tol) {
+    const dot = Math.abs(a.n[0] * b.n[0] + a.n[1] * b.n[1] + a.n[2] * b.n[2]);
+    return dot > 0.999 && Math.abs(a.d - b.d) <= tol;
+  }
+
+  // Closed coplanar loops in any orientation. Edges on one plane are walked
+  // separately from edges on another, so a vertical side can become a face.
+  function planarFacesAny(segments, tol) {
+    const t = tol == null ? WELD_TOL_MM : tol;
+    const raw = (segments || []).map(s => ({ a: asXYZ(s.a), b: asXYZ(s.b) }))
+      .filter(s => !isZeroLength(s.a, s.b, t));
+    if (raw.length < 3) return [];
+    const planes = [];
+    const consider = (plane) => {
+      if (!plane) return;
+      if (planes.some(p => samePlane(p, plane, t))) return;
+      planes.push(plane);
+    };
+    for (let i = 0; i < raw.length; i++) {
+      for (let j = i + 1; j < raw.length; j++) {
+        const pts = [raw[i].a, raw[i].b, raw[j].a, raw[j].b];
+        consider(planeFromPoints(pts[0], pts[1], pts[2]));
+        consider(planeFromPoints(pts[0], pts[1], pts[3]));
+        consider(planeFromPoints(pts[0], pts[2], pts[3]));
+      }
+    }
+    const faces = [];
+    const seen = new Set();
+    for (const plane of planes) {
+      const onPlane = raw.filter(s => pointPlaneDist(s.a, plane) <= t && pointPlaneDist(s.b, plane) <= t);
+      if (onPlane.length < 3) continue;
+      for (const face of planarFaces(onPlane, t)) {
+        const key = face.points.map(p => p.map(v => Math.round(v * 20) / 20).join(',')).sort().join('|');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        faces.push(face);
+      }
+    }
+    return faces;
   }
 
   // Find simple closed loops (faces) from welded line segments.
@@ -655,6 +714,7 @@
     weldSegments,
     findClosedLoops,
     planarFaces,
+    planarFacesAny,
     closestPointOnSegment,
     segmentIntersection,
     intersectionsOnLine,

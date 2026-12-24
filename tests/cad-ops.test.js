@@ -56,6 +56,19 @@ describe('endpoint welding and face creation', () => {
     assert.deepEqual(snapped, [10, 0, 0]);
   });
 
+  it('finds a vertical face from a closed coplanar loop', () => {
+    const faces = Ops.planarFacesAny([
+      { a: [0, 0, 0], b: [24, 0, 0] },
+      { a: [24, 0, 0], b: [24, 18, 0] },
+      { a: [24, 18, 0], b: [0, 18, 0] },
+      { a: [0, 18, 0], b: [0, 0, 0] },
+      { a: [0, 0, 0], b: [0, 0, 30] },
+      { a: [0, 0, 30], b: [24, 0, 30] },
+      { a: [24, 0, 30], b: [24, 0, 0] },
+    ]);
+    assert.equal(faces.length, 2);
+  });
+
   it('splits a rectangle when a line is drawn across the face', () => {
     const faces = Ops.planarFaces([
       { a: [0, 0, 0], b: [40, 0, 0] },

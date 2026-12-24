@@ -601,6 +601,7 @@
     hover = null;
     refresh();
     if (C().renderInspector) C().renderInspector();
+    if (C().commitSketchHistory) C().commitSketchHistory('eraser', 'Delete sketch');
     if (C().showToast) C().showToast('Deleted sketch');
     return true;
   }
@@ -1110,18 +1111,11 @@
     }, true);
 
     document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        if (e.shiftKey ? redoStack.length : undoStack.length) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          if (e.shiftKey) redoSketch(); else undoSketch();
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && redoStack.length) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        redoSketch();
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
+        // Server undo restores sketches and their dimensions together. A local
+        // sketch-only undo would bring the rectangle back and leave the dims gone.
+        undoStack = [];
+        redoStack = [];
         return;
       }
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;

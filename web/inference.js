@@ -390,10 +390,7 @@
         return axisLock;
       }
       if (key === 'ArrowDown') {
-        if (axisLock === 'parallel') axisLock = 'perp';
-        else if (axisLock === 'perp') axisLock = 'face';
-        else if (axisLock === 'face') axisLock = null;
-        else axisLock = (wokenEdge || lastEdgeRef) ? 'parallel' : 'face';
+        axisLock = axisLock === 'z' ? null : 'z';
         return axisLock;
       }
       return undefined;
@@ -486,8 +483,12 @@
       const a = lineDir.dot(lineDir), b = lineDir.dot(rD), c = rD.dot(rD);
       const d = lineDir.dot(w0), eDot = rD.dot(w0);
       const den = a * c - b * b;
-      if (Math.abs(den) < 1e-6) return lineOrigin.clone();
-      const t = (b * eDot - c * d) / den;
+      if (Math.abs(den) < 1e-6) return null;
+      let t = (b * eDot - c * d) / den;
+      if (!Number.isFinite(t)) return null;
+      const maxT = Math.max(1e5, (camera.position.distanceTo(lineOrigin) || 100) * 80);
+      if (t > maxT) t = maxT;
+      if (t < -maxT) t = -maxT;
       return lineOrigin.clone().addScaledVector(lineDir, t);
     }
 
@@ -538,7 +539,8 @@
       const originPt = new THREE.Vector3(0, 0, 0);
       if (onPlane(originPt)) {
         const sc = projectToScreen(originPt);
-        if (sc && Math.hypot(sc.x - mx, sc.y - my) <= 12) {
+        const originDist = sc ? Math.hypot(sc.x - mx, sc.y - my) : Infinity;
+        if (originDist <= 12) {
           const fh0 = (!planeOrigin) ? pickFaceAtEvent(e) : null;
           rawSnap = {
             pos: originPt,
@@ -546,6 +548,7 @@
             label: 'Origin',
             color: SNAP_COLORS.origin.num,
             partId: null,
+            screenDist: originDist,
             faceHit: (fh0 && (!excludePartId || fh0.partId !== excludePartId)) ? fh0 : null,
           };
         }
@@ -580,9 +583,9 @@
         }
       }
 
-      // 1c. Endpoints
-      if (!rawSnap) {
-        let bestDist = pxTol;
+      // 1c. Endpoints. A closer endpoint beats the origin magnet.
+      if (!rawSnap || rawSnap.kind === 'origin') {
+        let bestDist = rawSnap && rawSnap.kind === 'origin' ? rawSnap.screenDist : pxTol;
         for (const ep of endpoints) {
           if (excludePartId && ep.partId === excludePartId) continue;
           const sc = projectToScreen(ep.pos);
@@ -816,7 +819,7 @@
           const dir = new THREE.Vector3(...m.vec);
           const projected = refIsGeometry
             ? projectOntoLine(rawSnap.pos, lockBase, dir)
-            : (rayClosestPointOnLine(e, lockBase, dir) || projectOntoLine(rawSnap.pos, lockBase, dir));
+            : (rayClosestPointOnLine(e, lockBase, dir) || lockBase.clone());
           if (refIsGeometry && rawSnap.pos.distanceTo(projected) > 0.05) {
             rawSnap.fromPointLine = { from: rawSnap.pos.clone(), to: projected.clone(), color: m.color, dashed: true };
           }
@@ -825,8 +828,8 @@
           rawSnap.kind = refIsGeometry ? rawSnap.kind : 'axis';
           rawSnap.axis = axisLock;
           rawSnap.axisOrigin = lockBase.clone();
-          rawSnap.axisLine = { from: lockBase.clone(), to: projected.clone(), color: m.color, dashed: false, locked: true };
-          rawSnap.label = m.label + ' (Locked)';
+          rawSnap.axisLine = { from: lockBase.clone(), to: projected.clone(), color: m.color, dashed: true, locked: true };
+          rawSnap.label = refIsGeometry ? ('From Point · ' + m.label + ' (Locked)') : (m.label + ' (Locked)');
           rawSnap.color = m.color;
         } else if ((axisLock === 'parallel' || axisLock === 'perp') && (wokenEdge || lastEdgeRef)) {
           const ref = wokenEdge || lastEdgeRef;
@@ -854,13 +857,28 @@
           for (const key of ['x', 'y', 'z']) {
             const m = AXIS_META[key];
             const dir = new THREE.Vector3(...m.vec);
-            if (planeNormal && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
-            const proj = projectOntoLine(rawSnap.pos, anchorPt, dir);
+            const offPlane = !!(planeNormal && Math.abs(dir.dot(planeNormal.clone().normalize())) > 0.98);
+            if (offPlane && !opts.allowOffPlaneAxes) continue;
+            const proj = offPlane
+              ? (rayClosestPointOnLine(e, anchorPt, dir) || projectOntoLine(rawSnap.pos, anchorPt, dir))
+              : projectOntoLine(rawSnap.pos, anchorPt, dir);
+            if (!proj) continue;
             const sc = projectToScreen(proj);
             if (!sc) continue;
             const px = Math.hypot(sc.x - mx, sc.y - my);
-            const angCos = Math.abs(delta.clone().normalize().dot(dir));
-            if (px < bestPx && angCos > 0.93) {
+            let aligned = false;
+            if (offPlane) {
+              const s0 = projectToScreen(anchorPt);
+              if (s0) {
+                const mdx = mx - s0.x, mdy = my - s0.y;
+                const adx = sc.x - s0.x, ady = sc.y - s0.y;
+                const ml = Math.hypot(mdx, mdy), al = Math.hypot(adx, ady);
+                aligned = ml > 8 && al > 4 && Math.abs((mdx * adx + mdy * ady) / (ml * al)) > 0.94;
+              }
+            } else {
+              aligned = Math.abs(delta.clone().normalize().dot(dir)) > 0.93;
+            }
+            if (px < bestPx && aligned) {
               bestPx = px;
               bestAx = { key, proj, meta: m };
             }
@@ -876,7 +894,7 @@
             }
             rawSnap.axis = bestAx.key;
             rawSnap.axisOrigin = anchorPt.clone();
-            rawSnap.axisLine = { from: anchorPt.clone(), to: rawSnap.pos.clone(), color: bestAx.meta.color, dashed: false };
+            rawSnap.axisLine = { from: anchorPt.clone(), to: rawSnap.pos.clone(), color: bestAx.meta.color, dashed: true };
           } else if (wokenEdge || opts.refEdge) {
             const ref = opts.refEdge || wokenEdge;
             const n = planeNormal ? planeNormal.clone().normalize() : new THREE.Vector3(0, 0, 1);
@@ -915,7 +933,7 @@
           for (const key of ['x', 'y', 'z']) {
             const m = AXIS_META[key];
             const dir = new THREE.Vector3(...m.vec);
-            if (planeNormal && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
+            if (planeNormal && !opts.allowOffPlaneAxes && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
             axisLines.push({ wp, key, dir, meta: m });
           }
         }

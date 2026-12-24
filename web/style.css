@@ -703,6 +703,12 @@ body.vc-orbiting { user-select: none; }
 .live-dim-pill.dim-hot,
 .placed-dim-badge.dim-driving { color: #0b1220; border-color: #0b1220; background: #ffffff; }
 .placed-dim-badge.dim-reference { color: #334155; border-style: dashed; border-color: #475569; background: #f8fafc; font-weight: 600; }
+.placed-dim-badge.dim-selected {
+  border-color: #ea580c;
+  background: #fff7ed;
+  color: #9a3412;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.45);
+}
 .placed-dim-badge.dim-hot,
 .placed-dim-badge:hover {
   border-color: #38bdf8;
@@ -3983,17 +3989,19 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-sort-btn.desc { co
 }
 #constraint-status.fully { background: #ecfdf5; color: #115e59; border-color: #6ee7b7; }
 .hud-dim-fields {
-  position: absolute; z-index: 48; display: flex; gap: 6px; pointer-events: auto;
+  position: absolute; inset: 0; z-index: 48; pointer-events: none;
 }
 .hud-dim-fields.hidden { display: none; }
 .hud-dim-field {
-  display: flex; align-items: center; gap: 4px;
-  background: #0f172a; color: #fff; border-radius: 6px; padding: 2px 6px;
-  font-size: 11px; box-shadow: 0 4px 12px rgba(15,23,42,.28);
+  position: absolute; transform: translate(-50%, -50%);
+  pointer-events: none;
+  background: transparent; padding: 0;
 }
+.hud-dim-field:focus-within { pointer-events: auto; }
 .hud-dim-field input {
-  width: 72px; border: 1px solid #334155; border-radius: 4px;
-  background: #1e293b; color: #fff; padding: 1px 4px; font-size: 12px;
+  width: 64px; border: 0; border-radius: 3px;
+  background: transparent; color: inherit; padding: 0 2px;
+  font-size: 12px; font-weight: 700; text-align: center;
 }
 .hud-dim-field.active input { outline: 2px solid #38bdf8; }
 .hud-dim-field.locked input { outline: 2px solid #f59e0b; background: #422006; }

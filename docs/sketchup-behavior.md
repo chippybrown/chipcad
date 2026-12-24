@@ -1,6 +1,6 @@
 # SketchUp interaction behavior checklist
 
-ChipCAD 0.1.45. Sources are SketchUp’s own help pages, read 2026-12-24:
+ChipCAD 0.1.46. Sources are SketchUp’s own help pages, read 2026-12-24:
 
 - [Introducing Drawing Basics and Concepts](https://help.sketchup.com/en/sketchup/introducing-drawing-basics-and-concepts) (updated Sep 29, 2026)
 - [Selecting Geometry](https://help.sketchup.com/en/sketchup/selecting-geometry) (updated Sep 29, 2026)
@@ -26,7 +26,7 @@ Status before this branch is ChipCAD at PR #19 head `5b7019e` (0.1.43). After st
 | --- | --- | --- |
 | Line tool: click start, click end; rubber-band follows the cursor; length shows while drawing | works | done — typed length and x,y place line points |
 | Esc cancels the in-progress line and starts over | works | works |
-| Joining lines into a closed loop creates a face | partial | done — triangle closed loop becomes a face |
+| Joining lines into a closed loop creates a face | partial | done — a closed coplanar loop on any plane becomes a face. UI test: `tests/ui-line-box-0146.mjs` builds a 24×18×30 box from lines only: 6 faces and 12 edges, no push/pull. Ctrl+Z removes the last line and the face it closed. |
 | A line or curve drawn on an existing face splits that face | missing | done — line on a face splits it into faces |
 | Rectangle, circle, and polygon tools create faces | works | done — rectangle creates a face |
 | Rectangle can be drawn on the ground, on a face, and inferred from existing geometry | partial | done — Ground, Front, Side, and Face plane buttons; UI tests in `tests/ui-cabinet-carcass-0145.mjs` and `tests/ui-followups-0145.mjs` |

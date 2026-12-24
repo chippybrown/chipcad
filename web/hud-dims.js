@@ -23,8 +23,10 @@ export function createHudDims(host) {
     state.fields.forEach((field, i) => {
       const wrap = document.createElement('label');
       wrap.className = 'hud-dim-field' + (i === state.index ? ' active' : '') + (field.locked ? ' locked' : '');
-      const name = document.createElement('span');
-      name.textContent = field.label;
+      if (Number.isFinite(field.x) && Number.isFinite(field.y)) {
+        wrap.style.left = Math.round(field.x) + 'px';
+        wrap.style.top = Math.round(field.y) + 'px';
+      }
       const inp = document.createElement('input');
       inp.type = 'text';
       inp.value = field.text;
@@ -39,7 +41,7 @@ export function createHudDims(host) {
         field.dirty = true;
         if (state.onChange) state.onChange(field);
       });
-      wrap.append(name, inp);
+      wrap.append(inp);
       if (field.locked) {
         const lock = document.createElement('span');
         lock.className = 'hud-dim-lock';
@@ -74,10 +76,12 @@ export function createHudDims(host) {
       state.kind = kind;
       state.onChange = onChange || null;
       if (!same) {
-        state.fields = fields.map((f) => ({ id: f.id, label: f.label, text: f.text, locked: false, dirty: false, value: f.value }));
+        state.fields = fields.map((f) => ({ id: f.id, label: f.label, text: f.text, locked: false, dirty: false, value: f.value, x: f.x, y: f.y }));
         state.index = 0;
       } else {
         fields.forEach((f, i) => {
+          state.fields[i].x = f.x;
+          state.fields[i].y = f.y;
           if (state.fields[i].locked || state.fields[i].dirty) {
             state.fields[i].value = f.value;
             return;
@@ -91,7 +95,11 @@ export function createHudDims(host) {
         });
       }
       render();
-      place(x, y);
+      if (!fields.some((f) => Number.isFinite(f.x))) place(x, y);
+      else {
+        root.style.left = '0px';
+        root.style.top = '0px';
+      }
     },
     hide() {
       state.kind = null;
@@ -139,6 +147,10 @@ export function createHudDims(host) {
     },
     contains(node) {
       return !!(node && root.contains(node));
+    },
+    focusActive,
+    isFocused() {
+      return !!(document.activeElement && root.contains(document.activeElement));
     },
   };
 }

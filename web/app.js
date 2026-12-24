@@ -1,5 +1,5 @@
 import * as THREE from '/vendor/three.module.min.js';
-import { initToolbar, syncActiveToolInToolbar } from '/toolbar.js';
+import { initToolbar, syncActiveToolInToolbar } from '/toolbar.js?v=0.1.46';
 import { initV014, evalParamExpressionSync } from '/v014.js';
 import { evalLengthMm, evalNumberOrNaN, installExprInputs, showExprHint, clearExprHint } from '/expr.js';
 import { parse3mf, soupToBinaryStl, bytesToBase64, readZip } from '/threemf.js';
@@ -9,7 +9,7 @@ import {
 } from '/rect-geom.js';
 import { pickNiceStepMm, snapToStep } from '/wheel-step.js';
 import { inferSketchConstraints, constraintStatus, renderConstraintGlyphs } from '/sketch-constraints.js';
-import { createHudDims } from '/hud-dims.js';
+import { createHudDims } from '/hud-dims.js?v=0.1.46';
 let v014Ctrl = null;
 let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
@@ -379,10 +379,7 @@ if (!window.SketchUpInference) {
         return axisLock;
       }
       if (key === 'ArrowDown') {
-        if (axisLock === 'parallel') axisLock = 'perp';
-        else if (axisLock === 'perp') axisLock = 'face';
-        else if (axisLock === 'face') axisLock = null;
-        else axisLock = (wokenEdge || lastEdgeRef) ? 'parallel' : 'face';
+        axisLock = axisLock === 'z' ? null : 'z';
         return axisLock;
       }
       return undefined;
@@ -475,8 +472,12 @@ if (!window.SketchUpInference) {
       const a = lineDir.dot(lineDir), b = lineDir.dot(rD), c = rD.dot(rD);
       const d = lineDir.dot(w0), eDot = rD.dot(w0);
       const den = a * c - b * b;
-      if (Math.abs(den) < 1e-6) return lineOrigin.clone();
-      const t = (b * eDot - c * d) / den;
+      if (Math.abs(den) < 1e-6) return null;
+      let t = (b * eDot - c * d) / den;
+      if (!Number.isFinite(t)) return null;
+      const maxT = Math.max(1e5, (camera.position.distanceTo(lineOrigin) || 100) * 80);
+      if (t > maxT) t = maxT;
+      if (t < -maxT) t = -maxT;
       return lineOrigin.clone().addScaledVector(lineDir, t);
     }
 
@@ -513,7 +514,8 @@ if (!window.SketchUpInference) {
       const originPt = new THREE.Vector3(0, 0, 0);
       if (onPlane(originPt)) {
         const sc = projectToScreen(originPt);
-        if (sc && Math.hypot(sc.x - mx, sc.y - my) <= 16) {
+        const originDist = sc ? Math.hypot(sc.x - mx, sc.y - my) : Infinity;
+        if (originDist <= 16) {
           const fh0 = (!planeOrigin) ? pickFaceAtEvent(e) : null;
           rawSnap = {
             pos: originPt,
@@ -521,6 +523,7 @@ if (!window.SketchUpInference) {
             label: 'Origin',
             color: SNAP_COLORS.origin.num,
             partId: null,
+            screenDist: originDist,
             faceHit: (fh0 && (!excludePartId || fh0.partId !== excludePartId)) ? fh0 : null,
           };
         }
@@ -555,9 +558,9 @@ if (!window.SketchUpInference) {
         }
       }
 
-      // 1c. Endpoints
-      if (!rawSnap) {
-        let bestDist = pxTol;
+      // 1c. Endpoints. A closer endpoint beats the origin magnet.
+      if (!rawSnap || rawSnap.kind === 'origin') {
+        let bestDist = rawSnap && rawSnap.kind === 'origin' ? rawSnap.screenDist : pxTol;
         for (const ep of endpoints) {
           if (excludePartId && ep.partId === excludePartId) continue;
           const sc = projectToScreen(ep.pos);
@@ -789,7 +792,7 @@ if (!window.SketchUpInference) {
           const dir = new THREE.Vector3(...m.vec);
           const projected = refIsGeometry
             ? projectOntoLine(rawSnap.pos, lockBase, dir)
-            : (rayClosestPointOnLine(e, lockBase, dir) || projectOntoLine(rawSnap.pos, lockBase, dir));
+            : (rayClosestPointOnLine(e, lockBase, dir) || lockBase.clone());
           if (refIsGeometry && rawSnap.pos.distanceTo(projected) > 0.05) {
             rawSnap.fromPointLine = { from: rawSnap.pos.clone(), to: projected.clone(), color: m.color, dashed: true };
           }
@@ -797,8 +800,8 @@ if (!window.SketchUpInference) {
           rawSnap.locked = true;
           rawSnap.axis = axisLock;
           rawSnap.axisOrigin = lockBase.clone();
-          rawSnap.axisLine = { from: lockBase.clone(), to: projected.clone(), color: m.color, dashed: false, locked: true };
-          rawSnap.label = m.label + ' (Locked)';
+          rawSnap.axisLine = { from: lockBase.clone(), to: projected.clone(), color: m.color, dashed: true, locked: true };
+          rawSnap.label = refIsGeometry ? ('From Point · ' + m.label + ' (Locked)') : (m.label + ' (Locked)');
           rawSnap.color = m.color;
         } else if ((axisLock === 'parallel' || axisLock === 'perp') && (wokenEdge || lastEdgeRef)) {
           const ref = wokenEdge || lastEdgeRef;
@@ -826,13 +829,28 @@ if (!window.SketchUpInference) {
           for (const key of ['x', 'y', 'z']) {
             const m = AXIS_META[key];
             const dir = new THREE.Vector3(...m.vec);
-            if (planeNormal && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
-            const proj = projectOntoLine(rawSnap.pos, anchorPt, dir);
+            const offPlane = !!(planeNormal && Math.abs(dir.dot(planeNormal.clone().normalize())) > 0.98);
+            if (offPlane && !opts.allowOffPlaneAxes) continue;
+            const proj = offPlane
+              ? (rayClosestPointOnLine(e, anchorPt, dir) || projectOntoLine(rawSnap.pos, anchorPt, dir))
+              : projectOntoLine(rawSnap.pos, anchorPt, dir);
+            if (!proj) continue;
             const sc = projectToScreen(proj);
             if (!sc) continue;
             const px = Math.hypot(sc.x - mx, sc.y - my);
-            const angCos = Math.abs(delta.clone().normalize().dot(dir));
-            if (px < bestPx && angCos > 0.93) {
+            let aligned = false;
+            if (offPlane) {
+              const s0 = projectToScreen(anchorPt);
+              if (s0) {
+                const mdx = mx - s0.x, mdy = my - s0.y;
+                const adx = sc.x - s0.x, ady = sc.y - s0.y;
+                const ml = Math.hypot(mdx, mdy), al = Math.hypot(adx, ady);
+                aligned = ml > 8 && al > 4 && Math.abs((mdx * adx + mdy * ady) / (ml * al)) > 0.94;
+              }
+            } else {
+              aligned = Math.abs(delta.clone().normalize().dot(dir)) > 0.93;
+            }
+            if (px < bestPx && aligned) {
               bestPx = px;
               bestAx = { key, proj, meta: m };
             }
@@ -848,7 +866,7 @@ if (!window.SketchUpInference) {
             }
             rawSnap.axis = bestAx.key;
             rawSnap.axisOrigin = anchorPt.clone();
-            rawSnap.axisLine = { from: anchorPt.clone(), to: rawSnap.pos.clone(), color: bestAx.meta.color, dashed: false };
+            rawSnap.axisLine = { from: anchorPt.clone(), to: rawSnap.pos.clone(), color: bestAx.meta.color, dashed: true };
           } else if (wokenEdge || opts.refEdge) {
             const ref = opts.refEdge || wokenEdge;
             const n = planeNormal ? planeNormal.clone().normalize() : new THREE.Vector3(0, 0, 1);
@@ -2912,6 +2930,9 @@ const guidesGroup = new THREE.Group();
 scene.add(guidesGroup);
 const dimsGroup = new THREE.Group();
 scene.add(dimsGroup);
+const liveDrawDimGroup = new THREE.Group();
+liveDrawDimGroup.name = 'live-draw-dims';
+scene.add(liveDrawDimGroup);
 const toolPreviewGroup = new THREE.Group();
 scene.add(toolPreviewGroup);
 
@@ -5639,6 +5660,8 @@ function deleteSketchFace(sk) {
   if (!sk) return;
   const idx = drawnSketches.indexOf(sk);
   if (idx !== -1) drawnSketches.splice(idx, 1);
+  dropDimsAttachedTo(sk && sk.id ? [sk.id] : [], [], sk ? sketchWorldSegments(sk) : []);
+  dropOrphanDims();
   if (selectedSketch === sk) selectedSketch = null;
   if (activeSketch === sk) clearActiveSketch();
   renderDrawnSketches();
@@ -5649,6 +5672,7 @@ function deleteSketchFace(sk) {
 
 async function deleteCurrentSelection() {
   if (deleteSelectedConstraint()) return;
+  if (await deleteSelectedDimensions()) return;
   if (lineState || drawState) return;
   const sketchApi = window.ChipCADSketchSelect;
   const sketchSel = sketchApi && sketchApi.getSelection ? sketchApi.getSelection() : [];
@@ -5657,6 +5681,12 @@ async function deleteCurrentSelection() {
   else if (selectedPartId && (selectedFaces.length || selectedEdges.length || selectedVertex || !selectedSketch)) {
     if (selectedPartId && !selectedSketch) partIds.add(selectedPartId);
   }
+  const goneSketches = new Set();
+  if (selectedSketch && selectedSketch.id) goneSketches.add(selectedSketch.id);
+  if (sketchSel.length) {
+    for (const s of sketchSel) if (s.id) goneSketches.add(s.id);
+  }
+  const goneSegs = segmentsOfSketches([...goneSketches]);
   if (selectedSketch) {
     const id = selectedSketch.id;
     drawnSketches.splice(0, drawnSketches.length, ...drawnSketches.filter(s => s.id !== id));
@@ -5669,6 +5699,8 @@ async function deleteCurrentSelection() {
     }
     sketchApi.clear?.();
   }
+  dropDimsAttachedTo([...goneSketches], [...partIds], goneSegs);
+  dropOrphanDims();
   for (const id of partIds) {
     try { await apiCall('/api/parts/' + id, { method: 'DELETE' }); } catch (_) {}
   }
@@ -5921,37 +5953,83 @@ function hudParseAngle(text) {
   return Number.isFinite(n) ? n : NaN;
 }
 
+function clearLiveDrawDims() {
+  clearGroup(liveDrawDimGroup);
+}
+
+function liveDimAnchor(p1, p2, offsetVec) {
+  const mid = p1.clone().add(p2).multiplyScalar(0.5).add(offsetVec);
+  const sc = projectToScreen(mid);
+  const wrap = (document.getElementById('viewport-wrap') || document.body).getBoundingClientRect();
+  const canvas = renderer.domElement.getBoundingClientRect();
+  if (!sc) return { x: 40, y: 40 };
+  return { x: canvas.left - wrap.left + sc.x, y: canvas.top - wrap.top + sc.y };
+}
+
+function drawLiveDim(p1, p2, offsetVec) {
+  syncDimContrastColors();
+  addCadDimension(liveDrawDimGroup, p1, p2, offsetVec, false, false);
+}
+
 function syncHudDimsFromLive() {
+  clearLiveDrawDims();
   if (drawState && drawState.kind === 'rect') {
     const bounds = rectBoundsFromDraw(drawState);
     const size = rectSize(bounds);
-    const corner = uvToWorld(drawState, bounds.uMax, bounds.vMax, 0);
-    const at = hudScreenNear(corner);
+    const a = uvToWorld(drawState, bounds.uMin, bounds.vMin, 0);
+    const b = uvToWorld(drawState, bounds.uMax, bounds.vMin, 0);
+    const c = uvToWorld(drawState, bounds.uMin, bounds.vMax, 0);
+    const off = Math.max(12, Math.max(size.w, size.h) * 0.08);
+    const wOff = drawState.vAxis.clone().multiplyScalar(-off);
+    const hOff = drawState.uAxis.clone().multiplyScalar(-off);
+    if (size.w > 0.2) drawLiveDim(a, b, wOff);
+    if (size.h > 0.2) drawLiveDim(a, c, hOff);
+    const wAt = liveDimAnchor(a, b, wOff);
+    const hAt = liveDimAnchor(a, c, hOff);
     hudDims.show('rect', [
-      { id: 'width', label: 'Width', text: hudDims.lockedText('width') || fmtLen(size.w), value: size.w },
-      { id: 'height', label: 'Height', text: hudDims.lockedText('height') || fmtLen(size.h), value: size.h },
-    ], at.x, at.y);
+      { id: 'width', label: 'Width', text: hudDims.lockedText('width') || fmtLen(size.w), value: size.w, x: wAt.x, y: wAt.y },
+      { id: 'height', label: 'Height', text: hudDims.lockedText('height') || fmtLen(size.h), value: size.h, x: hAt.x, y: hAt.y },
+    ], wAt.x, wAt.y);
+    renderer.render(scene, camera);
     return;
   }
   if ((drawState && drawState.kind === 'circle') || circleSizingActive()) {
     const r = drawState.radius || 0;
-    const at = hudScreenNear(uvToWorld(drawState, drawState.u0 + r, drawState.v0, 0));
+    const c = uvToWorld(drawState, drawState.u0, drawState.v0, 0);
+    const edge = uvToWorld(drawState, drawState.u0 + r, drawState.v0, 0);
+    const rOff = drawState.vAxis.clone().multiplyScalar(Math.max(10, r * 0.15));
+    if (r > 0.2) drawLiveDim(c, edge, rOff);
+    const rAt = liveDimAnchor(c, edge, rOff);
+    const dAt = { x: rAt.x, y: rAt.y + 18 };
     hudDims.show('circle', [
-      { id: 'radius', label: 'Radius', text: hudDims.lockedText('radius') || fmtLen(r), value: r },
-      { id: 'diameter', label: 'Diameter', text: hudDims.lockedText('diameter') || fmtLen(r * 2), value: r * 2 },
-    ], at.x, at.y);
+      { id: 'radius', label: 'Radius', text: hudDims.lockedText('radius') || fmtLen(r), value: r, x: rAt.x, y: rAt.y },
+      { id: 'diameter', label: 'Diameter', text: hudDims.lockedText('diameter') || fmtLen(r * 2), value: r * 2, x: dAt.x, y: dAt.y },
+    ], rAt.x, rAt.y);
+    renderer.render(scene, camera);
     return;
   }
   if (lineState && lineState.ptsUV.length) {
-    const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
-    const cur = lineState.curUV || prev;
-    const len = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
-    const ang = Math.atan2(cur[1] - prev[1], cur[0] - prev[0]) * 180 / Math.PI;
-    const at = hudScreenNear(uvToWorld(lineState, cur[0], cur[1], 0));
+    const a = lineAnchorWorld(lineState);
+    const b = lineCurWorld(lineState) || a;
+    const len = a && b ? a.distanceTo(b) : 0;
+    const flat = b && a ? worldToUV(lineState, b) : [0, 0];
+    const prevUv = a ? worldToUV(lineState, a) : [0, 0];
+    const ang = Math.atan2(flat[1] - prevUv[1], flat[0] - prevUv[0]) * 180 / Math.PI;
+    const dir = (a && b) ? b.clone().sub(a) : new THREE.Vector3();
+    const n = lineState.normal ? asVec3(lineState.normal) : new THREE.Vector3(0, 0, 1);
+    const perp = dir.lengthSq() > 1e-6
+      ? new THREE.Vector3().crossVectors(n, dir).normalize().multiplyScalar(14)
+      : lineState.vAxis.clone().multiplyScalar(14);
+    if (len > 0.2) drawLiveDim(a, b, perp);
+    const lAt = liveDimAnchor(a, b, perp);
+    const angAt = projectToScreen(b);
+    const wrap = (document.getElementById('viewport-wrap') || document.body).getBoundingClientRect();
+    const canvas = renderer.domElement.getBoundingClientRect();
     hudDims.show('line', [
-      { id: 'length', label: 'Length', text: hudDims.lockedText('length') || fmtLen(len), value: len },
-      { id: 'angle', label: 'Angle', text: hudDims.lockedText('angle') || ang.toFixed(1), value: ang },
-    ], at.x, at.y);
+      { id: 'length', label: 'Length', text: hudDims.lockedText('length') || fmtLen(len), value: len, x: lAt.x, y: lAt.y },
+      { id: 'angle', label: 'Angle', text: hudDims.lockedText('angle') || ang.toFixed(1), value: ang, x: angAt ? canvas.left - wrap.left + angAt.x + 28 : lAt.x, y: angAt ? canvas.top - wrap.top + angAt.y : lAt.y + 18 },
+    ], lAt.x, lAt.y);
+    renderer.render(scene, camera);
     return;
   }
   if (rotRectState) {
@@ -5978,6 +6056,7 @@ function syncHudDimsFromLive() {
     return;
   }
   if (hudDims.isActive()) hudDims.hide();
+  clearLiveDrawDims();
 }
 
 function applyHudLocksToLive() {
@@ -6001,22 +6080,23 @@ function applyHudLocksToLive() {
     }
   }
   if (lineState && lineState.ptsUV.length) {
-    const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
-    const cur = lineState.curUV || prev.slice();
-    let len = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
-    let ang = Math.atan2(cur[1] - prev[1], cur[0] - prev[0]);
+    const prevW = lineAnchorWorld(lineState);
+    const curW = lineCurWorld(lineState) || prevW;
+    let len = prevW && curW ? prevW.distanceTo(curW) : 0;
     const lockedLen = hudDims.lockedText('length');
-    const lockedAng = hudDims.lockedText('angle');
     if (lockedLen != null) {
       const mm = Math.abs(hudParseLen(lockedLen));
       if (mm > 0.05) len = mm;
     }
-    if (lockedAng != null) {
-      const deg = hudParseAngle(lockedAng);
-      if (Number.isFinite(deg)) ang = deg * Math.PI / 180;
-    }
-    if (lockedLen != null || lockedAng != null) {
-      lineState.curUV = [prev[0] + Math.cos(ang) * len, prev[1] + Math.sin(ang) * len];
+    if (lockedLen != null && prevW && curW) {
+      const dir = curW.clone().sub(prevW);
+      if (dir.lengthSq() < 1e-8) {
+        const axis = lineAxisDir(lineState.axisLock || lineState.curAxis) || new THREE.Vector3(1, 0, 0);
+        dir.copy(axis);
+      }
+      dir.normalize();
+      lineState.curWorld = prevW.clone().addScaledVector(dir, len);
+      lineState.curUV = worldToUV(lineState, lineState.curWorld);
     }
   }
   if (drawState && drawState.kind === 'circle') {
@@ -6060,27 +6140,34 @@ async function commitHudDims() {
     return true;
   }
   if (kind === 'line' && lineState) {
-    const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
-    const curNow = lineState.curUV || prev;
-    let len = Math.hypot(curNow[0] - prev[0], curNow[1] - prev[1]);
-    let ang = Math.atan2(curNow[1] - prev[1], curNow[0] - prev[0]);
+    const prevW = lineAnchorWorld(lineState);
+    const curW = lineCurWorld(lineState) || prevW;
+    let len = prevW && curW ? prevW.distanceTo(curW) : 0;
     const lenText = hudDims.lockedText('length') || hudDims.typedText('length');
     const angText = hudDims.lockedText('angle') || hudDims.typedText('angle');
-    if (lenText && hudDims.fields().find((f) => f.id === 'length' && (f.locked || f.dirty))) {
+    const typedLen = !!(lenText && hudDims.fields().find((f) => f.id === 'length' && (f.locked || f.dirty)));
+    if (typedLen) {
       const mm = Math.abs(hudParseLen(lenText));
       if (mm > 0.05) len = mm;
     }
-    if (angText && hudDims.fields().find((f) => f.id === 'angle' && (f.locked || f.dirty))) {
+    let dir = curW && prevW ? curW.clone().sub(prevW) : new THREE.Vector3(1, 0, 0);
+    if (dir.lengthSq() < 1e-8) dir = lineAxisDir(lineState.axisLock || lineState.curAxis) || new THREE.Vector3(1, 0, 0);
+    dir.normalize();
+    if (angText && hudDims.fields().find((f) => f.id === 'angle' && (f.locked || f.dirty)) && !lineState.axisLock) {
       const deg = hudParseAngle(angText);
-      if (Number.isFinite(deg)) ang = deg * Math.PI / 180;
+      if (Number.isFinite(deg)) {
+        const ang = deg * Math.PI / 180;
+        dir = lineState.uAxis.clone().multiplyScalar(Math.cos(ang)).addScaledVector(lineState.vAxis, Math.sin(ang)).normalize();
+      }
     }
-    lineState.curUV = [prev[0] + Math.cos(ang) * len, prev[1] + Math.sin(ang) * len];
-    const cur = lineState.curUV;
-    if (cur && Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) >= 0.2) lineState.ptsUV.push(cur.slice());
-    if (lineState.ptsUV.length < 2) return true;
+    if (!(len >= 0.2) || !prevW) return true;
+    const next = prevW.clone().addScaledVector(dir, len);
     hudDims.hide();
-    finishOpenLineChain();
-    showToast('Line ' + fmtLenUnit(Math.hypot(cur[0] - prev[0], cur[1] - prev[1])));
+    vcbBuffer = '';
+    updateVcbPill();
+    await persistLineEdge(prevW, next);
+    renderer.render(scene, camera);
+    showToast('Line ' + fmtLenUnit(len) + ' — click next point or Esc to finish');
     return true;
   }
   if (kind === 'circle' && drawState) {
@@ -6541,7 +6628,7 @@ function healWeldedFaces() {
   const segs = [];
   for (const sk of drawnSketches) segs.push(...sketchWorldSegments(sk));
   if (segs.length < 3) return;
-  const faces = Ops.planarFaces(segs);
+  const faces = (typeof Ops.planarFacesAny === 'function' ? Ops.planarFacesAny(segs) : Ops.planarFaces(segs));
   if (!faces.length) return;
 
   const closed = drawnSketches.filter(sk => sk && sk.closed);
@@ -6613,11 +6700,58 @@ function weldPointToExisting(pt) {
   return new THREE.Vector3(snapped[0], snapped[1], snapped[2]);
 }
 
+function dropDimsAttachedTo(sketchIds, partIds, goneSegs) {
+  const sketches = new Set(sketchIds || []);
+  const parts = new Set(partIds || []);
+  const segs = goneSegs || [];
+  const before = placedDims.length;
+  const nearSeg = (pt, seg) => {
+    const a = asVec3(seg.a), b = asVec3(seg.b);
+    const ab = b.clone().sub(a);
+    const len2 = ab.lengthSq();
+    if (len2 < 1e-8) return pt.distanceTo(a) < 0.8;
+    const t = Math.max(0, Math.min(1, pt.clone().sub(a).dot(ab) / len2));
+    return pt.distanceTo(a.clone().addScaledVector(ab, t)) < 0.8;
+  };
+  placedDims = placedDims.filter((d) => {
+    if (d.sketchId && sketches.has(d.sketchId)) return false;
+    if (d.partId && parts.has(d.partId)) return false;
+    if (segs.length && d.p1 && d.p2 && segs.some((seg) => nearSeg(d.p1, seg) && nearSeg(d.p2, seg))) return false;
+    return true;
+  });
+  if (placedDims.length !== before) updateDimensionOverlays();
+}
+
+function dropOrphanDims() {
+  const sketchIds = new Set(drawnSketches.map((s) => s && s.id).filter(Boolean));
+  const partIds = new Set((appState?.parts || []).map((p) => p.id));
+  const before = placedDims.length;
+  placedDims = placedDims.filter((d) => {
+    if (d.sketchId && !sketchIds.has(d.sketchId)) return false;
+    if (d.partId && !partIds.has(d.partId)) return false;
+    return true;
+  });
+  if (placedDims.length !== before) updateDimensionOverlays();
+}
+
+function segmentsOfSketches(ids) {
+  const want = new Set(ids || []);
+  const segs = [];
+  for (const sk of drawnSketches) {
+    if (!sk || !want.has(sk.id)) continue;
+    for (const seg of sketchWorldSegments(sk)) segs.push(seg);
+  }
+  return segs;
+}
+
 function deleteSketchesById(ids) {
   const gone = new Set(ids || []);
+  const segs = segmentsOfSketches([...gone]);
   for (let i = drawnSketches.length - 1; i >= 0; i--) {
     if (gone.has(drawnSketches[i].id)) drawnSketches.splice(i, 1);
   }
+  dropDimsAttachedTo([...gone], [], segs);
+  dropOrphanDims();
   if (activeSketch && gone.has(activeSketch.id)) clearActiveSketch();
   renderDrawnSketches();
   rebuildSnapCache();
@@ -7181,6 +7315,7 @@ function inferPartIdForDim(p1, p2) {
 function dimModeOf(d) {
   if (!d) return 'reference';
   if (d.mode === 'reference') return 'reference';
+  if (d.mode === 'driving') return 'driving';
   if (d.partId || d.sketchId) return 'driving';
   return 'reference';
 }
@@ -7315,6 +7450,8 @@ function refreshPlacedDimAnchors() {
   if (!appState) return;
   const byId = new Map(appState.parts.map(p => [p.id, p]));
   placedDims = placedDims.filter(d => !d.partId || byId.has(d.partId));
+  const liveSketchIds = new Set(drawnSketches.map((s) => s && s.id).filter(Boolean));
+  placedDims = placedDims.filter((d) => !d.sketchId || liveSketchIds.has(d.sketchId));
   for (const d of placedDims) {
     if (!d.partId && d.p1 && d.p2) d.partId = inferPartIdForDim(d.p1, d.p2);
     if (!d.sketchId) bindDimToSketch(d);
@@ -7347,6 +7484,118 @@ const liveDimOffsets = new Map(); // "partId:axis" -> THREE.Vector3 custom offse
 let hoveredDimKey = null;
 let dimEditRec = null;
 let dimPreviewLabel = null;
+let selectedDimIds = new Set();
+
+function dimScreenSegs(d) {
+  if (!d || !d.p1 || !d.p2) return [];
+  const off = offsetVecOf(d);
+  const offLen = off.length() || 1;
+  const dir = off.clone().multiplyScalar(1 / offLen);
+  const gap = offLen * 0.025;
+  const over = offLen * 0.18;
+  const pts = [
+    [d.p1.clone().addScaledVector(dir, gap), d.p1.clone().addScaledVector(dir, offLen + over)],
+    [d.p2.clone().addScaledVector(dir, gap), d.p2.clone().addScaledVector(dir, offLen + over)],
+    [d.p1.clone().add(off), d.p2.clone().add(off)],
+  ];
+  const segs = [];
+  for (const [a, b] of pts) {
+    const sa = projectToScreen(a), sb = projectToScreen(b);
+    if (sa && sb) segs.push([sa, sb]);
+  }
+  return segs;
+}
+
+function distToScreenSeg(mx, my, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 < 1e-6 ? 0 : Math.max(0, Math.min(1, ((mx - a.x) * dx + (my - a.y) * dy) / len2));
+  return Math.hypot(mx - (a.x + dx * t), my - (a.y + dy * t));
+}
+
+function pickDimensionAtEvent(e) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  let best = null, bestD = 10;
+  for (const d of placedDims) {
+    const rec = placedDimEls.get(d);
+    if (rec && rec.el && rec.el.style.display !== 'none') {
+      const r = rec.el.getBoundingClientRect();
+      if (e.clientX >= r.left - 2 && e.clientX <= r.right + 2 && e.clientY >= r.top - 2 && e.clientY <= r.bottom + 2) {
+        return d;
+      }
+    }
+    for (const [a, b] of dimScreenSegs(d)) {
+      const dist = distToScreenSeg(mx, my, a, b);
+      if (dist < bestD) { bestD = dist; best = d; }
+    }
+  }
+  return best;
+}
+
+function selectDimensions(ids, additive) {
+  if (!additive) selectedDimIds = new Set();
+  for (const id of ids || []) if (id) selectedDimIds.add(id);
+  if (!additive) {
+    selectedPartId = null;
+    selectedFace = null;
+    selectedFaces = [];
+    selectedEdges = [];
+    selectedVertex = null;
+    selectedSketch = null;
+    if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.clear();
+  }
+  updateDimensionOverlays();
+  window.ChipCAD?.updateContextBar?.();
+}
+
+function clearDimSelection() {
+  if (!selectedDimIds.size) return;
+  selectedDimIds = new Set();
+  updateDimensionOverlays();
+}
+
+function dimsInBox(b) {
+  const rx0 = Math.min(b.x0, b.x1), rx1 = Math.max(b.x0, b.x1);
+  const ry0 = Math.min(b.y0, b.y1), ry1 = Math.max(b.y0, b.y1);
+  const crossing = b.x1 < b.x0;
+  const inside = (p) => p.x >= rx0 && p.x <= rx1 && p.y >= ry0 && p.y <= ry1;
+  const hits = [];
+  for (const d of placedDims) {
+    const segs = dimScreenSegs(d);
+    const rec = placedDimEls.get(d);
+    let badge = null;
+    if (rec && rec.el && rec.el.style.display !== 'none') {
+      const r = rec.el.getBoundingClientRect();
+      badge = { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, r };
+    }
+    if (!segs.length && !badge) continue;
+    if (crossing) {
+      const segHit = segs.some(([a, c]) => {
+        const minX = Math.min(a.x, c.x), maxX = Math.max(a.x, c.x);
+        const minY = Math.min(a.y, c.y), maxY = Math.max(a.y, c.y);
+        return maxX >= rx0 && minX <= rx1 && maxY >= ry0 && minY <= ry1;
+      });
+      const badgeHit = badge && badge.r.right >= rx0 && badge.r.left <= rx1 && badge.r.bottom >= ry0 && badge.r.top <= ry1;
+      if (segHit || badgeHit) hits.push(d.id);
+    } else {
+      const badgeInside = badge && badge.r.left >= rx0 && badge.r.right <= rx1 && badge.r.top >= ry0 && badge.r.bottom <= ry1;
+      const pts = segs.flat();
+      if (badgeInside || (pts.length && pts.every(inside))) hits.push(d.id);
+    }
+  }
+  return hits;
+}
+
+async function deleteSelectedDimensions() {
+  if (!selectedDimIds.size) return false;
+  placedDims = placedDims.filter((d) => !selectedDimIds.has(d.id));
+  selectedDimIds = new Set();
+  updateDimensionOverlays();
+  await commitClientScene('dim', 'Delete dimension');
+  showToast('Deleted dimension');
+  return true;
+}
 
 const AXIS_IDX = { x: 0, y: 1, z: 2 };
 
@@ -7597,8 +7846,9 @@ function makeDimLabel(kind) {
     delBtn.onclick = (ev) => {
       ev.stopPropagation();
       placedDims = placedDims.filter(x => x !== rec.ref);
+      selectedDimIds.delete(rec.ref && rec.ref.id);
       updateDimensionOverlays();
-      saveSceneMetaToServer();
+      commitClientScene('dim', 'Delete dimension');
     };
     el.appendChild(delBtn);
     rec.delBtn = delBtn;
@@ -7641,10 +7891,16 @@ function makeDimLabel(kind) {
     rec.drag = null;
     try { el.releasePointerCapture(ev.pointerId); } catch (_) {}
     if (moved && rec.kind === 'placed') saveSceneMetaToServer();
-    if (!moved && ev.type === 'pointerup') startInlineDimEdit(rec);
+    if (!moved && ev.type === 'pointerup' && rec.kind === 'placed' && rec.ref) selectDimensions([rec.ref.id], false);
+    else if (!moved && ev.type === 'pointerup') startInlineDimEdit(rec);
   };
   el.addEventListener('pointerup', endDrag);
   el.addEventListener('pointercancel', endDrag);
+  el.addEventListener('dblclick', (ev) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    if (rec.kind === 'placed') startInlineDimEdit(rec);
+  });
   el.addEventListener('click', (ev) => ev.stopPropagation());
   overlayLayer.appendChild(el);
   return rec;
@@ -7706,7 +7962,7 @@ function updateDimensionOverlays() {
     if (!rec) { rec = makeDimLabel('placed'); rec.ref = d; placedDimEls.set(d, rec); }
     rec.key = 'placed:' + d.id;
     const isRef = dimModeOf(d) === 'reference';
-    const hot = hoveredDimKey === rec.key || !!(rec.drag && rec.drag.moved);
+    const hot = hoveredDimKey === rec.key || !!(rec.drag && rec.drag.moved) || selectedDimIds.has(d.id);
     const cvStart = dimsGroup.children.length;
     const mid = d.radial ? addRadialDimension(dimsGroup, d, hot) : addCadDimension(dimsGroup, d.p1, d.p2, offsetVecOf(d), hot, isRef);
     // View panel: tag this dimension's 3D graphics so hidden-part dimensions can be hidden
@@ -7735,6 +7991,7 @@ function updateDimensionOverlays() {
     rec.el.classList.toggle('dim-reference', isRef);
     rec.el.classList.toggle('dim-driving', !isRef);
     rec.el.classList.toggle('dim-hot', hot);
+    rec.el.classList.toggle('dim-selected', selectedDimIds.has(d.id));
     positionLabel(rec, mid);
   }
 
@@ -7820,7 +8077,7 @@ function setPlacedDimMode(d, mode) {
     showToast('Dimension set to Reference (read-only)');
   }
   updateDimensionOverlays();
-  saveSceneMetaToServer();
+  commitClientScene('dim', mode === 'driving' ? 'Make driving' : 'Make reference');
 }
 
 function openDimContextMenu(x, y, rec) {
@@ -7837,12 +8094,9 @@ function openDimContextMenu(x, y, rec) {
     b.onclick = (e) => { e.stopPropagation(); closePartContextMenu(); fn(); };
     menu.appendChild(b);
   };
-  if (isRef) {
-    addItem('Switch to Driving (resizes part)', () => setPlacedDimMode(d, 'driving'));
-  } else {
-    addItem('Edit value…', () => startInlineDimEdit(rec));
-    addItem('Switch to Reference (read-only)', () => setPlacedDimMode(d, 'reference'));
-  }
+  addItem('Edit value', () => startInlineDimEdit(rec));
+  if (isRef) addItem('Make driving', () => setPlacedDimMode(d, 'driving'));
+  else addItem('Make reference', () => setPlacedDimMode(d, 'reference'));
   if (d.radial) {
     addItem(d.radialMode === 'rad' ? 'Show as Diameter (Ø)' : 'Show as Radius (R)', () => {
       d.radialMode = d.radialMode === 'rad' ? 'dia' : 'rad';
@@ -7850,10 +8104,11 @@ function openDimContextMenu(x, y, rec) {
       saveSceneMetaToServer();
     });
   }
-  addItem('Delete dimension', () => {
+  addItem('Delete', () => {
     placedDims = placedDims.filter(item => item !== d);
+    selectedDimIds.delete(d.id);
     updateDimensionOverlays();
-    saveSceneMetaToServer();
+    commitClientScene('dim', 'Delete dimension');
   }, 'danger');
   document.body.appendChild(menu);
   const w = menu.offsetWidth, h = menu.offsetHeight;
@@ -8139,8 +8394,8 @@ function refreshSketchDimsAfterEdit(ids, opts) {
         d.p1.copy(best.a);
         d.p2.copy(best.b);
       } else if (dimModeOf(d) === 'driving') {
-        d.mode = 'reference';
-        conflict = 'A driving dimension no longer matches the stretched face, so it is now Reference.';
+        placedDims = placedDims.filter((item) => item !== d);
+        conflict = 'A driving dimension lost its geometry and was removed.';
       }
     }
   }
@@ -8179,8 +8434,7 @@ function applySketchDrivingDimension(d, targetMm) {
       const a = worldToUV(sk, o.p1), b = worldToUV(sk, o.p2);
       return axis === 'u' ? Math.abs(a[1] - b[1]) < 0.4 : Math.abs(a[0] - b[0]) < 0.4;
     })) {
-      d.mode = 'reference';
-      showToast('This sketch is already constrained, so the dimension stays Reference.', true);
+      showToast('This sketch already has a driving dimension on that side.', true);
       return false;
     }
     if (alongU) {
@@ -9186,6 +9440,15 @@ function selectionModifierMode(e) {
 }
 
 function selectSubEntityAtEvent(e) {
+  const dimHit = pickDimensionAtEvent(e);
+  if (dimHit) {
+    selectDimensions([dimHit.id], !!(e.shiftKey || e.ctrlKey || e.metaKey));
+    closeFaceCaddy();
+    hideHuds();
+    refreshHighlights();
+    return;
+  }
+  if (!(e.shiftKey || e.ctrlKey || e.metaKey)) clearDimSelection();
   const eng = ensureInferenceEngine();
   if (!(typeof cc124IsMulti === "function" ? cc124IsMulti(e) : (e.shiftKey || e.ctrlKey || e.metaKey)) && hierGroupSel && hierGroupSel.size) hierGroupSel = new Set(); // CC-125
   const sketchHit = pickSketchFaceAtEvent(e);
@@ -11170,6 +11433,13 @@ function cc71SelectForRightClick(e) {
       openPushPullContextMenu(e.clientX, e.clientY);
       return;
     }
+    const dimHit = pickDimensionAtEvent(e);
+    if (dimHit) {
+      selectDimensions([dimHit.id], false);
+      const rec = placedDimEls.get(dimHit);
+      if (rec) openDimContextMenu(e.clientX, e.clientY, rec);
+      return;
+    }
     const curveEdge = window.ChipCADSketchSelect && window.ChipCADSketchSelect.pickAtEvent
       ? window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: false, preferVertex: false })
       : null;
@@ -11417,7 +11687,10 @@ window.addEventListener('pointerup', (e) => {
   cc125SuppressClick = true;
   pointerDownXY = null;
   const hits = cc125PartsInMarquee(b);
+  const dimHits = dimsInBox(b);
   const additive = !!(e.shiftKey || e.ctrlKey || e.metaKey);
+  if (dimHits.length) selectDimensions(dimHits, additive);
+  else if (!additive) clearDimSelection();
   const ids = additive ? cc125CurrentSelectedPartIds() : new Set();
   for (const id of hits) ids.add(id);
   window.__cc129BoxSelectAt = performance.now(); // CC-129: box selection has no click order
@@ -12920,13 +13193,22 @@ function applyState(state, focusPartId = null) {
   renderInspector();
   rebuildScene();
   updateDimensionOverlays();
+  // Empty sketch and dimension lists are omitted from the server JSON. A full
+  // state response still has to clear the client copies, or Ctrl+Z leaves them on screen.
+  const fullState = !!(state && Array.isArray(state.parts) && typeof state.can_undo === 'boolean');
   try {
     if (Array.isArray(state?.sketches)) hydrateDrawnSketches(state.sketches);
+    else if (fullState) hydrateDrawnSketches([]);
     else window.ChipCADHistoryOps?.restoreSketches?.(state);
   } catch (_) {}
-  if (Array.isArray(state?.scene_meta?.placedDims)) {
-    try { hydratePlacedDims(state.scene_meta.placedDims); } catch (_) {}
+  const restoredDims = state?.scene_meta && Array.isArray(state.scene_meta.placedDims) ? state.scene_meta.placedDims : null;
+  if (restoredDims) {
+    try { hydratePlacedDims(restoredDims); } catch (_) {}
+  } else if (fullState) {
+    try { hydratePlacedDims([]); } catch (_) {}
   }
+  selectedDimIds = new Set([...selectedDimIds].filter((id) => placedDims.some((d) => d.id === id)));
+  try { refreshConstraintGlyphs(); } catch (_) {}
   if (Array.isArray(state?.scene_meta?.guides)) {
     try { hydrateGuides(state.scene_meta.guides); } catch (_) {}
   }
@@ -12986,6 +13268,7 @@ function cancelActiveToolOp() {
   vcbBuffer = '';
   vcbPillEl.classList.add('hidden');
   if (typeof hudDims !== 'undefined' && hudDims) hudDims.hide();
+  if (typeof clearLiveDrawDims === 'function') clearLiveDrawDims();
 }
 
 function setTool(tool) {
@@ -13607,12 +13890,24 @@ window.addEventListener('keydown', (e) => {
       const ok = field.id === 'angle' ? Number.isFinite(hudParseAngle(field.text)) : Number.isFinite(hudParseLen(field.text));
       if (!ok) { showToast('Invalid expression', true); return; }
     }
-    hudDims.lockAndMove(e.shiftKey ? -1 : 1);
+    if (!hudDims.isFocused()) hudDims.focusActive();
+    else hudDims.lockAndMove(e.shiftKey ? -1 : 1);
     applyHudLocksToLive();
     syncHudDimsFromLive();
+    hudDims.focusActive();
     return;
   }
   if (e.key === 'Escape') {
+    if (lineState && (lineState.axisLock || ensureInferenceEngine()?.getLockState?.()?.axisLock)) {
+      lineState.axisLock = null;
+      ensureInferenceEngine()?.unlockAll?.();
+      showToast('Inference lock cleared');
+      return;
+    }
+    if (lineState) {
+      endLineChain();
+      return;
+    }
     hudDims.hide();
     return;
   }
@@ -13639,6 +13934,10 @@ window.addEventListener('keydown', (e) => {
     const field = hudDims.activeField();
     vcbBuffer = field ? field.text : '';
     updateVcbPill();
+    return;
+  }
+  if (/^[a-zA-Z]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !(hudDims.activeField() && hudDims.activeField().dirty)) {
+    hudDims.hide();
     return;
   }
   if (/^[0-9.,\-"'\/+\-*/()^a-zA-Z°]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
@@ -13738,9 +14037,14 @@ document.addEventListener('keydown', (e) => {
     deleteCurrentSelection();
   } else   if (e.key === 'Escape') {
     if (faceCaddyEl) { closeFaceCaddy(); return; }
-    if (lineState && lineState.ptsUV && lineState.ptsUV.length >= 2) {
-      finishOpenLineChain();
-      setTool('select');
+    if (lineState && (lineState.axisLock || ensureInferenceEngine()?.getLockState?.()?.axisLock)) {
+      lineState.axisLock = null;
+      ensureInferenceEngine()?.unlockAll?.();
+      showToast('Inference lock cleared');
+      return;
+    }
+    if (lineState) {
+      endLineChain();
       return;
     }
     if (hudPushPull && !hudPushPull.classList.contains('hidden')) {
@@ -14324,7 +14628,7 @@ function serializePlacedDims() {
     partId: d.partId || null,
     sketchId: d.sketchId || null,
     label: d.label || null,
-    mode: dimModeOf(d),
+    mode: d.mode === 'reference' ? 'reference' : (d.mode === 'driving' ? 'driving' : dimModeOf(d)),
     p1: [d.p1.x, d.p1.y, d.p1.z],
     p2: [d.p2.x, d.p2.y, d.p2.z],
     a1n: Array.isArray(d.a1n) ? [...d.a1n] : null,
@@ -15788,7 +16092,7 @@ function handleV013KeyDown(e) {
     if (e.key === 'ArrowUp')    { e.preventDefault(); lineState.axisLock = lineState.axisLock === 'z' ? null : 'z'; return true; }
     if (e.key === 'Enter' && !vcbBuffer) {
       e.preventDefault();
-      finishOpenLineChain();
+      endLineChain();
       return true;
     }
   }
@@ -15810,10 +16114,47 @@ function handleV013KeyDown(e) {
   return false;
 }
 
+function lineWorldPts(st) {
+  if (st && st.ptsWorld && st.ptsWorld.length) return st.ptsWorld.map((p) => asVec3(p).clone());
+  if (!st || !st.ptsUV) return [];
+  return st.ptsUV.map(([u, v]) => uvToWorld(st, u, v, 0));
+}
+
+function lineAnchorWorld(st) {
+  const pts = lineWorldPts(st);
+  return pts.length ? pts[pts.length - 1].clone() : null;
+}
+
+function lineCurWorld(st) {
+  if (st && st.curWorld) return asVec3(st.curWorld).clone();
+  return lineAnchorWorld(st);
+}
+
+function lineAxisDir(axis) {
+  if (axis === 'x') return new THREE.Vector3(1, 0, 0);
+  if (axis === 'y') return new THREE.Vector3(0, 1, 0);
+  if (axis === 'z') return new THREE.Vector3(0, 0, 1);
+  return null;
+}
+
+function commitLineWorldPoint(world) {
+  if (!lineState || !world) return;
+  const pt = asVec3(world).clone();
+  if (!lineState.ptsWorld) lineState.ptsWorld = lineWorldPts(lineState);
+  lineState.ptsWorld.push(pt);
+  lineState.ptsUV.push(worldToUV(lineState, pt));
+  lineState.curUV = worldToUV(lineState, pt);
+  lineState.curWorld = pt.clone();
+  lineState.axisLock = null;
+  lineState.curAxis = null;
+  const eng = ensureInferenceEngine();
+  if (eng && typeof eng.unlockAll === 'function') eng.unlockAll();
+}
+
 function renderLinePreview(st, opts = null) {
   clearGroup(toolPreviewGroup);
   if (!st || !st.ptsUV || !st.ptsUV.length) return;
-  const committedPts = st.ptsUV.map(([u, v]) => uvToWorld(st, u, v, 0.18));
+  const committedPts = lineWorldPts(st).map((p) => p.clone().addScaledVector(asVec3(st.normal || [0, 0, 1]), 0.18));
   if (committedPts.length >= 2) {
     const committedLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(committedPts),
@@ -15841,11 +16182,11 @@ function renderLinePreview(st, opts = null) {
     toolPreviewGroup.add(dot);
   }
   const rbUV = opts && opts.rubberBandUV;
-  if (rbUV) {
-    const prev = st.ptsUV[st.ptsUV.length - 1];
-    if (Math.hypot(rbUV[0] - prev[0], rbUV[1] - prev[1]) > 1e-4) {
-      const fromPt = committedPts[committedPts.length - 1];
-      const toPt = uvToWorld(st, rbUV[0], rbUV[1], 0.18);
+  const rbWorld = (opts && opts.rubberBandWorld) || lineCurWorld(st);
+  if (rbUV || rbWorld) {
+    const fromPt = committedPts[committedPts.length - 1];
+    const toPt = (rbWorld || uvToWorld(st, rbUV[0], rbUV[1], 0)).clone().addScaledVector(asVec3(st.normal || [0, 0, 1]), 0.18);
+    if (fromPt && toPt && fromPt.distanceTo(toPt) > 1e-4) {
       const col = opts.axis ? MOVE_AXIS_INFO[opts.axis].color : 0x2563eb;
       const rbLine = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints([fromPt, toPt]),
@@ -15864,44 +16205,100 @@ function renderLinePreview(st, opts = null) {
 
 function updateLineTypingReadout() {
   if (!lineState || !lineState.ptsUV.length) return;
-  const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
-  const cur = lineState.curUV || prev;
-  const dist = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+  const prevW = lineAnchorWorld(lineState);
+  const curW = lineCurWorld(lineState) || prevW;
+  const dist = prevW && curW ? prevW.distanceTo(curW) : 0;
   const axis = lineState.curAxis || lineState.axisLock || null;
-  const closeHint = lineState.ptsUV.length >= 3 && Math.hypot(cur[0] - lineState.ptsUV[0][0], cur[1] - lineState.ptsUV[0][1]) < 4 ? ' · Close Loop!' : '';
+  const closeHint = '';
   const typedHint = vcbBuffer ? ' · Typing: ' + vcbBuffer : '';
   if (dist > 1e-4 || vcbBuffer) {
     setDragReadout('Line: ' + fmtLenUnit(dist) + (axis ? ' · ' + MOVE_AXIS_INFO[axis].label : '') + closeHint + typedHint);
   }
 }
 
-function finishOpenLineChain() {
-  if (!lineState || lineState.ptsUV.length < 2) { lineState = null; clearGroup(toolPreviewGroup); setDragReadout(null); showSnapVisual(null); return; }
-  const wp = lineState.ptsUV.map(([u, v]) => uvToWorld(lineState, u, v, 0));
-  const pathSegs = [];
-  for (let i = 0; i < wp.length - 1; i++) {
-    pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
+function linePlaneBasis(a, b) {
+  const dir = b.clone().sub(a);
+  if (dir.lengthSq() < 1e-8) dir.set(1, 0, 0);
+  dir.normalize();
+  let normal = new THREE.Vector3(0, 0, 1);
+  if (Math.abs(dir.dot(normal)) > 0.95) normal = new THREE.Vector3(0, 1, 0);
+  const vAxis = new THREE.Vector3().crossVectors(normal, dir).normalize();
+  normal = new THREE.Vector3().crossVectors(dir, vAxis).normalize();
+  return { uAxis: dir, vAxis, normal };
+}
+
+function continueLineFrom(pt, template) {
+  const p = asVec3(pt).clone();
+  const basis = template || lineState || {};
+  lineState = {
+    planeOrigin: p.clone(),
+    uAxis: basis.uAxis ? asVec3(basis.uAxis).clone() : new THREE.Vector3(1, 0, 0),
+    vAxis: basis.vAxis ? asVec3(basis.vAxis).clone() : new THREE.Vector3(0, 1, 0),
+    normal: basis.normal ? asVec3(basis.normal).clone() : new THREE.Vector3(0, 0, 1),
+    targetPartId: basis.targetPartId || null,
+    ptsUV: [[0, 0]],
+    ptsWorld: [p.clone()],
+    curUV: [0, 0],
+    curWorld: p.clone(),
+    axisLock: null,
+    curAxis: null,
+  };
+}
+
+async function persistLineEdge(a, b) {
+  const start = asVec3(a).clone();
+  const end = asVec3(b).clone();
+  if (start.distanceTo(end) < 0.2) return;
+  const already = drawnSketches.some((sk) => {
+    const pts = (sk.worldPoints || []).map(asVec3);
+    if (pts.length < 2) return false;
+    const a0 = pts[0], a1 = pts[pts.length - 1];
+    return (a0.distanceTo(start) < 0.4 && a1.distanceTo(end) < 0.4)
+      || (a0.distanceTo(end) < 0.4 && a1.distanceTo(start) < 0.4);
+  });
+  if (already) {
+    const eng = ensureInferenceEngine();
+    if (eng && typeof eng.unlockAll === 'function') eng.unlockAll();
+    continueLineFrom(end, lineState);
+    renderLinePreview(lineState);
+    syncHudDimsFromLive();
+    return;
   }
-  const lineSk = {
+  const basis = linePlaneBasis(start, end);
+  const sk = {
     id: 'sk_' + (nextLocalId++),
     kind: 'polyline',
     closed: false,
-    planeOrigin: lineState.planeOrigin, uAxis: lineState.uAxis, vAxis: lineState.vAxis, normal: lineState.normal,
-    worldPoints: wp,
-    pathSegs,
+    planeOrigin: start.clone(),
+    uAxis: basis.uAxis,
+    vAxis: basis.vAxis,
+    normal: basis.normal,
+    worldPoints: [start, end],
+    pathSegs: [{ kind: 'line', a: [start.x, start.y, start.z], b: [end.x, end.y, end.z] }],
   };
-  drawnSketches.push(lineSk);
+  drawnSketches.push(sk);
   healWeldedFaces();
+  renderDrawnSketches();
+  rebuildSnapCache();
+  await commitClientScene('line', 'Line');
+  const eng = ensureInferenceEngine();
+  if (eng && typeof eng.unlockAll === 'function') eng.unlockAll();
+  continueLineFrom(end, sk);
+  renderLinePreview(lineState);
+  syncHudDimsFromLive();
+}
+
+function endLineChain() {
   lineState = null;
   clearGroup(toolPreviewGroup);
   setDragReadout(null);
   showSnapVisual(null);
-  renderDrawnSketches();
-  renderer.render(scene, camera);
-  maybeAutoDimensionSketch(lineSk);
-  applyAutoSketchConstraints(lineSk);
-  showToast('Saved Line path');
-  commitClientScene('line', 'Line chain');
+  if (typeof hudDims !== 'undefined' && hudDims) hudDims.hide();
+  if (typeof clearLiveDrawDims === 'function') clearLiveDrawDims();
+}
+
+function finishOpenLineChain() {
+  endLineChain();
 }
 
 function finishClosedLineLoop() {
@@ -16028,6 +16425,8 @@ async function eraseAtEvent(e) {
     if (sk === activeSketch) clearActiveSketch();
     const idx = drawnSketches.indexOf(sk);
     if (idx !== -1) drawnSketches.splice(idx, 1);
+    dropDimsAttachedTo(sk.id ? [sk.id] : [], [], sketchWorldSegments(sk));
+    dropOrphanDims();
     renderDrawnSketches();
     showToast('Erased sketch');
     commitClientScene('eraser', 'Erase sketch');
@@ -16143,26 +16542,41 @@ function handleV013PointerMove(e) {
   if (e.buttons !== 0 || ppDrag) return false;
 
   if (activeTool === 'line') {
-    const anchorPt = lineState && lineState.ptsUV.length
-      ? uvToWorld(lineState, lineState.ptsUV[lineState.ptsUV.length - 1][0], lineState.ptsUV[lineState.ptsUV.length - 1][1], 0)
-      : null;
+    const anchorPt = lineState ? (lineAnchorWorld(lineState) || null) : null;
+    const anchorOffPlane = !!(lineState && anchorPt && Math.abs(anchorPt.clone().sub(asVec3(lineState.planeOrigin)).dot(asVec3(lineState.normal))) > 0.2);
     const snap = lineState
-      ? findSnap(e, { anchorPt, planeOrigin: lineState.planeOrigin, planeNormal: lineState.normal })
-      : findSnap(e);
+      ? findSnap(e, anchorOffPlane
+        ? { anchorPt, allowOffPlaneAxes: true }
+        : { anchorPt, planeOrigin: lineState.planeOrigin, planeNormal: lineState.normal, allowOffPlaneAxes: true })
+      : findSnap(e, { allowOffPlaneAxes: true });
     showSnapVisual(snap, e);
     if (!lineState || !snap) return true;
-    const raw = snapUVStep(...worldToUV(lineState, snap.pos), e, snap);
-    const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
-    const { uv, axis } = (snap.kind === 'origin' && !lineState.axisLock)
-      ? { uv: raw, axis: null }
-      : constrainUVToAxis(lineState, prev, raw, lineState.axisLock, e);
-    lineState.curUV = uv;
-    lineState.curAxis = axis || null;
-    renderLinePreview(lineState, { rubberBandUV: uv, axis });
-    const dist = Math.hypot(uv[0] - prev[0], uv[1] - prev[1]);
-    const closeHint = lineState.ptsUV.length >= 3 && Math.hypot(uv[0] - lineState.ptsUV[0][0], uv[1] - lineState.ptsUV[0][1]) < 4 ? ' · Close Loop!' : '';
+    const prevWorld = lineAnchorWorld(lineState);
+    let world = snap.pos.clone();
+    const lockAxis = lineState.axisLock || (snap.locked ? snap.axis : null);
+    const lockDir = lineAxisDir(lockAxis);
+    if (lockDir && prevWorld) {
+      world = snap.pos.clone();
+    } else {
+      const raw = snapUVStep(...worldToUV(lineState, world), e, snap);
+      const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
+      const offPlane = Math.abs(world.clone().sub(asVec3(lineState.planeOrigin)).dot(asVec3(lineState.normal))) > 0.2;
+      const { uv, axis } = (snap.kind === 'origin' && !lineState.axisLock) || offPlane || snap.axis === 'z'
+        ? { uv: raw, axis: snap.axis || null }
+        : constrainUVToAxis(lineState, prev, raw, lineState.axisLock, e);
+      if (!offPlane && snap.axis !== 'z' && axis) world = uvToWorld(lineState, uv[0], uv[1], 0);
+      else if (!offPlane && !snap.axis && snap.kind !== 'endpoint' && snap.kind !== 'origin' && snap.kind !== 'midpoint') world = uvToWorld(lineState, uv[0], uv[1], 0);
+      lineState.curAxis = axis || snap.axis || null;
+    }
+    lineState.curUV = worldToUV(lineState, world);
+    lineState.curWorld = world.clone();
+    if (lockAxis) lineState.curAxis = lockAxis;
+    else if (!lineState.curAxis) lineState.curAxis = snap.axis || null;
+    renderLinePreview(lineState, { rubberBandUV: lineState.curUV, rubberBandWorld: world, axis: lineState.curAxis });
+    const dist = prevWorld ? prevWorld.distanceTo(world) : 0;
+    const closeHint = lineState.ptsUV.length >= 3 && world.distanceTo(lineWorldPts(lineState)[0]) < 4 ? ' · Close Loop!' : '';
     const typedHint = vcbBuffer ? ' · Typing: ' + vcbBuffer : '';
-    setDragReadout('Line: ' + fmtLenUnit(dist) + (axis ? ' · ' + MOVE_AXIS_INFO[axis].label : '') + closeHint + typedHint, e);
+    setDragReadout('Line: ' + fmtLenUnit(dist) + (lineState.curAxis ? ' · ' + MOVE_AXIS_INFO[lineState.curAxis].label : '') + closeHint + typedHint, e);
     applyHudLocksToLive();
     syncHudDimsFromLive();
     return true;
@@ -16508,7 +16922,7 @@ async function handleV013PointerUp(e) {
   if (activeTool === 'line') {
     if (!lineState) {
       clearActiveSketch(); hideHuds();
-      const snap = findSnap(e, sketchPlaneSnapOpts());
+      const snap = findSnap(e, { ...sketchPlaneSnapOpts(), allowOffPlaneAxes: true });
       if (!snap) return true;
       const fh = snap.faceHit;
       const basis = sketchDrawPlane
@@ -16522,7 +16936,9 @@ async function handleV013PointerUp(e) {
         uAxis: basis.u, vAxis: basis.v, normal: basis.n,
         targetPartId: sketchDrawPlane ? (sketchDrawPlane.targetPartId || null) : (fh?.partId || null),
         ptsUV: [startUV],
+        ptsWorld: [snap.pos.clone()],
         curUV: startUV.slice(),
+        curWorld: snap.pos.clone(),
         axisLock: null,
         curAxis: null,
       };
@@ -16533,33 +16949,27 @@ async function handleV013PointerUp(e) {
     } else {
       applyHudLocksToLive();
       const uv = lineState.curUV || [0, 0];
-      const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
-      if (Math.hypot(uv[0] - prev[0], uv[1] - prev[1]) < 0.2) return true;
-      const worldNow = uvToWorld(lineState, uv[0], uv[1], 0);
+      const prevWorld = lineWorldPts(lineState).slice(-1)[0];
+      const worldNow = lineCurWorld(lineState) || uvToWorld(lineState, uv[0], uv[1], 0);
+      if (prevWorld && prevWorld.distanceTo(worldNow) < 0.2) return true;
       const welded = weldPointToExisting(worldNow);
       if (welded.distanceTo(worldNow) > 1e-6) {
         const wuv = worldToUV(lineState, welded);
         uv[0] = wuv[0]; uv[1] = wuv[1];
       }
-      const startWorld = uvToWorld(lineState, lineState.ptsUV[0][0], lineState.ptsUV[0][1], 0);
-      const closesOwn = lineState.ptsUV.length >= 3 && Math.hypot(uv[0] - lineState.ptsUV[0][0], uv[1] - lineState.ptsUV[0][1]) < 4.0;
+      const startWorld = lineWorldPts(lineState)[0];
+      const closesOwn = lineState.ptsUV.length >= 3 && welded.distanceTo(startWorld) < 4.0;
       const closesOther = drawnSketches.some(sk => {
         if (sk.closed) return false;
         const ends = (sk.worldPoints || []).map(asVec3);
         if (ends.length < 2) return false;
         return welded.distanceTo(ends[0]) < 0.4 || welded.distanceTo(ends[ends.length - 1]) < 0.4;
       }) && lineState.ptsUV.length >= 2 && (welded.distanceTo(startWorld) < 0.4 || closesOwn);
-      if (closesOwn || (lineState.ptsUV.length >= 2 && welded.distanceTo(startWorld) < 0.4 && lineState.ptsUV.length >= 3)) {
-        finishClosedLineLoop();
-      } else {
-        lineState.ptsUV.push(uv);
-        void closesOther;
-        lineState.curUV = uv;
-        lineState.axisLock = null;
-        lineState.curAxis = null;
-        renderLinePreview(lineState);
-        renderer.render(scene, camera);
-      }
+      void closesOwn;
+      void closesOther;
+      void startWorld;
+      await persistLineEdge(prevWorld, welded);
+      renderer.render(scene, camera);
     }
     return true;
   }
@@ -16894,40 +17304,26 @@ async function handleV013Vcb(raw) {
     }
     const d = parseLenMm(raw);
     if (Number.isFinite(d) && d > 0.05) {
-      const prev = lineState.ptsUV[lineState.ptsUV.length - 1];
-      const cur = lineState.curUV || [prev[0] + 1, prev[1]];
-      let du = cur[0] - prev[0], dv = cur[1] - prev[1];
-      const len = Math.hypot(du, dv);
-      if (len < 1e-5) {
-        if (lineState.axisLock === 'x' || lineState.axisLock === 'y' || lineState.axisLock === 'z') {
-          const axVec = lineState.axisLock === 'x' ? new THREE.Vector3(1, 0, 0)
-            : lineState.axisLock === 'y' ? new THREE.Vector3(0, 1, 0)
-            : new THREE.Vector3(0, 0, 1);
-          du = axVec.dot(lineState.uAxis);
-          dv = axVec.dot(lineState.vAxis);
-          const al = Math.hypot(du, dv);
-          if (al > 1e-5) { du /= al; dv /= al; } else { du = 1; dv = 0; }
-        } else {
-          du = 1; dv = 0;
-        }
-      } else {
-        du /= len; dv /= len;
-      }
-      const next = [prev[0] + du * d, prev[1] + dv * d];
+      const prevW = lineAnchorWorld(lineState);
+      const curW = lineCurWorld(lineState) || prevW;
+      let dir = prevW && curW ? curW.clone().sub(prevW) : new THREE.Vector3(1, 0, 0);
+      if (dir.lengthSq() < 1e-8) dir = lineAxisDir(lineState.axisLock || lineState.curAxis) || new THREE.Vector3(1, 0, 0);
+      dir.normalize();
+      const nextWorld = prevW.clone().addScaledVector(dir, d);
+      const next = worldToUV(lineState, nextWorld);
       const committedAxis = lineState.curAxis || lineState.axisLock || null;
-      if (lineState.ptsUV.length >= 3 && Math.hypot(next[0] - lineState.ptsUV[0][0], next[1] - lineState.ptsUV[0][1]) < 1.0) {
+      if (lineState.ptsUV.length >= 3 && nextWorld.distanceTo(lineWorldPts(lineState)[0]) < 1.0) {
         finishClosedLineLoop();
       } else {
-        lineState.ptsUV.push(next);
-        lineState.curUV = next;
+        await persistLineEdge(prevW, nextWorld);
         lineState.axisLock = null;
         lineState.curAxis = null;
         const eng = ensureInferenceEngine();
         if (eng && typeof eng.unlockAll === 'function') eng.unlockAll();
         showSnapVisual(null);
         renderLinePreview(lineState);
-        const nextWorld = uvToWorld(lineState, next[0], next[1], 0.18);
-        const sc = projectToScreen(nextWorld);
+        const placedWorld = nextWorld.clone().addScaledVector(asVec3(lineState.normal || [0, 0, 1]), 0.18);
+        const sc = projectToScreen(placedWorld);
         let posEvt = null;
         if (sc) {
           const rect = viewportEl.getBoundingClientRect();
@@ -17439,6 +17835,16 @@ function cc66StartDraft() {
 // Called by the bottom context bar. Returns true if handled instantly.
 function cc66HandleContextAction(kind, id) {
   if (cc66Live) cc66CancelLive();
+  if (kind === 'dim') {
+    const dimId = [...selectedDimIds][0];
+    const d = placedDims.find((item) => item.id === dimId);
+    const rec = d ? placedDimEls.get(d) : null;
+    if (!d || !rec) return false;
+    if (id === 'dim_edit') { startInlineDimEdit(rec); return true; }
+    if (id === 'dim_mode') { setPlacedDimMode(d, dimModeOf(d) === 'reference' ? 'driving' : 'reference'); return true; }
+    if (id === 'dim_delete') { deleteSelectedDimensions(); return true; }
+    return false;
+  }
   if (kind === 'edge') {
     const edges = selectedEdges.slice();
     if (!edges.length) return false;
@@ -17603,6 +18009,7 @@ window.ChipCAD = {
   renderDrawnSketches: () => renderDrawnSketches(),
   rebuildSnapCache: () => rebuildSnapCache(),
   deleteSketchesById: (ids) => deleteSketchesById(ids),
+  commitSketchHistory: (tool, label) => commitClientScene(tool, label),
   partPickable: (id) => partPickable(id),
   clearPartSelectionForSketch: () => {
     selectedPartId = null; hierGroupSel = new Set(); selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null;
@@ -17782,7 +18189,7 @@ window.ChipCAD = {
   getInferenceEngine: () => ensureInferenceEngine(),
   findSnap: (e, opts) => findSnap(e, opts),
   getFaceSplitLoops: () => faceSplitLoops,
-  getSelection: () => ({ partId: selectedPartId, faces: selectedFaces, edges: selectedEdges, vertex: selectedVertex }),
+  getSelection: () => ({ partId: selectedPartId, faces: selectedFaces, edges: selectedEdges, vertex: selectedVertex, dimIds: [...selectedDimIds] }),
   getMultiSelectedPartIds: () => [...(hierGroupSel || [])], // CC-129
   handleContextAction: (kind, id) => cc66HandleContextAction(kind, id),
   getLivePreview: () => (cc66Live ? { kind: cc66Live.kind, distMm: cc66Live.distMm, diaMm: cc66Live.diaMm, angle: cc66Live.angle, previewChildren: cc66PreviewGroup.children.length } : null),
