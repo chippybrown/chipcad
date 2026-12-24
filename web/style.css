@@ -1018,6 +1018,8 @@ body.vc-orbiting { user-select: none; }
   max-height: 76vh;
   overflow-y: auto;
 }
+#hud-sketch-heal, #sketch-heal-offer { width: 300px; }
+#sh-summary { min-height: 1.4em; }
 .v014-hud-body {
   display: flex;
   flex-direction: column;

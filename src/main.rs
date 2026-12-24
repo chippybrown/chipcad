@@ -1,5 +1,6 @@
 mod artwork;
 mod dxf_svg;
+mod sketch_heal;
 mod io;
 mod mesh_io;
 mod model;
@@ -725,6 +726,13 @@ struct TextImportReq {
 }
 
 #[derive(Deserialize)]
+struct SketchSegReq {
+    segments: Vec<sketch_heal::Seg2>,
+    #[serde(default)]
+    tolerance_mm: Option<f64>,
+}
+
+#[derive(Deserialize)]
 struct MeshImportReq {
     name: String,
     data_base64: String,
@@ -1276,7 +1284,10 @@ fn handle_request(
                 Err(e) => return json_err(400, e),
             };
             match dxf_svg::parse_dxf(&body.data) {
-                Ok(sketches) => json_ok(&serde_json::json!({ "sketches": sketches })),
+                Ok(sketches) => {
+                    let segments = sketch_heal::sketches_to_segments(&sketches);
+                    json_ok(&serde_json::json!({ "sketches": sketches, "segments": segments }))
+                }
                 Err(e) => json_err(400, e),
             }
         }
@@ -1287,9 +1298,30 @@ fn handle_request(
                 Err(e) => return json_err(400, e),
             };
             match dxf_svg::parse_svg(&body.data) {
-                Ok(sketches) => json_ok(&serde_json::json!({ "sketches": sketches })),
+                Ok(sketches) => {
+                    let segments = sketch_heal::sketches_to_segments(&sketches);
+                    json_ok(&serde_json::json!({ "sketches": sketches, "segments": segments }))
+                }
                 Err(e) => json_err(400, e),
             }
+        }
+
+        (Method::Post, "/api/sketch/check") => {
+            let body: SketchSegReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let tol = body.tolerance_mm.unwrap_or(sketch_heal::DEFAULT_TOLERANCE_MM);
+            json_ok(&sketch_heal::check_segments(&body.segments, tol))
+        }
+
+        (Method::Post, "/api/sketch/heal") => {
+            let body: SketchSegReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let tol = body.tolerance_mm.unwrap_or(sketch_heal::DEFAULT_TOLERANCE_MM);
+            json_ok(&sketch_heal::heal_segments(&body.segments, tol))
         }
 
         (Method::Post, "/api/import/mesh") => {

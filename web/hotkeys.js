@@ -27,6 +27,7 @@ const HK_DEFS = [
   ['construction_toggle', 'Construction Guide', 'Draw', '', 'toggle construction'],
   ['constraints', 'Constraints', 'Draw', '', ''],
   ['project_intersect', 'Project Edge', 'Draw', '', ''],
+  ['sketch_heal', 'Heal & Check', 'Draw', '', 'heal check gaps duplicates'],
   ['push_pull', 'Push / Pull', 'Build', 'p', 'extrude extrusion'],
   ['follow_me', 'Follow Me / Sweep', 'Build', 'shift+f', 'sweep'],
   ['revolve', 'Revolve', 'Build', '', ''],
