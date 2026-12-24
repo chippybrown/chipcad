@@ -68,7 +68,7 @@
       "category": "cabinetry",
       "title": "Woodwork Joinery Showcase",
       "badge": "Woodwork Joinery Guide",
-      "summary": "How-to gallery of 5 joinery corners: dado & rabbet, hidden-dogbone corner, 5-finger box joint, 5-pin dovetail & cope-and-stick raised panel, with 0.010 in glue gaps, how-to labels, X-Ray, Exploded & Close-Up scenes.",
+      "summary": "How-to gallery of 5 joinery corners: dado & rabbet, hidden-dogbone corner, 5-finger box joint, interlocking 5-pin dovetail (tails and pins both cut, CNC 14°) & cope-and-stick raised panel, with 0.010 in glue gaps, exploded dovetail, and a slide-apart Interact joint.",
       "file": "woodwork-joinery-showcase.chipcad.json.gz",
       "thumb": "woodwork-joinery-showcase.png",
       "bundled": true,

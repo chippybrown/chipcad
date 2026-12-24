@@ -426,7 +426,7 @@ pub enum PartOp {
         normal: [f64; 3],
         depth: f64,
     },
-    /// CC-95: Click-a-Seam cabinet joinery (dado / rabbet / tab & slot) recorded as one History step.
+    /// CC-95: Click-a-Seam cabinet joinery (dado / rabbet / tab & slot / dovetail) recorded as one History step.
     Joinery {
         id: String,
         #[serde(default)]
@@ -4097,5 +4097,51 @@ mod tests {
         assert_eq!(app.project.parts[0].steps.len(), 2);
         let d_undo = dto_of(&app, &box_id);
         assert!((d_undo.bbox_max[2] - 60.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn project_without_layers_still_loads() {
+        let json = r#"{
+            "name": "Legacy",
+            "parts": [],
+            "next_id": 1,
+            "scene_meta": { "scenes": [{ "id": "sc_1", "name": "Front" }] }
+        }"#;
+        let proj: Project = serde_json::from_str(json).expect("legacy project JSON should load");
+        assert_eq!(proj.name, "Legacy");
+        assert!(proj.scene_meta.as_ref().unwrap().get("layers").is_none());
+        let round = serde_json::to_value(&proj).unwrap();
+        assert!(round.get("scene_meta").is_some());
+    }
+
+    #[test]
+    fn project_with_layers_round_trips_in_scene_meta() {
+        let json = r##"{
+            "name": "Layered",
+            "parts": [],
+            "next_id": 1,
+            "scene_meta": {
+                "layers": {
+                    "items": [
+                        { "id": "layer_default", "name": "Default", "color": "#94a3b8", "visible": true },
+                        { "id": "ly_case", "name": "Casework", "color": "#4f86c6", "visible": false }
+                    ],
+                    "active": "ly_case",
+                    "assign": { "parts": { "part_1": "ly_case" }, "subparts": {}, "faces": {} }
+                },
+                "scenes": [{
+                    "id": "sc_1",
+                    "name": "Case only",
+                    "layers": { "layer_default": false, "ly_case": true }
+                }]
+            }
+        }"##;
+        let proj: Project = serde_json::from_str(json).expect("layered project JSON should load");
+        let meta = proj.scene_meta.as_ref().unwrap();
+        assert_eq!(meta["layers"]["active"], "ly_case");
+        assert_eq!(meta["scenes"][0]["layers"]["ly_case"], true);
+        let saved = serde_json::to_string(&proj).unwrap();
+        let again: Project = serde_json::from_str(&saved).unwrap();
+        assert_eq!(again.scene_meta.unwrap()["layers"]["items"][1]["name"], "Casework");
     }
 }
