@@ -12,11 +12,12 @@
   const S = {
     open: false, type: 'dado', host: null, mating: null, axis: null,
     clearance: 0.254, depth: 6.35, dogbones: true, bit: 6.35, tabs: 3,
+    angle: '1:6', tails: 4, halfPins: true, cnc: false, variant: 'through', spacing: 0,
     previewOk: false, previewErr: '', label: '',
     autoTabs: true, cut: 'blind', depthManual: false, repeat: false, busy: false,
   };
   const LS_KEY = 'chipcad.joinery.params.v1';
-  const PERSIST = ['type', 'clearance', 'depth', 'dogbones', 'bit', 'tabs', 'autoTabs', 'cut', 'depthManual', 'repeat'];
+  const PERSIST = ['type', 'clearance', 'depth', 'dogbones', 'bit', 'tabs', 'autoTabs', 'cut', 'depthManual', 'repeat', 'angle', 'tails', 'halfPins', 'cnc', 'variant', 'spacing'];
   function loadParams() {
     try {
       const raw = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
@@ -62,8 +63,12 @@
     const info = seamInfo();
     return info ? autoTabCount(info.seamLen) : 3;
   }
+  function isDovetail() { return S.type === 'dovetail' || S.type === 'sliding_dovetail'; }
   function effectiveDepth() {
     const info = seamInfo();
+    if (S.type === 'dovetail' && S.variant !== 'half_blind' && info) return info.hostThick;
+    if (S.type === 'dovetail' && S.variant === 'half_blind' && !S.depthManual) return S.cnc ? 12.7 : (info ? info.hostThick * 0.66 : 12.7);
+    if (S.type === 'sliding_dovetail' && !S.depthManual) return S.cnc ? 12.7 : 9.525;
     if (S.cut === 'through' && info) return info.hostThick;
     if (S.cut === 'blind' && !S.depthManual && info && S.type === 'tab_slot') return info.hostThick / 2;
     return S.depth;
@@ -158,9 +163,13 @@
   }
   function body() {
     return {
-      joint_type: S.type, host_id: S.host, mating_id: S.mating,
-      glue_clearance: S.clearance, depth: effectiveDepth(), dogbones: S.dogbones, bit_diameter: S.bit, tab_count: effectiveTabs(),
+      joint_type: S.type === 'sliding_dovetail' ? 'sliding_dovetail' : (S.type === 'dovetail' && S.variant === 'half_blind' ? 'half_blind_dovetail' : S.type),
+      host_id: S.host, mating_id: S.mating,
+      glue_clearance: S.clearance, depth: effectiveDepth(), dogbones: S.dogbones, bit_diameter: S.bit, tab_count: isDovetail() ? S.tails : effectiveTabs(),
       contact_axis: S.axis,
+      variant: S.type === 'sliding_dovetail' ? 'sliding' : S.variant,
+      angle: S.angle, tail_count: S.tails, spacing: S.spacing, half_pins: S.halfPins, cnc: S.cnc,
+      rough_bit_diameter: 6.35,
     };
   }
   async function refreshPreview() {
@@ -230,6 +239,8 @@
       + b('dado', 'Dado', S.type === 'dado', 'Groove cut into the Host panel; Mating panel extends into it')
       + b('rabbet', 'Rabbet', S.type === 'rabbet', 'Stepped notch along the edge of the Host panel')
       + b('tab_slot', 'Tab &amp; Slot', S.type === 'tab_slot', 'Interlocking tabs on the Mating panel, slots in the Host panel')
+      + b('dovetail', 'Dovetail', S.type === 'dovetail', 'Interlocking tails and pins: both boards are cut')
+      + b('sliding_dovetail', 'Sliding DT', S.type === 'sliding_dovetail', 'Sliding dovetail tongue and matching slot')
       + '<span class="cj-sep"></span>'
       + b('dogbones', 'Dogbones', S.dogbones, 'CNC dogbone corner reliefs sized to the bit diameter')
       + b('repeat', 'Repeat', S.repeat, 'Click-to-Apply: every click on a touching seam immediately cuts the joint with these parameters')
@@ -247,14 +258,15 @@
       : S.previewOk ? '<div class="cj-status ok">Preview: ' + esc(S.label) + ' · <b class="cj-h">Host</b> blue · <b class="cj-m">Mating</b> orange</div>'
       : '<div class="cj-status">Computing preview…</div>';
     panel.innerHTML = '<div class="cj-head">Cabinet Joinery <span>Click-a-Seam</span></div>'
-      + '<label class="cj-row"><span><b class="cj-h">Host</b> (groove/slot)</span><select id="cj-host" class="cj-in">' + opts(S.host) + '</select></label>'
-      + '<label class="cj-row"><span><b class="cj-m">Mating</b> (tongue/tab)</span><select id="cj-mate" class="cj-in">' + opts(S.mating) + '</select></label>'
+      + '<label class="cj-row"><span><b class="cj-h">Host</b> (' + (S.type === 'dovetail' ? 'pin board' : S.type === 'sliding_dovetail' ? 'slot board' : 'groove/slot') + ')</span><select id="cj-host" class="cj-in">' + opts(S.host) + '</select></label>'
+      + '<label class="cj-row"><span><b class="cj-m">Mating</b> (' + (S.type === 'dovetail' ? 'tail board' : S.type === 'sliding_dovetail' ? 'tongue board' : 'tongue/tab') + ')</span><select id="cj-mate" class="cj-in">' + opts(S.mating) + '</select></label>'
       + row('Glue Clearance', 'cj-clr', fmtNum(S.clearance))
       + '<div class="cj-row"><span>Slot Depth</span><span class="cj-seg"><button type="button" class="cj-segb' + (S.cut === 'blind' ? ' on' : '') + '" data-act="blind" title="Blind: hidden / non-seeing joint, default half the Host thickness">Blind</button><button type="button" class="cj-segb' + (S.cut === 'through' ? ' on' : '') + '" data-act="through" title="Through: cut all the way through the Host panel">Through</button><button type="button" class="cj-segb' + (S.cut === 'custom' ? ' on' : '') + '" data-act="custom" title="Use the Joint Depth typed below">Custom</button></span></div>'
       + row('Joint Depth', 'cj-depth', fmtNum(effectiveDepth()), S.cut === 'through' ? 'disabled' : '')
       + row('Bit Dia', 'cj-bit', fmtNum(S.bit))
-      + '<label class="cj-row"><span>Tab Count</span><span class="cj-inwrap cj-tabwrap"><button type="button" class="cj-auto' + (S.autoTabs ? ' on' : '') + '" data-act="auto_tabs" title="Auto: odd tab count with balanced ~1.5-3 inch tabs, equally distributed. Type a count for manual.">Auto</button><input id="cj-tabs" class="cj-in cj-tabin" type="number" min="1" max="24" step="1" value="' + effectiveTabs() + '"/></span></label>'
+      + (isDovetail() ? dovetailRows() : '<label class="cj-row"><span>Tab Count</span><span class="cj-inwrap cj-tabwrap"><button type="button" class="cj-auto' + (S.autoTabs ? ' on' : '') + '" data-act="auto_tabs" title="Auto: odd tab count with balanced ~1.5-3 inch tabs, equally distributed. Type a count for manual.">Auto</button><input id="cj-tabs" class="cj-in cj-tabin" type="number" min="1" max="24" step="1" value="' + effectiveTabs() + '"/></span></label>')
       + (S.type === 'tab_slot' && seamInfo() ? '<div class="cj-status">Tabs: ' + effectiveTabs() + ' × ' + fmtNum(seamInfo().seamLen / (2 * effectiveTabs() + 1)) + ' ' + unitLbl() + ' · seam ' + fmtNum(seamInfo().seamLen) + ' ' + unitLbl() + (S.autoTabs ? ' · Auto' : ' · Manual') + '</div>' : '')
+      + (S.cnc && isDovetail() ? '<div class="cj-status">CNC: rough with 1/4&quot; end mill, finish with 14° dovetail bit (1/2&quot; or 17/32&quot; dia, 1/2&quot; cut). Sockets and inside radii match that bit.</div>' : '')
       + status;
     placePanel();
   }
@@ -279,6 +291,18 @@
     panel.style.right = 'auto';
     panel.style.bottom = 'auto';
   }
+  function dovetailRows() {
+    const ang = (id, label) => '<button type="button" class="cj-segb' + (S.angle === id ? ' on' : '') + '" data-act="ang_' + id + '">' + label + '</button>';
+    return (S.type === 'dovetail'
+      ? '<div class="cj-row"><span>Variant</span><span class="cj-seg"><button type="button" class="cj-segb' + (S.variant === 'through' ? ' on' : '') + '" data-act="var_through">Through</button><button type="button" class="cj-segb' + (S.variant === 'half_blind' ? ' on' : '') + '" data-act="var_half">Half-blind</button></span></div>'
+      : '')
+      + '<div class="cj-row"><span>Angle</span><span class="cj-seg">' + ang('1:6', '1:6') + ang('1:8', '1:8') + ang('7', '7°') + ang('9.5', '9.5°') + ang('14', '14°') + '</span></div>'
+      + (S.type === 'dovetail' ? '<label class="cj-row"><span>Tail Count</span><span class="cj-inwrap"><input id="cj-tails" class="cj-in" type="number" min="1" max="16" step="1" value="' + S.tails + '"/></span></label>' : '')
+      + (S.type === 'dovetail' ? '<label class="cj-row"><span>Spacing</span><span class="cj-inwrap"><input id="cj-spacing" class="cj-in" value="' + (S.spacing > 0 ? fmtNum(S.spacing) : '') + '" placeholder="Auto"/><i>' + unitLbl() + '</i></span></label>' : '')
+      + (S.type === 'dovetail' ? '<label class="cj-row"><span>Half-pins at ends</span><input id="cj-halfpins" type="checkbox"' + (S.halfPins ? ' checked' : '') + '/></label>' : '')
+      + '<label class="cj-row"><span>CNC-realistic</span><input id="cj-cnc" type="checkbox"' + (S.cnc ? ' checked' : '') + '/></label>'
+      + (S.cnc ? '<label class="cj-row"><span>Dovetail bit</span><span class="cj-seg"><button type="button" class="cj-segb' + (Math.abs(S.bit - 12.7) < 0.05 ? ' on' : '') + '" data-act="bit_half">1/2&quot;</button><button type="button" class="cj-segb' + (Math.abs(S.bit - 13.49375) < 0.05 ? ' on' : '') + '" data-act="bit_1732">17/32&quot;</button></span></label>' : '');
+  }
   function syncUi() {
     ensureUi();
     pill.classList.toggle('hidden', !S.open);
@@ -296,7 +320,18 @@
     if (act === 'apply') return apply();
     if (act === 'swap') return swap();
     if (act === 'dogbones') { S.dogbones = !S.dogbones; return refreshPreview(); }
-    if (['dado', 'rabbet', 'tab_slot'].includes(act)) { S.type = act; saveParams(); return refreshPreview(); }
+    if (['dado', 'rabbet', 'tab_slot', 'dovetail', 'sliding_dovetail'].includes(act)) {
+      S.type = act;
+      if (act === 'dovetail' || act === 'sliding_dovetail') {
+        if (S.cnc) { S.angle = '14'; S.bit = 12.7; }
+        S.depthManual = false;
+      }
+      saveParams(); return refreshPreview();
+    }
+    if (act.indexOf('ang_') === 0) { S.angle = act.slice(4); saveParams(); return refreshPreview(); }
+    if (act === 'var_through' || act === 'var_half') { S.variant = act === 'var_half' ? 'half_blind' : 'through'; S.depthManual = false; saveParams(); return refreshPreview(); }
+    if (act === 'bit_half') { S.bit = 12.7; saveParams(); return refreshPreview(); }
+    if (act === 'bit_1732') { S.bit = 13.49375; saveParams(); return refreshPreview(); }
     if (act === 'repeat') { S.repeat = !S.repeat; saveParams(); syncUi(); return; }
     if (act === 'auto_tabs') { S.autoTabs = !S.autoTabs; if (!S.autoTabs) S.tabs = effectiveTabs() || S.tabs; saveParams(); return refreshPreview(); }
     if (act === 'blind' || act === 'through' || act === 'custom') {
@@ -311,6 +346,14 @@
     if (el.id === 'cj-host') { S.host = el.value || null; if (S.host && S.host === S.mating) S.mating = null; S.axis = null; highlight(); return refreshPreview(); }
     if (el.id === 'cj-mate') { S.mating = el.value || null; if (S.mating && S.mating === S.host) S.host = null; S.axis = null; highlight(); return refreshPreview(); }
     if (el.id === 'cj-tabs') { S.tabs = Math.max(1, Math.min(24, parseInt(el.value, 10) || 3)); S.autoTabs = false; saveParams(); return refreshPreview(); }
+    if (el.id === 'cj-tails') { S.tails = Math.max(1, Math.min(16, parseInt(el.value, 10) || 4)); saveParams(); return refreshPreview(); }
+    if (el.id === 'cj-spacing') { const sp = parseLen(el.value); S.spacing = Number.isFinite(sp) && sp > 0 ? sp : 0; saveParams(); return refreshPreview(); }
+    if (el.id === 'cj-halfpins') { S.halfPins = !!el.checked; saveParams(); return refreshPreview(); }
+    if (el.id === 'cj-cnc') {
+      S.cnc = !!el.checked;
+      if (S.cnc) { S.angle = '14'; S.bit = 12.7; S.depthManual = false; }
+      saveParams(); return refreshPreview();
+    }
     const v = parseLen(el.value);
     if (!Number.isFinite(v)) return syncUi();
     if (el.id === 'cj-clr') S.clearance = Math.max(0, v);
@@ -480,7 +523,7 @@
     const head = document.createElement('div'); head.className = 'cc71-head cj-ctx-head';
     head.textContent = mate ? 'Joinery · ' + (partById(lr.hit.partId)?.name || '') + ' + ' + (partById(mate)?.name || '') : 'Joinery';
     menu.appendChild(sep); menu.appendChild(head);
-    for (const [type, label] of [['dado', 'Dado'], ['rabbet', 'Rabbet'], ['tab_slot', 'Tab & Slot']]) {
+    for (const [type, label] of [['dado', 'Dado'], ['rabbet', 'Rabbet'], ['tab_slot', 'Tab & Slot'], ['dovetail', 'Dovetail'], ['sliding_dovetail', 'Sliding Dovetail']]) {
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = label;
@@ -514,7 +557,7 @@
     btn.id = 'cj-tb-btn';
     btn.type = 'button';
     btn.className = 'cad-group-btn cj-tb-btn';
-    btn.title = 'Joinery — Click-a-Seam cabinet joinery: Dado, Rabbet, Tab & Slot with glue clearance and CNC dogbones';
+    btn.title = 'Joinery — Click-a-Seam cabinet joinery: Dado, Rabbet, Tab & Slot, and interlocking Dovetails with glue clearance and CNC dogbones';
     btn.innerHTML = '<span class="cad-ico">' + ICON + '</span><span class="cad-grp-lbl">Joinery</span>';
     btn.addEventListener('click', (e) => { e.stopPropagation(); if (S.open) close(); else open(); });
     bar.appendChild(btn);
