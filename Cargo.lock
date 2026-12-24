@@ -584,10 +584,11 @@ dependencies = [
 
 [[package]]
 name = "chipcad"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "base64 0.22.1",
  "earcutr",
+ "image",
  "serde",
  "serde_json",
  "solidcraft-geom",

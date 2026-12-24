@@ -1024,6 +1024,18 @@ body.vc-orbiting { user-select: none; }
   gap: 7px;
   margin-top: 6px;
 }
+.relief-hud { width: 292px; overflow-x: hidden; }
+.relief-body { overflow-x: hidden; }
+.relief-pick { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.relief-thumb { width: 100%; max-height: 92px; object-fit: contain; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; }
+.relief-thumb.hidden { display: none; }
+.relief-file-btn { justify-content: center; cursor: pointer; }
+.relief-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
+.relief-note { font-size: 11px; line-height: 1.35; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 6px 8px; }
+.relief-note.hidden { display: none; }
+.relief-actions { margin-top: 4px; }
+.relief-hud .hud-row label { min-width: 68px; font-size: 12px; color: var(--muted); }
+.relief-hud .hud-row { overflow: hidden; }
 .v-in {
   flex: 1;
   min-width: 0;

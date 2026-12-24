@@ -52,6 +52,18 @@
       "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/upper-cabinet-30x36x12.png"
     },
     {
+      "id": "carved-medallion",
+      "category": "cabinetry",
+      "title": "Carved Medallion Relief",
+      "badge": "Picture to Relief / CNC",
+      "summary": "A 160 mm maple board with a 120 mm raised medallion carved from a grayscale height map. Open Build → Picture to Relief to change depth, invert, or smoothing, then export STL/3MF for ChipCAM.",
+      "file": "carved-medallion.chipcad.json.gz",
+      "thumb": "carved-medallion.png",
+      "bundled": true,
+      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/carved-medallion.chipcad.json.gz",
+      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/carved-medallion.png"
+    },
+    {
       "id": "woodwork-joinery",
       "category": "cabinetry",
       "title": "Woodwork Joinery Showcase",

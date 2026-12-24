@@ -152,6 +152,18 @@ pub enum PartBase {
         #[serde(default)]
         source_name: String,
     },
+    /// Picture / height-map relief solid. Mesh is rebuilt from the stored image.
+    Relief {
+        image_base64: String,
+        #[serde(default)]
+        source_name: String,
+        #[serde(default)]
+        image_width_px: u32,
+        #[serde(default)]
+        image_height_px: u32,
+        #[serde(default)]
+        settings: crate::relief::ReliefSettings,
+    },
 }
 
 /// Lightweight base description sent to the browser (omits large STEP payloads).
@@ -188,6 +200,24 @@ pub enum PartBaseSummary {
         source_name: String,
         triangle_count: usize,
     },
+    Relief {
+        source_name: String,
+        width_mm: f64,
+        height_mm: f64,
+        max_depth_mm: f64,
+        base_thickness_mm: f64,
+        mode: String,
+        invert: bool,
+        blur: f64,
+        resolution: u32,
+        keep_aspect: bool,
+        source_kind: String,
+        depth_method: String,
+        origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+    },
 }
 
 impl PartBase {
@@ -222,6 +252,28 @@ impl PartBase {
             PartBase::Mesh { source_name, indices, .. } => PartBaseSummary::Mesh {
                 source_name: source_name.clone(),
                 triangle_count: indices.len() / 3,
+            },
+            PartBase::Relief {
+                source_name,
+                settings,
+                ..
+            } => PartBaseSummary::Relief {
+                source_name: source_name.clone(),
+                width_mm: settings.width_mm,
+                height_mm: settings.height_mm,
+                max_depth_mm: settings.max_depth_mm,
+                base_thickness_mm: settings.base_thickness_mm,
+                mode: settings.mode.clone(),
+                invert: settings.invert,
+                blur: settings.blur,
+                resolution: settings.resolution,
+                keep_aspect: settings.keep_aspect,
+                source_kind: settings.source_kind.clone(),
+                depth_method: settings.depth_method.clone(),
+                origin: settings.origin,
+                u_axis: settings.u_axis,
+                v_axis: settings.v_axis,
+                normal: settings.normal,
             },
         }
     }
@@ -1962,6 +2014,27 @@ impl AppState {
         }
         Ok(out)
     }
+
+    /// Tessellated solids for STL / 3MF, including mesh and relief parts.
+    pub fn export_mesh_parts(&self, part_id: Option<&str>) -> Result<Vec<(String, MeshDto)>, String> {
+        let mut out = Vec::new();
+        for p in &self.project.parts {
+            if let Some(pid) = part_id {
+                if p.id != pid {
+                    continue;
+                }
+            } else if !p.visible {
+                continue;
+            }
+            if let Some(Ok(ev)) = self.cache.get(&p.id) {
+                out.push((p.name.clone(), ev.mesh.clone()));
+            }
+        }
+        if out.is_empty() {
+            return Err("No valid parts selected or visible for export".into());
+        }
+        Ok(out)
+    }
 }
 
 pub(crate) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -2132,9 +2205,19 @@ impl AppState {
     }
 }
 
+fn mesh_like_geometry(part: &Part) -> Result<Option<(Vec<f32>, Vec<f32>, Vec<u32>)>, String> {
+    match &part.base {
+        PartBase::Mesh { positions, normals, indices, .. } => {
+            Ok(Some((positions.clone(), normals.clone(), indices.clone())))
+        }
+        PartBase::Relief { .. } => crate::relief::relief_mesh_from_base(&part.base),
+        _ => Ok(None),
+    }
+}
+
 pub fn evaluate_part(part: &Part) -> Result<EvaluatedPart, String> {
-    if let PartBase::Mesh { positions, normals, indices, .. } = &part.base {
-        return ops_v014::evaluate_mesh_part(positions, normals, indices, &part.steps);
+    if let Some((positions, normals, indices)) = mesh_like_geometry(part)? {
+        return ops_v014::evaluate_mesh_part(&positions, &normals, &indices, &part.steps);
     }
     let mut body = build_base(&part.base)?;
     for step in &part.steps {
@@ -2152,7 +2235,7 @@ fn evaluate_without_step(
     part: &Part,
     sidx: usize,
 ) -> Result<(EvaluatedPart, Vec<usize>, Vec<DroppedStepInfo>), String> {
-    if let PartBase::Mesh { positions, normals, indices, .. } = &part.base {
+    if let Some((positions, normals, indices)) = mesh_like_geometry(part)? {
         let mut kept: Vec<usize> = Vec::with_capacity(part.steps.len().saturating_sub(1));
         let mut failing: Vec<DroppedStepInfo> = Vec::new();
         let mut running: Vec<PartOp> = Vec::new();
@@ -2166,7 +2249,7 @@ fn evaluate_without_step(
             } else {
                 let mut trial = running.clone();
                 trial.push(step.clone());
-                match ops_v014::evaluate_mesh_part(positions, normals, indices, &trial) {
+                match ops_v014::evaluate_mesh_part(&positions, &normals, &indices, &trial) {
                     Ok(_) => {
                         running.push(step.clone());
                         kept.push(i);
@@ -2181,7 +2264,7 @@ fn evaluate_without_step(
                 }
             }
         }
-        let ev = ops_v014::evaluate_mesh_part(positions, normals, indices, &running)?;
+        let ev = ops_v014::evaluate_mesh_part(&positions, &normals, &indices, &running)?;
         return Ok((ev, kept, failing));
     }
 
@@ -2685,6 +2768,7 @@ fn build_base(base: &PartBase) -> Result<Body, String> {
         ),
         PartBase::Loft { sections } => ops_v014::build_loft_body(sections),
         PartBase::Mesh { .. } => Err("Mesh parts are evaluated directly".into()),
+        PartBase::Relief { .. } => Err("Relief parts are evaluated directly".into()),
     }
 }
 
