@@ -14912,6 +14912,7 @@ window.ChipCAD = {
   getToolPreviewChildren: () => toolPreviewGroup.children,
   getLatestDrawnSketch: () => drawnSketches.length ? drawnSketches[drawnSketches.length - 1] : null,
   getLastFacePick: () => lastFacePickV014,
+  pickFaceAtEvent: (ev) => pickFaceAtEvent(ev),
   getUnits: () => prefs.units,
   setTool: (t) => setTool(t),
   setHint: (msg) => { if (statusHintEl) statusHintEl.textContent = msg; },
