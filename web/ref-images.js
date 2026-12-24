@@ -172,19 +172,27 @@
     if (!state.masterVisible) return false;
     if (img.visible === false) return false;
     const layers = window.ChipCADLayers;
-    if (img.layerId && layers && typeof layers.isVisible === 'function') {
-      try { if (!layers.isVisible(img.layerId)) return false; } catch (_) {}
+    if (img.layerId && layers) {
+      try {
+        if (typeof layers.isVisible === 'function') {
+          if (!layers.isVisible(img.layerId)) return false;
+        } else if (typeof layers.getState === 'function') {
+          const item = (layers.getState().items || []).find((l) => l.id === img.layerId);
+          if (item && item.visible === false) return false;
+        }
+      } catch (_) {}
     }
     return true;
   }
 
   function currentLayerId() {
     const layers = window.ChipCADLayers;
-    if (layers && typeof layers.currentId === 'function') {
-      try { return layers.currentId() || null; } catch (_) {}
-    }
-    if (layers && layers.currentLayerId) return layers.currentLayerId;
-    return null;
+    if (!layers) return null;
+    try {
+      if (typeof layers.currentId === 'function') return layers.currentId() || null;
+      if (typeof layers.getState === 'function') return layers.getState().active || null;
+    } catch (_) {}
+    return layers.currentLayerId || null;
   }
 
   // ---------------- persist ----------------
@@ -664,6 +672,7 @@
     let list = [];
     try {
       if (typeof layers.list === 'function') list = layers.list() || [];
+      else if (typeof layers.getState === 'function') list = layers.getState().items || [];
       else if (Array.isArray(layers.layers)) list = layers.layers;
     } catch (_) { list = []; }
     if (!list.length) return '';
@@ -1082,9 +1091,14 @@
       if (active && active.closest && active.closest('#refimg-panel, #refimg-hud, #refimg-scale-prompt')) return;
       const st = C().getState?.();
       const raw = st && st.scene_meta && st.scene_meta[META_KEY];
+      let layerSig = '';
+      try {
+        const ly = window.ChipCADLayers && window.ChipCADLayers.getState && window.ChipCADLayers.getState();
+        layerSig = JSON.stringify((ly && ly.items) || []);
+      } catch (_) {}
       const sig = JSON.stringify((Array.isArray(raw) ? raw : []).map((i) => [
         i.id, i.origin, i.widthMm, i.heightMm, i.rotationDeg, i.opacity, i.locked, i.visible, i.layerId, (i.data || '').length,
-      ]));
+      ])) + '|' + layerSig;
       if (sig !== lastSig) {
         lastSig = sig;
         hydrateFromState(st);
