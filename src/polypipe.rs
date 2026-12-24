@@ -865,6 +865,7 @@ fn bake_new_part(st: &mut AppState, body: Body, name: String) -> Result<String, 
         steps: Vec::new(),
         replica_group: None,
         replica_pose: None,
+        layer: None,
     });
     st.cache.insert(id.clone(), Ok(ev));
     Ok(id)

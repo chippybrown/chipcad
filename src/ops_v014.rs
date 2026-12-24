@@ -665,6 +665,7 @@ fn bake_body_part(
         steps: Vec::new(),
         replica_group: None,
         replica_pose: None,
+        layer: None,
     });
     st.cache.insert(id.clone(), Ok(ev));
     Ok(id)
@@ -752,6 +753,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         self.cache.insert(id.clone(), Ok(ev));
         Ok(id)
@@ -780,6 +782,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         self.cache.insert(id.clone(), Ok(ev));
         Ok(id)
@@ -1494,6 +1497,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         self.rebuild_part(&id)?;
         Ok(id)

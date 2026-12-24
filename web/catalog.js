@@ -82,6 +82,15 @@
     return { ok: res.ok, status: res.status, data };
   }
 
+  function importHttpError(url, result, fileName) {
+    const serverMsg = result.data && result.data.error ? String(result.data.error) : '';
+    if (result.status === 404 || serverMsg === 'Not found') {
+      return 'ChipCAD could not find the SketchUp import service (' + url + '). Restart ChipCAD and try again. If it still fails, export the model as COLLADA (.dae), OBJ, or 3MF and import that instead.';
+    }
+    if (serverMsg) return serverMsg;
+    return 'Could not import ' + fileName + ' (HTTP ' + result.status + ').';
+  }
+
   function applyImportedState(state, message) {
     const b = bridge();
     if (state && typeof b.applyState === 'function') b.applyState(state);
@@ -112,39 +121,23 @@
 
   async function importSkpOrDaeFile(file) {
     const buf = await file.arrayBuffer();
-    let uploadBytes = new Uint8Array(buf);
-    const lower = file.name.toLowerCase();
+    const uploadBytes = new Uint8Array(buf);
 
-    // If this is a SketchUp 2021+ ZIP-wrapped .skp (PK), unwrap model.skp in-browser
-    // using ChipCAD's existing readZip() helper so DEFLATE streams work everywhere cleanly.
-    if (lower.endsWith('.skp') && uploadBytes.length >= 4 &&
-        uploadBytes[0] === 0x50 && uploadBytes[1] === 0x4b && uploadBytes[2] === 0x03 && uploadBytes[3] === 0x04) {
-      const b = bridge();
-      if (typeof b.readZip === 'function') {
-        try {
-          const entries = await b.readZip(uploadBytes);
-          const modelEntry = entries.get('model.skp') ||
-            Array.from(entries.entries()).find(([k]) => k.toLowerCase().endsWith('.skp'))?.[1];
-          if (modelEntry) {
-            uploadBytes = await modelEntry.readBytes();
-          }
-        } catch (_) {
-          // Fall back to server-side ZIP unwrap if needed
-        }
-      }
-    }
-
+    // Send the original .skp bytes. SketchUp 2021+ files start with a UTF-16
+    // header and only then a ZIP of model.dat — they do not start with PK.
     toast('Importing ' + file.name + '...');
     const r = await apiJson('/api/import/skp', {
       method: 'POST',
       body: { name: file.name, data_base64: bytesToBase64(uploadBytes) },
     });
     if (!r.ok) {
-      throw new Error(r.data?.error || ('Could not import ' + file.name));
+      throw new Error(importHttpError('/api/import/skp', r, file.name));
     }
     const info = r.data.info || {};
-    const tris = info.triangle_count ? (' (' + info.triangle_count + ' triangles)') : '';
-    applyImportedState(r.data.state, 'Imported SketchUp model "' + file.name + '"' + tris);
+    const parts = info.part_count ? (info.part_count + ' part' + (info.part_count === 1 ? '' : 's')) : '';
+    const tris = info.triangle_count ? (info.triangle_count + ' triangles') : '';
+    const extra = [parts, tris].filter(Boolean).join(', ');
+    applyImportedState(r.data.state, 'Imported SketchUp model "' + file.name + '"' + (extra ? ' (' + extra + ')' : ''));
     return r.data;
   }
 
@@ -1870,7 +1863,7 @@
       <div class="cat-pane" data-pane="sketchup">
         <div class="cat-dropzone cat-dropzone-hero" id="cat-skp-drop">
           <div class="cat-drop-title">Drop SketchUp (.skp) or COLLADA (.dae) file here — or click to browse</div>
-          <div class="cat-drop-sub">Clean-room native reader for SketchUp 3–2020 binary &amp; SketchUp 2021–2026 ZIP .skp files (inches auto-converted to mm), plus .dae exports</div>
+          <div class="cat-drop-sub">Native reader for SketchUp 2017–2027 .skp files, including groups, components, materials, and tags (inches auto-converted to mm), plus .dae exports</div>
           <input type="file" id="cat-skp-file" accept=".skp,.SKP,.dae,.DAE" multiple hidden />
         </div>
 
@@ -1893,7 +1886,8 @@
           <div class="cat-guide-title">Tips for SketchUp &amp; 3D Warehouse models</div>
           <ul class="cat-guide-list">
             <li>Drop any <b>.skp</b> file directly onto this box or anywhere on ChipCAD's 3D viewport.</li>
-            <li>For complex SketchUp models with nested dynamic components, exporting as <b>COLLADA (.dae)</b> or <b>STL</b> in SketchUp Free / 3D Warehouse also imports cleanly here.</li>
+            <li>Groups and components come in as Parts with Subparts. Face colours become part colours, and SketchUp tags become layers.</li>
+            <li>If a file cannot be read, save it from SketchUp as SketchUp 2017, or export COLLADA (.dae), OBJ, or 3MF and import that instead.</li>
           </ul>
         </div>
       </div>

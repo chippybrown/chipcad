@@ -9771,7 +9771,9 @@ function hierAfterRender() {
   partsListEl.innerHTML = '';
   walk(null);
   partsListEl.appendChild(frag);
-  partsListEl.insertBefore(hierTopZone('top'), partsListEl.firstChild);
+  const layersBox = renderSkpLayersBox();
+  if (layersBox) partsListEl.insertBefore(layersBox, partsListEl.firstChild);
+  partsListEl.insertBefore(hierTopZone('top'), layersBox ? layersBox.nextSibling : partsListEl.firstChild);
   partsListEl.appendChild(hierTopZone('bottom'));
   if (!partsListEl.querySelector('.part-row')) {
     const e = document.createElement('div'); e.className = 'parts-empty'; e.textContent = 'No parts yet';
@@ -9846,6 +9848,51 @@ function hierInitHeaderButton() {
     if (e.target.closest('.part-row')) return;
     e.preventDefault(); openTreeContextMenu(e.clientX, e.clientY, null);
   });
+}
+
+function renderSkpLayersBox() {
+  const layers = Array.isArray(appState?.scene_meta?.layers) ? appState.scene_meta.layers : [];
+  if (!layers.length) return null;
+  const box = document.createElement('div');
+  box.className = 'skp-layers';
+  box.style.cssText = 'padding:6px 8px 8px;border-bottom:1px solid var(--cc-border, #e2e8f0);font-size:11.5px';
+  const title = document.createElement('div');
+  title.textContent = 'Layers';
+  title.style.cssText = 'font-weight:600;margin-bottom:4px;opacity:.8';
+  box.appendChild(title);
+  for (const layer of layers) {
+    const name = layer && layer.name ? String(layer.name) : '';
+    if (!name) continue;
+    const row = document.createElement('label');
+    row.style.cssText = 'display:flex;align-items:center;gap:6px;margin:2px 0;cursor:pointer';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = layer.visible !== false;
+    cb.onchange = async () => {
+      const vis = cb.checked;
+      layer.visible = vis;
+      const affected = appState.parts.filter(p => p.layer === name);
+      for (const p of affected) p.visible = vis;
+      const meta = (appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
+      meta.layers = layers;
+      appState.scene_meta = meta;
+      renderPartsList(); rebuildScene();
+      if (vis && typeof fitView === 'function') fitView();
+      try {
+        await fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) });
+        for (const p of affected) {
+          await fetch('/api/parts/' + p.id + '/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visible: vis }) });
+        }
+      } catch (_) {}
+    };
+    const sw = document.createElement('span');
+    sw.style.cssText = 'width:10px;height:10px;border-radius:2px;background:' + (layer.color || '#94a3b8');
+    const lab = document.createElement('span');
+    lab.textContent = name;
+    row.appendChild(cb); row.appendChild(sw); row.appendChild(lab);
+    box.appendChild(row);
+  }
+  return box;
 }
 
 function renderPartsList() {
@@ -10369,6 +10416,7 @@ function renderInspector() {
         <input id="insp-color" type="color" value="${part.color || '#4f86c6'}" class="color-picker-inp" title="Part color" />
         ${(() => { const md = MATERIAL_DEFS.find(m => m.id === part.material); const mid = md ? md.id : null; const mname = md ? md.name : 'None (use color)'; return `<button type="button" id="insp-material" class="insp-mat-trigger" data-mat="${mid || ''}" title="Part material: ${escapeHtml(mname)} — click to choose a material" aria-haspopup="listbox" aria-expanded="false"><span class="insp-mat-tile insp-mat-trigger-tile" style="background-image:url(${materialSwatchUrl(mid, part.color || '#4f86c6')})"></span><span class="insp-mat-trigger-name">${escapeHtml(mname)}</span><span class="insp-mat-chevron" aria-hidden="true"><svg viewBox="0 0 12 12" width="10" height="10"><path d="M2.5 4.5 L6 8 L9.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>`; })()}
       </div>
+      ${part.layer ? `<div class="stat-row" style="margin-top:6px"><span>Layer</span><span>${escapeHtml(part.layer)}</span></div>` : ''}
     </div>
 
     ${baseHtml}
@@ -11079,6 +11127,8 @@ async function importCadFile(file) {
         await window.__chipcadImportSkpFile(file);
         return;
       }
+      showToast(`Could not import ${file.name}: the SketchUp importer did not load (catalog.js). Restart ChipCAD, then try again or export COLLADA (.dae), OBJ, or 3MF.`, true);
+      return;
     }
     if (lower.endsWith('.stl') || lower.endsWith('.obj')) {
       const res = await importMeshBytes(file.name, new Uint8Array(await file.arrayBuffer()));

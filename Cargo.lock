@@ -588,6 +588,7 @@ version = "0.1.41"
 dependencies = [
  "base64 0.22.1",
  "earcutr",
+ "openskp",
  "serde",
  "serde_json",
  "solidcraft-geom",
@@ -1921,6 +1922,12 @@ name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+
+[[package]]
+name = "openskp"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8a994c658ac5a0e7010c04c0fa7f1e7479755a497e3ca8d76504a5ee9d7d797"
 
 [[package]]
 name = "p256"

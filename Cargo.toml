@@ -16,6 +16,7 @@ base64            = "0.22"
 tiny_http         = "0.12"
 ttf-parser        = "0.25"
 earcutr           = "0.4"
+openskp           = "1.11"
 
 [profile.dev]
 opt-level = 1

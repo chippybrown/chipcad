@@ -8,6 +8,7 @@ mod params;
 mod catalog;
 mod projects;
 mod skp;
+mod skp_native;
 mod polypipe;
 mod joinery;
 mod updater;
@@ -765,7 +766,7 @@ fn handle_request(
         return resp;
     }
 
-    match (method, path) {
+    match (method.clone(), path) {
         (Method::Get, "/api/health") => {
             json_ok(&serde_json::json!({ "ok": true, "app": "chipcad", "version": env!("CARGO_PKG_VERSION") }))
         }
@@ -1881,11 +1882,11 @@ fn handle_request(
                     }
                 }
 
-                _ => json_err(404, "Not found"),
+                _ => json_err(404, format!("Not found: {method} {path}")),
             }
         }
 
-        _ => json_err(404, "Not found"),
+        _ => json_err(404, format!("Not found: {method} {path}")),
     }
 }
 
