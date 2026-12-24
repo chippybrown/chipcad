@@ -942,7 +942,7 @@
     return `<label class="pp-field"><span>${label}</span><span class="pp-inwrap"><input type="text" inputmode="decimal" data-len="${id}" value="${esc(fmtNum(mm))}" ${opts.signed ? 'data-signed="1"' : ''}><em class="pp-u">${unitLbl()}</em></span></label>`;
   }
   function numField(id, label, v, attrs = '') {
-    return `<label class="pp-field"><span>${label}</span><span class="pp-inwrap"><input type="number" data-num="${id}" value="${esc(v)}" ${attrs}></span></label>`;
+    return `<label class="pp-field"><span>${label}</span><span class="pp-inwrap"><input type="text" inputmode="decimal" data-num="${id}" value="${esc(v)}" ${attrs}></span></label>`;
   }
   function slider(id, label, v, min, max, step, suffix) {
     return `<div class="pp-slider"><div class="pp-slider-top"><span>${label}</span><b data-out="${id}">${esc(v)}${suffix || ''}</b></div><input type="range" data-range="${id}" min="${min}" max="${max}" step="${step}" value="${v}"></div>`;
@@ -1077,7 +1077,7 @@
       setLen(t.dataset.len, v);
       schedulePreview();
     } else if (t.dataset.num) {
-      const v = parseFloat(t.value);
+      const v = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(t.value) : parseFloat(t.value);
       if (!Number.isFinite(v)) return;
       setNum(t.dataset.num, v);
       schedulePreview();

@@ -1,8 +1,8 @@
 import * as THREE from '/vendor/three.module.min.js';
 import { initToolbar, syncActiveToolInToolbar } from '/toolbar.js';
 import { initV014, evalParamExpressionSync } from '/v014.js';
+import { evalLengthMm, evalNumberOrNaN, installExprInputs, showExprHint, clearExprHint } from '/expr.js';
 import { parse3mf, soupToBinaryStl, bytesToBase64, readZip } from '/threemf.js';
-import { parseLengthMm } from '/len-parse.js';
 import {
   rectFromCorners, rectFromCenter, rectSize, rectFromTypedCorner, rectFromTypedCenter,
   pointInRect, isRectTool, squareCenterCorner,
@@ -1254,15 +1254,22 @@ function parseDimNumber(t) {
   const n = parseFloat(t);
   return Number.isFinite(n) && /^[-+]?\d*\.?\d+$/.test(t) ? n : NaN;
 }
+function currentParamVars() {
+  const vars = {};
+  try {
+    const list = v014Ctrl?.getMeta?.()?.parameters || appState?.scene_meta?.v014?.parameters || [];
+    for (const p of list) {
+      if (p?.name && Number.isFinite(p.value)) vars[p.name] = p.value;
+    }
+  } catch (_) {}
+  return vars;
+}
 function parseLenMm(str) {
-  const s = String(str || '').trim();
-  if (!s) return NaN;
-  // Shared parser: feet/inches/metric, mixed units, bare numbers in project units.
-  const parsed = parseLengthMm(s, prefs.units);
-  if (Number.isFinite(parsed)) return parsed;
-  const paramVal = evalParamExpressionSync(s);
-  if (Number.isFinite(paramVal)) return paramVal;
-  return NaN;
+  const r = evalLengthMm(str, { units: prefs.units, vars: currentParamVars() });
+  return r.ok ? r.valueMm : NaN;
+}
+function parseNumberExpr(str) {
+  return evalNumberOrNaN(str, { vars: currentParamVars() });
 }
 function fmtVol(mm3) {
   if (prefs.units === 'in') {
@@ -6827,9 +6834,25 @@ function startInlineDimEdit(rec) {
 
   const finish = async (commit) => {
     if (done) return;
+    const raw = inp.value;
+    if (commit) {
+      const probe = parseLenMm(raw);
+      let radialOk = false;
+      if (rec.kind === 'placed' && rec.ref?.radial) {
+        const m = String(raw).trim().match(/^([rRØø]|dia|diam)?\s*(.+)$/);
+        if (m && Number.isFinite(parseLenMm(m[2]))) radialOk = true;
+      }
+      if (!Number.isFinite(probe) && !radialOk) {
+        showExprHint(inp, 'Invalid expression');
+        done = false;
+        return;
+      }
+      clearExprHint(inp);
+    } else {
+      clearExprHint(inp);
+    }
     done = true;
     clearTimeout(wheelTimer);
-    const raw = inp.value;
     rec.editing = false;
     if (dimEditRec === rec) dimEditRec = null;
     rec.el.classList.remove('editing');
@@ -6852,8 +6875,6 @@ function startInlineDimEdit(rec) {
       }
       if (Number.isFinite(targetMm) && targetMm >= 0.5 && Math.abs(targetMm - lastAppliedMm) > 0.005) {
         await applyDimEditValue(rec, targetMm);
-      } else if (!Number.isFinite(targetMm) && Math.abs(lastAppliedMm - startMm) > 1e-6) {
-        // keep wheel result if typed text is invalid
       }
     } else if (Math.abs(lastAppliedMm - startMm) > 1e-6) {
       await applyDimEditValue(rec, startMm); // Escape reverts wheel changes too
@@ -8707,6 +8728,11 @@ async function applyPushPull() {
 async function applyPushPullInner() {
   const distMm = parseLenMm(ppDistInput.value);
   const activeDrag = ppDrag;
+  if (String(ppDistInput.value || '').trim() && !Number.isFinite(distMm)) {
+    showExprHint(ppDistInput, 'Invalid expression');
+    return false;
+  }
+  clearExprHint(ppDistInput);
   if (activeSketch) {
     if (!ppThroughInput.checked && (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4)) {
       showToast('Enter a non-zero distance', true); return false;
@@ -10948,7 +10974,7 @@ function renderInspector() {
                 <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
               <div class="step-fields">
-                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="number" step="any" value="${fmtLen(st.distance)}"/></div>
+                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="text" inputmode="decimal" value="${fmtLen(st.distance)}"/></div>
               </div>
             </div>`;
         } else if (st.kind === 'sketch_extrude') {
@@ -10960,7 +10986,7 @@ function renderInspector() {
                 <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
               <div class="step-fields">
-                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="number" step="any" value="${fmtLen(st.distance)}" ${st.through ? 'disabled' : ''}/></div>
+                <div class="dim-field"><label>Dist (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="distance" type="text" inputmode="decimal" value="${fmtLen(st.distance)}" ${st.through ? 'disabled' : ''}/></div>
               </div>
             </div>`;
         } else if (st.kind === 'transform') {
@@ -10980,8 +11006,8 @@ function renderInspector() {
                 <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
               <div class="step-fields">
-                <div class="dim-field"><label>Dia (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="diameter" type="number" step="any" value="${fmtLen(st.diameter)}"/></div>
-                <div class="dim-field"><label>${st.through ? 'Through' : `Depth (${u})`}</label><input class="dim-input step-inp" data-step="${st.id}" data-field="depth" type="number" step="any" value="${fmtLen(st.depth)}" ${st.through ? 'disabled' : ''}/></div>
+                <div class="dim-field"><label>Dia (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="diameter" type="text" inputmode="decimal" value="${fmtLen(st.diameter)}"/></div>
+                <div class="dim-field"><label>${st.through ? 'Through' : `Depth (${u})`}</label><input class="dim-input step-inp" data-step="${st.id}" data-field="depth" type="text" inputmode="decimal" value="${fmtLen(st.depth)}" ${st.through ? 'disabled' : ''}/></div>
               </div>
             </div>`;
         } else if (st.kind === 'shell') {
@@ -11000,8 +11026,8 @@ function renderInspector() {
                 <button class="step-del" data-del-step="${st.id}" title="Delete step">×</button>
               </div>
               <div class="step-fields">
-                <div class="dim-field"><label>W (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="width" type="number" step="any" value="${fmtLen(st.width)}"/></div>
-                <div class="dim-field"><label>H (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="height" type="number" step="any" value="${fmtLen(st.height)}"/></div>
+                <div class="dim-field"><label>W (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="width" type="text" inputmode="decimal" value="${fmtLen(st.width)}"/></div>
+                <div class="dim-field"><label>H (${u})</label><input class="dim-input step-inp" data-step="${st.id}" data-field="height" type="text" inputmode="decimal" value="${fmtLen(st.height)}"/></div>
               </div>
             </div>`;
         } else {
@@ -11075,13 +11101,21 @@ function renderInspector() {
   wireDimsSummary(part);
 
   inspectorEl.querySelectorAll('.step-inp').forEach(inp => {
-    inp.addEventListener('change', () => {
-      const v = fromDisplay(parseFloat(inp.value));
-      if (Number.isNaN(v)) return;
+    inp.type = 'text';
+    inp.inputMode = 'decimal';
+    const applyStep = () => {
+      const v = parseLenMm(inp.value);
+      if (!Number.isFinite(v)) { showExprHint(inp, 'Invalid expression'); return; }
+      clearExprHint(inp);
       apiCall(`/api/parts/${part.id}/steps/${inp.dataset.step}`, {
         method: 'PATCH',
         body: { [inp.dataset.field]: v },
       });
+    };
+    inp.addEventListener('change', applyStep);
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); applyStep(); }
+      else if (e.key === 'Escape') { e.preventDefault(); inp.value = inp.dataset.exprOrig ?? inp.value; clearExprHint(inp); inp.blur(); }
     });
   });
   inspectorEl.querySelectorAll('[data-del-step]').forEach(btn => {
@@ -11109,25 +11143,25 @@ function dimsFieldsHtml(part) {
   if (part.base.kind === 'box') {
     return `
       <div class="dim-grid cols-3">
-        <div class="dim-field"><label>Width (X)</label><input class="dim-input" data-dim="width" type="number" step="any" value="${fmtLen(part.base.width)}"/></div>
-        <div class="dim-field"><label>Depth (Y)</label><input class="dim-input" data-dim="depth" type="number" step="any" value="${fmtLen(part.base.depth)}"/></div>
-        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="number" step="any" value="${fmtLen(part.base.height)}"/></div>
+        <div class="dim-field"><label>Width (X)</label><input class="dim-input" data-dim="width" type="text" inputmode="decimal" value="${fmtLen(part.base.width)}"/></div>
+        <div class="dim-field"><label>Depth (Y)</label><input class="dim-input" data-dim="depth" type="text" inputmode="decimal" value="${fmtLen(part.base.depth)}"/></div>
+        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="text" inputmode="decimal" value="${fmtLen(part.base.height)}"/></div>
       </div>
       <div class="dim-grid cols-3" style="margin-top:8px">
-        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="number" step="any" value="${fmtLen(part.base.origin[0])}"/></div>
-        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="number" step="any" value="${fmtLen(part.base.origin[1])}"/></div>
-        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
+        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[0])}"/></div>
+        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[1])}"/></div>
+        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[2])}"/></div>
       </div>`;
   }
   return `
       <div class="dim-grid">
-        <div class="dim-field"><label>Diameter</label><input class="dim-input" data-dim="diameter" type="number" step="any" value="${fmtLen(part.base.diameter)}"/></div>
-        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="number" step="any" value="${fmtLen(part.base.height)}"/></div>
+        <div class="dim-field"><label>Diameter</label><input class="dim-input" data-dim="diameter" type="text" inputmode="decimal" value="${fmtLen(part.base.diameter)}"/></div>
+        <div class="dim-field"><label>Height (Z)</label><input class="dim-input" data-dim="height" type="text" inputmode="decimal" value="${fmtLen(part.base.height)}"/></div>
       </div>
       <div class="dim-grid cols-3" style="margin-top:8px">
-        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="number" step="any" value="${fmtLen(part.base.origin[0])}"/></div>
-        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="number" step="any" value="${fmtLen(part.base.origin[1])}"/></div>
-        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="number" step="any" value="${fmtLen(part.base.origin[2])}"/></div>
+        <div class="dim-field"><label>Origin X</label><input class="dim-input" data-dim="ox" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[0])}"/></div>
+        <div class="dim-field"><label>Origin Y</label><input class="dim-input" data-dim="oy" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[1])}"/></div>
+        <div class="dim-field"><label>Origin Z</label><input class="dim-input" data-dim="oz" type="text" inputmode="decimal" value="${fmtLen(part.base.origin[2])}"/></div>
       </div>`;
 }
 
@@ -11141,15 +11175,21 @@ function makeDimsCommit(partId) {
     const dimRoot = dimsPopover.pop || inspectorEl;
     const cur = appState.parts.find(p => p.id === partId);
     if (!cur) return;
-    const getVal = (k) => fromDisplay(parseFloat(dimRoot.querySelector(`[data-dim="${k}"]`)?.value));
+    const getVal = (k) => parseLenMm(dimRoot.querySelector(`[data-dim="${k}"]`)?.value);
     const ox = getVal('ox'), oy = getVal('oy'), oz = getVal('oz');
     if (cur.base.kind === 'box') {
       const width = getVal('width'), depth = getVal('depth'), height = getVal('height');
-      if ([width, depth, height, ox, oy, oz].some(Number.isNaN)) return;
+      if ([width, depth, height, ox, oy, oz].some(v => !Number.isFinite(v))) {
+        dimRoot.querySelectorAll('[data-dim]').forEach(inp => { if (!Number.isFinite(parseLenMm(inp.value))) showExprHint(inp, 'Invalid expression'); });
+        return;
+      }
       apiCall(`/api/parts/${cur.id}`, { method: 'PATCH', body: { base: { kind: 'box', width, depth, height, origin: [ox, oy, oz] } } });
     } else if (cur.base.kind === 'cylinder') {
       const diameter = getVal('diameter'), height = getVal('height');
-      if ([diameter, height, ox, oy, oz].some(Number.isNaN)) return;
+      if ([diameter, height, ox, oy, oz].some(v => !Number.isFinite(v))) {
+        dimRoot.querySelectorAll('[data-dim]').forEach(inp => { if (!Number.isFinite(parseLenMm(inp.value))) showExprHint(inp, 'Invalid expression'); });
+        return;
+      }
       apiCall(`/api/parts/${cur.id}`, { method: 'PATCH', body: { base: { kind: 'cylinder', diameter, height, origin: [ox, oy, oz] } } });
     }
   };
@@ -11159,8 +11199,11 @@ function wireDimsPopoverInputs(pop) {
   const commit = makeDimsCommit(dimsPopover.partId);
   pop.querySelectorAll('[data-dim]').forEach(inp => {
     inp.addEventListener('change', commit);
+    inp.type = 'text';
+    inp.inputMode = 'decimal';
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); inp.value = inp.dataset.exprOrig ?? inp.value; clearExprHint(inp); }
     });
   });
 }
@@ -11851,7 +11894,17 @@ async function commitVcbBuffer() {
   const raw = vcbBuffer.trim();
   vcbBuffer = '';
   updateVcbPill();
+  vcbPillEl.classList.remove('expr-invalid');
   if (!raw) return;
+  const looksMath = /[+\-*/^()]/.test(raw) || /[a-zA-Z]/.test(raw);
+  if (looksMath && !Number.isFinite(parseLenMm(raw)) && !Number.isFinite(parseNumberExpr(raw)) && !/^\d+\s*[sS]$/.test(raw) && !raw.includes(',')) {
+    vcbBuffer = raw;
+    updateVcbPill();
+    vcbPillEl.classList.add('expr-invalid');
+    vcbPillEl.textContent = `Invalid: ${raw}`;
+    showToast('Invalid expression', true);
+    return;
+  }
 
   if (typeof handleV013Vcb === 'function' && await handleV013Vcb(raw)) return;
 
@@ -11909,8 +11962,12 @@ async function commitVcbBuffer() {
   }
 
   if (rotState && rotState.phase === 'angle') {
-    const deg = parseFloat(raw);
+    const deg = parseNumberExpr(raw);
     if (Number.isFinite(deg)) await commitRotate(deg);
+    else {
+      vcbPillEl.classList.add('expr-invalid');
+      showToast('Invalid expression', true);
+    }
     return;
   }
 
@@ -11949,7 +12006,7 @@ document.addEventListener('keydown', (e) => {
 
   const vcbActive = drawState || activeSketch || (activeTool === 'push_pull' && selectedFace) || moveState || (rotState && rotState.phase === 'angle') || (tapeState && tapeState.kind === 'guide') || (!tapeState && lastPlacedGuide) || (typeof isV013VcbActive === 'function' && isV013VcbActive());
   if (vcbActive) {
-    if (/^[0-9.,\-"'xXsSiImMnN/]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
+    if (/^[0-9.,\-"'xXsSiImMnN/+\-*/()^ a-zA-Z]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
       vcbBuffer += e.key;
       updateVcbPill();
       if (circleSizingActive()) circleApplyTypedLive();
@@ -13550,8 +13607,13 @@ document.querySelectorAll('#hud-arc [data-arcmode]').forEach(b => {
   b.onclick = () => { arcMode = b.dataset.arcmode; arcState = null; clearGroup(toolPreviewGroup); syncArcHudUi(); };
 });
 document.getElementById('arc-segs')?.addEventListener('change', (e) => {
-  const n = parseInt(e.target.value, 10);
+  const n = Math.round(parseNumberExpr(e.target.value));
   if (n >= 4 && n <= 128) arcSegments = n;
+  else showExprHint(e.target, 'Invalid expression');
+});
+document.getElementById('arc-segs')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); e.target.dispatchEvent(new Event('change')); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.target.value = e.target.dataset.exprOrig ?? e.target.value; clearExprHint(e.target); }
 });
 document.getElementById('arc-close')?.addEventListener('click', () => setTool('select'));
 
@@ -13756,8 +13818,14 @@ document.getElementById('fc-clear')?.addEventListener('click', () => {
 async function applyFilletOrChamfer() {
   const pid = fcState.partId || selectedPartId || appState?.parts?.[0]?.id;
   if (!pid) { showToast('Select a part or click edge(s) first', true); return false; }
-  const valMm = parseLenMm(document.getElementById('fc-val')?.value || '');
-  if (!Number.isFinite(valMm) || valMm <= 1e-3) { showToast('Enter a positive radius/distance', true); return false; }
+  const fcInp = document.getElementById('fc-val');
+  const valMm = parseLenMm(fcInp?.value || '');
+  if (!Number.isFinite(valMm) || valMm <= 1e-3) {
+    if (fcInp && String(fcInp.value || '').trim() && !Number.isFinite(valMm)) showExprHint(fcInp, 'Invalid expression');
+    else showToast('Enter a positive radius/distance', true);
+    return false;
+  }
+  if (fcInp) clearExprHint(fcInp);
   if (!fcState.allEdges && fcState.edges.length === 0) { showToast('Click one or more edges, or click All Edges', true); return false; }
   const ep = fcState.mode === 'fillet' ? '/api/parts/' + pid + '/fillet' : '/api/parts/' + pid + '/chamfer';
   const body = fcState.mode === 'fillet'
@@ -15758,6 +15826,9 @@ window.ChipCAD = {
   showToast: (msg, err = false) => showToast(msg, err),
   fmtLen: (mm) => fmtLenUnit(mm),
   parseLenMm: (s) => parseLenMm(s),
+  parseNumberExpr: (s) => parseNumberExpr(s),
+  getParamVars: () => currentParamVars(),
+  sampleSketchOutlineUV: (sk) => sampleSketchOutlineUV(sk),
   refreshSketches: () => { renderDrawnSketches(); if (activeSketch) renderSketchShape(activeSketch); },
   projectToScreen: (pt) => projectToScreen(new THREE.Vector3(pt[0], pt[1], pt[2])),
   addConstructionGuide: (origin, dir, label) => {
@@ -16064,6 +16135,7 @@ window.addEventListener('keydown', (e) => {
 
 // Initialize v0.1.4 toolbar and controllers
 v014Ctrl = initV014(window.ChipCAD);
+installExprInputs({ getUnits: () => prefs.units, getVars: () => currentParamVars() });
 initToolbar();
 syncActiveToolInToolbar(activeTool);
 

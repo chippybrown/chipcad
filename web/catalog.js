@@ -1406,8 +1406,8 @@
       const dEl = viewEl.querySelector('#vz-custom-d');
       const lEl = viewEl.querySelector('#vz-custom-l');
       const base = Object.assign({}, sub.sizes[visSize || 0] || {});
-      const d = dEl ? parseFloat(dEl.value) : NaN;
-      const l = lEl ? parseFloat(lEl.value) : NaN;
+      const d = dEl ? (window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(dEl.value) : parseFloat(dEl.value)) : NaN;
+      const l = lEl ? (window.ChipCAD?.parseLenMm ? window.ChipCAD.parseLenMm(lEl.value) : parseFloat(lEl.value)) : NaN;
       const unit = (viewEl.querySelector('#vz-custom-unit') || {}).value || 'mm';
       const k = unit === 'in' ? 25.4 : 1;
       if (isFinite(d) && d > 0) { base.d = d * k; base.label = 'Custom Ø' + d + (unit === 'in' ? '"' : ' mm'); }
@@ -1418,8 +1418,8 @@
     function drawSpec(cat, sub) {
       if (visSize == null || visSize >= sub.sizes.length) visSize = Math.min(2, sub.sizes.length - 1);
       const custom = [];
-      if (sub.dims === 'dl' || sub.dims === 'd') custom.push('<label>Diameter <input id="vz-custom-d" type="number" step="any" min="0" placeholder="e.g. 6" /></label>');
-      if (sub.dims === 'dl' || sub.dims === 'L') custom.push('<label>Length <input id="vz-custom-l" type="number" step="any" min="0" placeholder="e.g. 25" /></label>');
+      if (sub.dims === 'dl' || sub.dims === 'd') custom.push('<label>Diameter <input id="vz-custom-d" type="text" inputmode="decimal" min="0" placeholder="e.g. 6" /></label>');
+      if (sub.dims === 'dl' || sub.dims === 'L') custom.push('<label>Length <input id="vz-custom-l" type="text" inputmode="decimal" min="0" placeholder="e.g. 25" /></label>');
       if (custom.length) custom.push('<select id="vz-custom-unit" class="vz-unit"><option value="mm">mm</option><option value="in">inch</option></select>');
       const mcQ = sub.mc || sub.name;
       viewEl.innerHTML =
