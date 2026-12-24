@@ -19,13 +19,38 @@
           0.0
         ]
       },
-      "steps": []
+      "steps": [],
+      "replica_group": "replica_8",
+      "replica_pose": {
+        "r": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "t": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
     },
     {
       "id": "part_5",
       "name": "Right Side",
       "visible": true,
-      "color": "#e07a5f",
+      "color": "#4f86c6",
       "material": null,
       "history_enabled": true,
       "base": {
@@ -50,10 +75,35 @@
           "rotate_axis": null,
           "rotate_angle_deg": 0.0
         }
-      ]
+      ],
+      "replica_group": "replica_8",
+      "replica_pose": {
+        "r": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "t": [
+          997.9913999999999,
+          0.0,
+          0.0
+        ]
+      }
     },
     {
-      "id": "part_9",
+      "id": "part_10",
       "name": "Bottom",
       "visible": true,
       "color": "#5fa777",
@@ -73,7 +123,7 @@
       "steps": [
         {
           "kind": "transform",
-          "id": "op_12",
+          "id": "op_13",
           "dx": 0.0,
           "dy": 0.0,
           "dz": 114.3,
@@ -84,7 +134,7 @@
       ]
     },
     {
-      "id": "part_15",
+      "id": "part_16",
       "name": "Toe Kick",
       "visible": true,
       "color": "#d4a24c",
@@ -104,7 +154,7 @@
       "steps": [
         {
           "kind": "transform",
-          "id": "op_18",
+          "id": "op_19",
           "dx": 0.0,
           "dy": 76.19999999999999,
           "dz": 0.0,
@@ -115,7 +165,7 @@
       ]
     },
     {
-      "id": "part_21",
+      "id": "part_22",
       "name": "Front Stretcher",
       "visible": true,
       "color": "#8e7cc3",
@@ -135,7 +185,7 @@
       "steps": [
         {
           "kind": "transform",
-          "id": "op_24",
+          "id": "op_25",
           "dx": 0.0,
           "dy": 0.0,
           "dz": 858.2913999999998,
@@ -146,7 +196,7 @@
       ]
     },
     {
-      "id": "part_27",
+      "id": "part_28",
       "name": "Back Stretcher",
       "visible": true,
       "color": "#4ea8a8",
@@ -159,14 +209,14 @@
         "height": 18.0,
         "origin": [
           18.0,
-          521.506100125028,
+          521.8348215620043,
           0.0
         ]
       },
       "steps": [
         {
           "kind": "transform",
-          "id": "op_30",
+          "id": "op_31",
           "dx": 0.0,
           "dy": 0.0,
           "dz": 858.2913999999998,
@@ -177,7 +227,7 @@
       ]
     },
     {
-      "id": "part_33",
+      "id": "part_34",
       "name": "Back",
       "visible": true,
       "color": "#c96b8b",
@@ -197,7 +247,7 @@
       "steps": [
         {
           "kind": "transform",
-          "id": "op_36",
+          "id": "op_37",
           "dx": 0.0,
           "dy": 603.6056,
           "dz": 0.0,
@@ -208,7 +258,7 @@
       ]
     },
     {
-      "id": "part_39",
+      "id": "part_40",
       "name": "Shelf",
       "visible": true,
       "color": "#7a8fa6",
@@ -228,7 +278,7 @@
       "steps": [
         {
           "kind": "transform",
-          "id": "op_42",
+          "id": "op_43",
           "dx": 0.0,
           "dy": 0.0,
           "dz": 457.2,
@@ -239,7 +289,7 @@
       ]
     },
     {
-      "id": "part_45",
+      "id": "part_46",
       "name": "Left Stile",
       "visible": true,
       "color": "#4f86c6",
@@ -259,7 +309,7 @@
       "steps": []
     },
     {
-      "id": "part_49",
+      "id": "part_50",
       "name": "Right Stile",
       "visible": true,
       "color": "#e07a5f",
@@ -279,7 +329,7 @@
       "steps": []
     },
     {
-      "id": "part_53",
+      "id": "part_54",
       "name": "Bottom Rail",
       "visible": true,
       "color": "#5fa777",
@@ -299,7 +349,7 @@
       "steps": []
     },
     {
-      "id": "part_57",
+      "id": "part_58",
       "name": "Top Rail",
       "visible": true,
       "color": "#d4a24c",
@@ -319,7 +369,7 @@
       "steps": [
         {
           "kind": "transform",
-          "id": "op_60",
+          "id": "op_61",
           "dx": 0.0,
           "dy": 0.0,
           "dz": -20.0914,
@@ -330,7 +380,7 @@
       ]
     }
   ],
-  "next_id": 62,
+  "next_id": 63,
   "scene_meta": {
     "guides": [],
     "layers": {
@@ -338,18 +388,18 @@
       "assign": {
         "faces": {},
         "parts": {
-          "part_15": "layer_default",
+          "part_10": "layer_default",
+          "part_16": "layer_default",
           "part_2": "layer_default",
-          "part_21": "layer_default",
-          "part_27": "layer_default",
-          "part_33": "layer_default",
-          "part_39": "layer_default",
-          "part_45": "layer_default",
-          "part_49": "layer_default",
+          "part_22": "layer_default",
+          "part_28": "layer_default",
+          "part_34": "layer_default",
+          "part_40": "layer_default",
+          "part_46": "layer_default",
           "part_5": "layer_default",
-          "part_53": "layer_default",
-          "part_57": "layer_default",
-          "part_9": "layer_default"
+          "part_50": "layer_default",
+          "part_54": "layer_default",
+          "part_58": "layer_default"
         },
         "subparts": {}
       },
@@ -475,7 +525,7 @@
       "part_id": "part_5"
     },
     {
-      "id": "hist_8",
+      "id": "hist_9",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Endpoint",
@@ -533,7 +583,7 @@
       }
     },
     {
-      "id": "hist_10",
+      "id": "hist_11",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -541,10 +591,10 @@
         "distance": 18.0,
         "mode": "new"
       },
-      "part_id": "part_9"
+      "part_id": "part_10"
     },
     {
-      "id": "hist_11",
+      "id": "hist_12",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.709\" · From Point · On Red Axis",
@@ -554,7 +604,7 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9"
+          "part_10"
         ],
         "placedDims": [],
         "sketches": [],
@@ -569,7 +619,7 @@
       }
     },
     {
-      "id": "hist_13",
+      "id": "hist_14",
       "tool": "move",
       "kind": "transform",
       "label": "Move",
@@ -580,10 +630,10 @@
         "dz": 114.3,
         "rotate": null
       },
-      "part_id": "part_9"
+      "part_id": "part_10"
     },
     {
-      "id": "hist_14",
+      "id": "hist_15",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Endpoint",
@@ -593,7 +643,7 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9"
+          "part_10"
         ],
         "placedDims": [],
         "sketches": [
@@ -642,7 +692,7 @@
       }
     },
     {
-      "id": "hist_16",
+      "id": "hist_17",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -650,10 +700,10 @@
         "distance": 18.0,
         "mode": "new"
       },
-      "part_id": "part_15"
+      "part_id": "part_16"
     },
     {
-      "id": "hist_17",
+      "id": "hist_18",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.709\" · Ground",
@@ -663,8 +713,8 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15"
+          "part_10",
+          "part_16"
         ],
         "placedDims": [],
         "sketches": [],
@@ -679,7 +729,7 @@
       }
     },
     {
-      "id": "hist_19",
+      "id": "hist_20",
       "tool": "move",
       "kind": "transform",
       "label": "Move",
@@ -690,10 +740,10 @@
         "dz": 0.0,
         "rotate": null
       },
-      "part_id": "part_15"
+      "part_id": "part_16"
     },
     {
-      "id": "hist_20",
+      "id": "hist_21",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Endpoint",
@@ -703,8 +753,8 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15"
+          "part_10",
+          "part_16"
         ],
         "placedDims": [],
         "sketches": [
@@ -753,7 +803,7 @@
       }
     },
     {
-      "id": "hist_22",
+      "id": "hist_23",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -761,10 +811,10 @@
         "distance": 18.0,
         "mode": "new"
       },
-      "part_id": "part_21"
+      "part_id": "part_22"
     },
     {
-      "id": "hist_23",
+      "id": "hist_24",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.709\" · Midpoint",
@@ -774,9 +824,9 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21"
+          "part_10",
+          "part_16",
+          "part_22"
         ],
         "placedDims": [],
         "sketches": [],
@@ -784,14 +834,14 @@
           "axis": null,
           "kind": "midpoint",
           "label": "Midpoint",
-          "partId": "part_15"
+          "partId": "part_16"
         },
         "snapLabel": "Midpoint",
         "tool": "push_pull"
       }
     },
     {
-      "id": "hist_25",
+      "id": "hist_26",
       "tool": "move",
       "kind": "transform",
       "label": "Move",
@@ -802,10 +852,10 @@
         "dz": 858.2913999999998,
         "rotate": null
       },
-      "part_id": "part_21"
+      "part_id": "part_22"
     },
     {
-      "id": "hist_26",
+      "id": "hist_27",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · From Point · On Green Axis",
@@ -815,9 +865,9 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21"
+          "part_10",
+          "part_16",
+          "part_22"
         ],
         "placedDims": [],
         "sketches": [
@@ -851,8 +901,8 @@
               1,
               0
             ],
-            "vMax": 623.106100125028,
-            "vMin": 521.506100125028
+            "vMax": 623.4348215620043,
+            "vMin": 521.8348215620043
           }
         ],
         "snap": {
@@ -866,7 +916,7 @@
       }
     },
     {
-      "id": "hist_28",
+      "id": "hist_29",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -874,10 +924,10 @@
         "distance": 18.0,
         "mode": "new"
       },
-      "part_id": "part_27"
+      "part_id": "part_28"
     },
     {
-      "id": "hist_29",
+      "id": "hist_30",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.709\" · On Face",
@@ -887,10 +937,10 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28"
         ],
         "placedDims": [],
         "sketches": [],
@@ -898,14 +948,14 @@
           "axis": null,
           "kind": "face",
           "label": "On Face",
-          "partId": "part_9"
+          "partId": "part_10"
         },
         "snapLabel": "On Face",
         "tool": "push_pull"
       }
     },
     {
-      "id": "hist_31",
+      "id": "hist_32",
       "tool": "move",
       "kind": "transform",
       "label": "Move",
@@ -916,10 +966,10 @@
         "dz": 858.2913999999998,
         "rotate": null
       },
-      "part_id": "part_27"
+      "part_id": "part_28"
     },
     {
-      "id": "hist_32",
+      "id": "hist_33",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Endpoint",
@@ -929,10 +979,10 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28"
         ],
         "placedDims": [],
         "sketches": [
@@ -974,14 +1024,14 @@
           "axis": null,
           "kind": "endpoint",
           "label": "Endpoint",
-          "partId": "part_9"
+          "partId": "part_10"
         },
         "snapLabel": "Endpoint",
         "tool": "rect"
       }
     },
     {
-      "id": "hist_34",
+      "id": "hist_35",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -989,10 +1039,10 @@
         "distance": 6.0,
         "mode": "new"
       },
-      "part_id": "part_33"
+      "part_id": "part_34"
     },
     {
-      "id": "hist_35",
+      "id": "hist_36",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.236\" · From Point · On Green Axis",
@@ -1002,11 +1052,11 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34"
         ],
         "placedDims": [],
         "sketches": [],
@@ -1014,14 +1064,14 @@
           "axis": "y",
           "kind": "from_point",
           "label": "From Point · On Green Axis",
-          "partId": "part_9"
+          "partId": "part_10"
         },
         "snapLabel": "From Point · On Green Axis",
         "tool": "push_pull"
       }
     },
     {
-      "id": "hist_37",
+      "id": "hist_38",
       "tool": "move",
       "kind": "transform",
       "label": "Move",
@@ -1032,10 +1082,10 @@
         "dz": 0.0,
         "rotate": null
       },
-      "part_id": "part_33"
+      "part_id": "part_34"
     },
     {
-      "id": "hist_38",
+      "id": "hist_39",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Endpoint",
@@ -1045,11 +1095,11 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34"
         ],
         "placedDims": [],
         "sketches": [
@@ -1098,7 +1148,7 @@
       }
     },
     {
-      "id": "hist_40",
+      "id": "hist_41",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -1106,10 +1156,10 @@
         "distance": 18.0,
         "mode": "new"
       },
-      "part_id": "part_39"
+      "part_id": "part_40"
     },
     {
-      "id": "hist_41",
+      "id": "hist_42",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.709\" · On Face",
@@ -1119,12 +1169,12 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40"
         ],
         "placedDims": [],
         "sketches": [],
@@ -1132,14 +1182,14 @@
           "axis": null,
           "kind": "face",
           "label": "On Face",
-          "partId": "part_9"
+          "partId": "part_10"
         },
         "snapLabel": "On Face",
         "tool": "push_pull"
       }
     },
     {
-      "id": "hist_43",
+      "id": "hist_44",
       "tool": "move",
       "kind": "transform",
       "label": "Move",
@@ -1150,10 +1200,10 @@
         "dz": 457.2,
         "rotate": null
       },
-      "part_id": "part_39"
+      "part_id": "part_40"
     },
     {
-      "id": "hist_44",
+      "id": "hist_45",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Origin",
@@ -1163,12 +1213,12 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40"
         ],
         "placedDims": [],
         "sketches": [
@@ -1217,7 +1267,7 @@
       }
     },
     {
-      "id": "hist_46",
+      "id": "hist_47",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -1225,10 +1275,10 @@
         "distance": 19.049999999999997,
         "mode": "new"
       },
-      "part_id": "part_45"
+      "part_id": "part_46"
     },
     {
-      "id": "hist_47",
+      "id": "hist_48",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.75\" · Endpoint",
@@ -1238,13 +1288,13 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39",
-          "part_45"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40",
+          "part_46"
         ],
         "placedDims": [],
         "sketches": [],
@@ -1252,14 +1302,14 @@
           "axis": null,
           "kind": "endpoint",
           "label": "Endpoint",
-          "partId": "part_39"
+          "partId": "part_40"
         },
         "snapLabel": "Endpoint",
         "tool": "push_pull"
       }
     },
     {
-      "id": "hist_48",
+      "id": "hist_49",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Endpoint",
@@ -1269,13 +1319,13 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39",
-          "part_45"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40",
+          "part_46"
         ],
         "placedDims": [],
         "sketches": [
@@ -1324,7 +1374,7 @@
       }
     },
     {
-      "id": "hist_50",
+      "id": "hist_51",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -1332,10 +1382,10 @@
         "distance": 19.049999999999997,
         "mode": "new"
       },
-      "part_id": "part_49"
+      "part_id": "part_50"
     },
     {
-      "id": "hist_51",
+      "id": "hist_52",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.75\" · Endpoint",
@@ -1345,14 +1395,14 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39",
-          "part_45",
-          "part_49"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40",
+          "part_46",
+          "part_50"
         ],
         "placedDims": [],
         "sketches": [],
@@ -1360,14 +1410,14 @@
           "axis": null,
           "kind": "endpoint",
           "label": "Endpoint",
-          "partId": "part_39"
+          "partId": "part_40"
         },
         "snapLabel": "Endpoint",
         "tool": "push_pull"
       }
     },
     {
-      "id": "hist_52",
+      "id": "hist_53",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Endpoint",
@@ -1377,14 +1427,14 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39",
-          "part_45",
-          "part_49"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40",
+          "part_46",
+          "part_50"
         ],
         "placedDims": [],
         "sketches": [
@@ -1426,14 +1476,14 @@
           "axis": null,
           "kind": "endpoint",
           "label": "Endpoint",
-          "partId": "part_9"
+          "partId": "part_10"
         },
         "snapLabel": "Endpoint",
         "tool": "rect"
       }
     },
     {
-      "id": "hist_54",
+      "id": "hist_55",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -1441,10 +1491,10 @@
         "distance": 19.049999999999997,
         "mode": "new"
       },
-      "part_id": "part_53"
+      "part_id": "part_54"
     },
     {
-      "id": "hist_55",
+      "id": "hist_56",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.75\" · Midpoint",
@@ -1454,15 +1504,15 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39",
-          "part_45",
-          "part_49",
-          "part_53"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40",
+          "part_46",
+          "part_50",
+          "part_54"
         ],
         "placedDims": [],
         "sketches": [],
@@ -1470,14 +1520,14 @@
           "axis": null,
           "kind": "midpoint",
           "label": "Midpoint",
-          "partId": "part_9"
+          "partId": "part_10"
         },
         "snapLabel": "Midpoint",
         "tool": "push_pull"
       }
     },
     {
-      "id": "hist_56",
+      "id": "hist_57",
       "tool": "rect",
       "kind": "client",
       "label": "Rectangle · Endpoint",
@@ -1487,15 +1537,15 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39",
-          "part_45",
-          "part_49",
-          "part_53"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40",
+          "part_46",
+          "part_50",
+          "part_54"
         ],
         "placedDims": [],
         "sketches": [
@@ -1537,14 +1587,14 @@
           "axis": null,
           "kind": "endpoint",
           "label": "Endpoint",
-          "partId": "part_21"
+          "partId": "part_22"
         },
         "snapLabel": "Endpoint",
         "tool": "rect"
       }
     },
     {
-      "id": "hist_58",
+      "id": "hist_59",
       "tool": "push_pull",
       "kind": "sketch_extrude",
       "label": "Sketch Extrude",
@@ -1552,10 +1602,10 @@
         "distance": 19.049999999999997,
         "mode": "new"
       },
-      "part_id": "part_57"
+      "part_id": "part_58"
     },
     {
-      "id": "hist_59",
+      "id": "hist_60",
       "tool": "push_pull",
       "kind": "client",
       "label": "Push/Pull 0.75\" · Midpoint",
@@ -1565,16 +1615,16 @@
         "partIds": [
           "part_2",
           "part_5",
-          "part_9",
-          "part_15",
-          "part_21",
-          "part_27",
-          "part_33",
-          "part_39",
-          "part_45",
-          "part_49",
-          "part_53",
-          "part_57"
+          "part_10",
+          "part_16",
+          "part_22",
+          "part_28",
+          "part_34",
+          "part_40",
+          "part_46",
+          "part_50",
+          "part_54",
+          "part_58"
         ],
         "placedDims": [],
         "sketches": [],
@@ -1582,14 +1632,14 @@
           "axis": null,
           "kind": "midpoint",
           "label": "Midpoint",
-          "partId": "part_21"
+          "partId": "part_22"
         },
         "snapLabel": "Midpoint",
         "tool": "push_pull"
       }
     },
     {
-      "id": "hist_61",
+      "id": "hist_62",
       "tool": "move",
       "kind": "transform",
       "label": "Move",
@@ -1600,7 +1650,7 @@
         "dz": -20.0914,
         "rotate": null
       },
-      "part_id": "part_57"
+      "part_id": "part_58"
     }
   ],
   "sketches": []

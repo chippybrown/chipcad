@@ -237,7 +237,13 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let fname = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
     let tmp = parent.join(format!(".{fname}.saving"));
-    let res = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, target));
+    let res = fs::write(&tmp, bytes).and_then(|_| {
+        // Windows rename fails when the destination already exists; replace it.
+        if cfg!(windows) && target.exists() {
+            fs::remove_file(target)?;
+        }
+        fs::rename(&tmp, target)
+    });
     if let Err(e) = res {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Could not save {}: {e}", target.display()));
@@ -530,6 +536,10 @@ fn native_file_dialog(save: bool, default_name: &str, initial: &Path) -> Result<
             .args(["-NoProfile", "-STA", "-Command", &script])
             .output()
             .map_err(|e| format!("Could not open file dialog: {e}"))?;
+        if !o.status.success() {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            return Err(if err.is_empty() { "Could not open file dialog".into() } else { err });
+        }
         let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
         return Ok(if s.is_empty() { None } else { Some(s) });
     }

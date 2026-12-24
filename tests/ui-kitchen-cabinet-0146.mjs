@@ -288,16 +288,26 @@ async function main() {
   await page.screenshot({ path: path.join(ART, 'kitchen-cabinet-0146.png') });
 
   await page.keyboard.press('Control+Shift+S');
-  await page.waitForTimeout(400);
-  const folder = page.locator('#cc-save-folder');
-  if (await folder.count()) {
-    await folder.fill(path.dirname(OUT));
-    await page.locator('#cc-save-name').fill('kitchen-cabinet-ui-v1-0.1.46.chipcad');
-    await page.locator('.cc-saveas-modal [data-act="ok"]').click();
-    await page.waitForTimeout(600);
-  }
+  await page.waitForSelector('#cc-save-folder', { timeout: 8000 });
+  await shot(page, '10-save-dialog.png');
+  await page.locator('#cc-save-folder').fill(path.dirname(OUT));
+  await page.locator('#cc-save-name').fill(path.basename(OUT));
+  await page.locator('.cc-saveas-modal [data-act="ok"]').click();
+  await page.waitForTimeout(700);
   const saved = fs.existsSync(OUT) && fs.statSync(OUT).mtimeMs >= started;
   record('cabinet saved from the UI', saved, saved ? OUT : 'save did not write a new file');
+
+  await newProject(page);
+  await page.keyboard.press('Control+O');
+  await page.waitForSelector('#cc-open-path', { timeout: 8000 });
+  await page.locator('#cc-open-path').fill(OUT);
+  await page.locator('.cc-open-modal [data-act="openpath"]').click();
+  await page.waitForTimeout(800);
+  st = await state(page);
+  const reopened = (st.parts || []).map((p) => p.name);
+  record('reopened cabinet keeps all 12 named Parts', wanted.every((n) => reopened.includes(n)) && reopened.length === 12, reopened.join(','));
+  await fit(page);
+  await shot(page, '11-reopened.png');
 
   const failed = results.filter((r) => !r.ok);
   console.log(JSON.stringify({ passed: results.length - failed.length, failed: failed.length, failures, results }, null, 2));

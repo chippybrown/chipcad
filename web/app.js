@@ -8987,11 +8987,8 @@ function circleWorldToClient(pt) {
 function circleShowReadout(e) {
   if (!circleSizingActive()) return;
   if (e && Number.isFinite(e.clientX)) circleReadoutXY = { clientX: e.clientX, clientY: e.clientY };
-  if (!circleReadoutXY) {
-    const c = drawState.planeOrigin.clone().addScaledVector(drawState.uAxis, drawState.u0).addScaledVector(drawState.vAxis, drawState.v0);
-    circleReadoutXY = circleWorldToClient(c);
-  }
-  setDragReadout(circleSizingReadoutText(), circleReadoutXY, 'circle-size');
+  setDragReadout(null);
+  syncHudDimsFromLive();
 }
 function circleRenderSizing() {
   if (!circleSizingActive()) return;
@@ -9122,7 +9119,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       const cu = (drawState.u0 + u1) * 0.5, cv = (drawState.v0 + v1) * 0.5;
       const r = Math.hypot(u1 - drawState.u0, v1 - drawState.v0) * 0.5;
       renderSketchShape({ kind: 'circle', planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal, u: cu, v: cv, radius: r });
-      setDragReadout(`Ø ${fmtLenUnit(r * 2)}`, e);
+      setDragReadout(null);
     } else {
       const pts = drawState.pts || [];
       const preview = pts.concat([[u1, v1]]);
@@ -9170,7 +9167,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
         planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
         uMin: bounds.uMin, uMax: bounds.uMax, vMin: bounds.vMin, vMax: bounds.vMax,
       });
-      setDragReadout(`${fmtLenUnit(size.w)} × ${fmtLenUnit(size.h)}${sqInfo && sqInfo.isSquare ? ' · Square' : ''}`, e);
+      setDragReadout(null);
       syncHudDimsFromLive();
     } else {
       const r = Math.hypot(u1 - drawState.u0, v1 - drawState.v0);
@@ -9179,7 +9176,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
         planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
         u: drawState.u0, v: drawState.v0, radius: r,
       });
-      setDragReadout(`R ${fmtLenUnit(r)} (Ø ${fmtLenUnit(r * 2)})`, e);
+      setDragReadout(null);
       syncHudDimsFromLive();
     }
     return;
@@ -16211,9 +16208,7 @@ function updateLineTypingReadout() {
   const axis = lineState.curAxis || lineState.axisLock || null;
   const closeHint = '';
   const typedHint = vcbBuffer ? ' · Typing: ' + vcbBuffer : '';
-  if (dist > 1e-4 || vcbBuffer) {
-    setDragReadout('Line: ' + fmtLenUnit(dist) + (axis ? ' · ' + MOVE_AXIS_INFO[axis].label : '') + closeHint + typedHint);
-  }
+  setDragReadout(null);
 }
 
 function linePlaneBasis(a, b) {
@@ -16576,7 +16571,7 @@ function handleV013PointerMove(e) {
     const dist = prevWorld ? prevWorld.distanceTo(world) : 0;
     const closeHint = lineState.ptsUV.length >= 3 && world.distanceTo(lineWorldPts(lineState)[0]) < 4 ? ' · Close Loop!' : '';
     const typedHint = vcbBuffer ? ' · Typing: ' + vcbBuffer : '';
-    setDragReadout('Line: ' + fmtLenUnit(dist) + (lineState.curAxis ? ' · ' + MOVE_AXIS_INFO[lineState.curAxis].label : '') + closeHint + typedHint, e);
+    setDragReadout(null);
     applyHudLocksToLive();
     syncHudDimsFromLive();
     return true;
@@ -16595,7 +16590,7 @@ function handleV013PointerMove(e) {
       const p1 = uvToWorld(arcState, uv[0], uv[1], 0.18);
       toolPreviewGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([p0, p1]), new THREE.LineBasicMaterial({ color: 0x0ea5e9, depthTest: false })));
       const d = Math.hypot(uv[0] - arcState.p0[0], uv[1] - arcState.p0[1]);
-      setDragReadout((arcState.mode === 'center' ? 'Arc R: ' : 'Chord: ') + fmtLenUnit(d), e);
+      setDragReadout(null);
     } else if (arcState.phase === 2) {
       let circ = null, badge = '';
       if (arcState.mode === '2pt') {
@@ -16631,7 +16626,7 @@ function handleV013PointerMove(e) {
           pts3.push(uvToWorld(arcState, circ.center[0] + circ.radius * Math.cos(a), circ.center[1] + circ.radius * Math.sin(a), 0.18));
         }
         toolPreviewGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts3), new THREE.LineBasicMaterial({ color: 0x06b6d4, depthTest: false })));
-        setDragReadout(badge, e);
+        setDragReadout(null);
       }
     }
     return true;
@@ -18634,8 +18629,11 @@ const ChipCADFiles = (() => {
       <div class="cc-modal-head"><span class="cc-modal-title">Open Project</span><button type="button" class="cc-modal-x" title="Close (Esc)">✕</button></div>
       <div class="cc-modal-dir" title="${escHtml(dir)}">Projects Folder: <b>${escHtml(dir)}</b> <button type="button" class="cc-link-btn" data-act="settings">Change…</button></div>
       <div class="cc-proj-list">${rows}</div>
+      <label class="cc-field-label" for="cc-open-path">Open a project by full path</label>
+      <input id="cc-open-path" class="sp-path-input" type="text" spellcheck="false" autocomplete="off" placeholder="C:\\Users\\you\\Documents\\cabinet.chipcad.json" />
       <div class="cc-modal-foot">
-        <button type="button" class="tb-btn chip-btn sp-primary" data-act="browsepc" title="Open a ChipCAD project from any folder on this PC">Browse PC…</button>
+        <button type="button" class="tb-btn chip-btn sp-primary" data-act="openpath" title="Open the project at the path above">Open path</button>
+        <button type="button" class="tb-btn chip-btn" data-act="browsepc" title="Open a ChipCAD project from any folder on this PC">Browse PC…</button>
         <button type="button" class="tb-btn chip-btn" data-act="browse" title="Load a project file downloaded or copied from another computer">Choose from computer…</button>
         <span class="cc-foot-spacer"></span>
         <button type="button" class="tb-btn chip-btn" data-act="cancel">Cancel</button>
@@ -18644,6 +18642,17 @@ const ChipCADFiles = (() => {
     back.querySelector('[data-act="cancel"]').onclick = closeModals;
     back.querySelector('[data-act="browse"]').onclick = () => { closeModals(); $('file-load-proj').click(); };
     back.querySelector('[data-act="browsepc"]').onclick = () => browsePcOpen();
+    const openPath = async () => {
+      const pth = (back.querySelector('#cc-open-path')?.value || '').trim();
+      if (!pth) return;
+      closeModals();
+      await openFromPath(pth);
+    };
+    back.querySelector('[data-act="openpath"]').onclick = openPath;
+    back.querySelector('#cc-open-path')?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') openPath();
+    });
     back.querySelector('[data-act="settings"]').onclick = () => { closeModals(); openSettings(); };
     back.querySelectorAll('.cc-proj-row').forEach((row) => {
       row.onclick = () => openFromFolder(row.dataset.filename);
@@ -18750,25 +18759,12 @@ const ChipCADFiles = (() => {
     const d = await jfetch('/api/dialog/save-defaults');
     const initialDir = (d.ok && d.data.initial_dir) || (settings && settings.projects_dir) || '';
     const defName = (isSaveAs && currentFile ? suggestedName() : suggestedName()) + '.chipcad.json';
-    if (!(d.ok && d.data.supported === false)) {
-      nativeDialogBusy = true;
-      showToast('Choose where to save in the Save As window…');
-      let r;
-      try {
-        r = await jfetch('/api/dialog/save-file', { method: 'POST', body: { default_name: defName, initial_dir: initialDir } });
-      } finally { nativeDialogBusy = false; }
-      if (r && r.ok && r.data.supported !== false) {
-        if (r.data.cancelled || !r.data.path) return; // cancelled: do nothing quietly
-        // The OS dialog already asked before replacing an existing file.
-        await finishPathSave(r.data.path, true);
-        return;
-      }
-    }
-    // Fallback (headless / remote browser / no native dialog): folder + filename modal.
+    // In-app folder + name dialog. A native Windows Save window cannot be completed from the page,
+    // and a failed native dialog was previously treated as Cancel, so the project never saved.
     const pick = await askFolderAndName(isSaveAs ? 'Save Project As' : 'Save Project', initialDir, defName);
     if (!pick) return;
-    const sep = pick.folder.includes('\\\\') ? '\\\\' : '/';
-    const full = pick.folder.replace(/[\\\\/]$/, '') + sep + pick.name;
+    const sep = /[\\]/.test(pick.folder) ? '\\' : '/';
+    const full = pick.folder.replace(/[\\/]$/, '') + sep + pick.name;
     await finishPathSave(full, false);
   }
 
