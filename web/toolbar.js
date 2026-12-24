@@ -23,6 +23,8 @@ export const TOOL_GROUPS = [
     tools: [
       { id: 'select', name: 'Select', key: 'Space', desc: 'Select parts, faces, or inspect properties' },
       { id: 'eraser', name: 'Eraser', key: 'E', desc: 'Click or drag-sweep to delete sketches, guides, dims, or parts' },
+      { id: 'trim', name: 'Trim', key: '', desc: 'Click a line to cut it back to the nearest intersection on the clicked side' },
+      { id: 'extend', name: 'Extend', key: '', desc: 'Click a line end to lengthen it to the next boundary' },
       { id: 'paint', name: 'Paint Bucket', key: 'B', desc: 'Apply colors and wood/metal materials to parts' },
     ],
   },
@@ -414,6 +416,8 @@ export function initToolbar() {
 export const LEFT_DOCK = [
   { id: 'select', variants: [] },
   { id: 'eraser', variants: [] },
+  { id: 'trim', variants: [] },
+  { id: 'extend', variants: [] },
   { id: 'paint', variants: [] },
   { sep: true },
   { id: 'line', variants: [] },

@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: 22
       - name: Run pick tests
-        run: node --test tests/pick.test.js tests/curve-edit.test.js
+        run: node --test tests/pick.test.js tests/curve-edit.test.js tests/cad-ops.test.js tests/paver-layout.test.js
       - name: Run part label tests
         run: node --test tests/labels.test.js
       - name: Build release binary
@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: 22
       - name: Run pick tests
-        run: node --test tests/pick.test.js tests/curve-edit.test.js
+        run: node --test tests/pick.test.js tests/curve-edit.test.js tests/cad-ops.test.js tests/paver-layout.test.js
       - name: Build Windows release binary
         run: cargo build --release --locked
       - name: Run part label tests

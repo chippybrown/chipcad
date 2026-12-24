@@ -149,6 +149,30 @@
       "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/polypipe-manifold.png"
     },
     {
+      "id": "pavers-v1",
+      "category": "architecture",
+      "title": "Pavers v1 (0.1.43)",
+      "badge": "Acceptance run with full history",
+      "summary": "Mouse-and-keyboard paver layout: 24 in rectangle from the origin, Move+Ctrl copy on the red axis, x5 array, window-select the row, copy on the green axis, x5 array to a 6x6 grid, Push/Pull 2 in, and a 144 in dimension. Open it and scrub Scene History with the wheel to replay every step and the snap used.",
+      "file": "pavers-v1-0.1.43.chipcad",
+      "thumb": "pavers-v1-0.1.43.png",
+      "bundled": true,
+      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/pavers-v1-0.1.43.chipcad",
+      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/pavers-v1-0.1.43.png"
+    },
+    {
+      "id": "cabinet-base-plan-v1",
+      "category": "cabinetry",
+      "title": "Cabinet base plan v1 (0.1.43)",
+      "badge": "Acceptance run with full history",
+      "summary": "Mouse-and-keyboard cabinet base plan: 36 x 24 in rectangle, Tape guides inset 3/4 in on the edges, Offset 3/4 in, overshoot line, Trim, short line on the green axis, Extend to the back edge, Push/Pull 4 in, and a 36 in dimension. Open it and scrub Scene History with the wheel to replay every step and the snap used.",
+      "file": "cabinet-base-plan-v1-0.1.43.chipcad",
+      "thumb": "cabinet-base-plan-v1-0.1.43.png",
+      "bundled": true,
+      "githubUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/cabinet-base-plan-v1-0.1.43.chipcad",
+      "githubThumbUrl": "https://raw.githubusercontent.com/chippybrown/chipcad/main/web/samples/cabinet-base-plan-v1-0.1.43.png"
+    },
+    {
       "id": "streetscape-campus",
       "category": "architecture",
       "title": "Streetscape & Shop Studio",

@@ -20,7 +20,7 @@ check(familyHead('text_3d') === 'text_tool', '3D text belongs to the Text family
 check(familyHead('artwork_vcarve') === 'artwork_vcarve', 'artwork stays its own tool');
 
 const migrated = migratePinnedTools(['select', 'polygon', 'center_rect', 'arc', 'circle', 'rect']);
-check(migrated.pins.join(',') === 'select,circle,rect,line', 'variant pins collapse to one family each, in first-seen order: ' + migrated.pins.join(','));
+check(migrated.pins.join(',') === 'select,circle,rect,line,trim,extend', 'variant pins collapse to one family each, in first-seen order: ' + migrated.pins.join(','));
 check(migrated.variantPatch.circle === 'polygon', 'pinning polygon remembers polygon as the circle default');
 check(migrated.variantPatch.rect === 'center_rect', 'pinning center rect remembers that variant');
 check(migrated.variantPatch.line === 'arc', 'pinning arc remembers arc as the line default');
