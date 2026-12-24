@@ -353,13 +353,14 @@ fn add_skp_mesh_to_state(state: &mut AppState, bytes: &[u8], filename: &str) -> 
             positions: res.mesh.positions.clone(),
             normals: res.mesh.normals.clone(),
             indices: res.mesh.indices.clone(),
-            source_name: name,
+            source_name: name.clone(),
         },
         steps: Vec::new(),
         replica_group: None,
         replica_pose: None,
     });
     state.rebuild_part(&id)?;
+    state.record_history("import_skp", "mesh", format!("Import {name}"), serde_json::json!({ "filename": name }), Some(id.clone()), None, None);
     Ok((id, res))
 }
 

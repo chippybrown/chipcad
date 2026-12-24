@@ -959,6 +959,7 @@ if (!window.SketchUpInference) {
       // 1. Vertex (highest priority, visible)
       let bestV = null, bestVD = vTol;
       for (const ep of endpoints) {
+        if (ep.sketchId) continue;
         if (!isPartVisible(ep.partId)) continue;
         if (secClip && secClip(ep.pos)) continue;
         const sc = projectToScreen(ep.pos);
@@ -974,6 +975,7 @@ if (!window.SketchUpInference) {
       // 2. Edge (visible)
       let bestE = null, bestED = eTol;
       for (const seg of segments) {
+        if (seg.sketchId) continue;
         if (!isPartVisible(seg.partId)) continue;
         const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
         if (sd.dist < bestED) {
@@ -4522,10 +4524,8 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
   if (ok) {
     ppBidirectional = false;
     if (sk && sk.id) {
-      const idx = drawnSketches.findIndex(s => s.id === sk.id);
-      if (idx !== -1) drawnSketches.splice(idx, 1);
+      deleteSketchesById([sk.id]);
       if (selectedSketch && selectedSketch.id === sk.id) selectedSketch = null;
-      renderDrawnSketches();
     }
     clearActiveSketch();
     hideHuds();
@@ -5635,12 +5635,35 @@ function renderSketchShape(sk, colorHex = 0x2563eb) {
   sketchGroup.add(line);
 }
 
+function persistDrawnSketch(sk) {
+  if (!sk) return sk;
+  if (!sk.id) sk.id = 'sk_' + (nextLocalId++);
+  if (window.ChipCADLayers && window.ChipCADLayers.getState && !sk.layerId) {
+    sk.layerId = window.ChipCADLayers.getState().active || null;
+  }
+  if (!drawnSketches.includes(sk) && !drawnSketches.some(s => s.id === sk.id)) drawnSketches.push(sk);
+  return sk;
+}
+
+function deleteSketchesById(ids) {
+  const gone = new Set(ids || []);
+  for (let i = drawnSketches.length - 1; i >= 0; i--) {
+    if (gone.has(drawnSketches[i].id)) drawnSketches.splice(i, 1);
+  }
+  if (activeSketch && gone.has(activeSketch.id)) clearActiveSketch();
+  renderDrawnSketches();
+  rebuildSnapCache();
+}
+
 function finalizeSketch(sk) {
+  persistDrawnSketch(sk);
+  try { window.ChipCADHistoryOps?.recordSketch?.(sk, activeTool || sk?.kind || 'rect'); } catch (_) {}
   drawState = null;
   setDragReadout(null);
   showSnapVisual(null);
   activeSketch = sk;
   renderSketchShape(sk, 0x10b981);
+  renderDrawnSketches();
   renderer.render(scene, camera);
   selectedFace = null;
   refreshHighlights();
@@ -5877,6 +5900,11 @@ async function commitMove(delta) {
   resetMovePreview();
   moveState = null;
   if (delta.length() < 0.01 && !st.copy) return;
+  if (st.sketchMove) {
+    if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.moveSelected(delta);
+    showToast('Moved sketch');
+    return;
+  }
   const res = await apiCall(`/api/parts/${st.partId}/transform`, {
     method: 'POST',
     body: { dx: delta.x, dy: delta.y, dz: delta.z, copy: st.copy },
@@ -7293,6 +7321,11 @@ function pickFaceAtEvent(e) {
   const partId = hit.object.userData.partId;
   const entry = partMeshes.get(partId);
   if (!entry || hit.faceIndex == null) return null;
+  if (!partPickable(partId)) return null;
+  if (window.ChipCADLayers && window.ChipCADLayers.faceVisible && hit.faceIndex != null) {
+    const brepGuess = entry.triFaces ? entry.triFaces[hit.faceIndex] : hit.faceIndex;
+    if (!window.ChipCADLayers.faceVisible(partId, brepGuess)) return null;
+  }
   const brepFaceIndex = entry.triFaces[hit.faceIndex];
   const part = appState?.parts.find(p => p.id === partId);
   const face = part?.faces.find(f => f.index === brepFaceIndex) || null;
@@ -7711,6 +7744,13 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 
   // v0.1.5a: Sub-entity hover highlighting (Vertex > Edge > Face) + split-loop region hover
   if (activeTool === 'select') {
+    if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.handleHover(e)) {
+      hoveredFace = null;
+      hoveredSubEntity = null;
+      showSnapVisual(null);
+      statusFaceEl.textContent = 'Sketch';
+      return;
+    }
     const eng = ensureInferenceEngine();
     const sub = eng ? eng.pickSubEntity(e) : null;
     hoveredSubEntity = sub;
@@ -7829,6 +7869,15 @@ function cc124TreeMultiClick(e, partId) {
 function selectSubEntityAtEvent(e) {
   const eng = ensureInferenceEngine();
   if (!(typeof cc124IsMulti === "function" ? cc124IsMulti(e) : (e.shiftKey || e.ctrlKey || e.metaKey)) && hierGroupSel && hierGroupSel.size) hierGroupSel = new Set(); // CC-125
+  const curveEdgeHit = window.ChipCADSketchSelect && window.ChipCADSketchSelect.pickAtEvent
+    ? window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: false, preferVertex: false })
+    : null;
+  if (curveEdgeHit && window.ChipCADSketchSelect.handleSelectClick(e)) {
+    closeFaceCaddy();
+    hideHuds();
+    refreshHighlights();
+    return;
+  }
   const sketchHit = pickSketchFaceAtEvent(e);
   if (sketchHit) {
     selectSketchFace(sketchHit.sketch);
@@ -7841,7 +7890,15 @@ function selectSubEntityAtEvent(e) {
   }
   closeFaceCaddy();
   selectedSketch = null;
+  if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.handleSelectClick(e)) {
+    hideHuds();
+    refreshHighlights();
+    return;
+  }
   const sub = eng ? eng.pickSubEntity(e) : null;
+  if (sub && sub.partId && !partPickable(sub.partId)) {
+    return;
+  }
   if (!sub) {
     if (!cc124IsMulti(e)) {
       selectedPartId = null;
@@ -7851,8 +7908,8 @@ function selectSubEntityAtEvent(e) {
       selectedEdges = [];
       selectedVertex = null;
       smartFitState = null;
+      if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.clear();
     }
-    clearActiveSketch();
     hideHuds();
     renderPartsList();
     renderInspector();
@@ -7860,6 +7917,7 @@ function selectSubEntityAtEvent(e) {
     syncFitButtonTitle();
     return;
   }
+  if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.clear();
 
   const now = performance.now();
   const sameClick = lastSelectClick &&
@@ -7869,7 +7927,6 @@ function selectSubEntityAtEvent(e) {
   const clickCount = sameClick ? Math.min(lastSelectClick.count + 1, 3) : 1;
   lastSelectClick = { time: now, x: e.clientX, y: e.clientY, count: clickCount, partId: sub.partId, faceIndex: sub.faceIndex ?? null, edgeKey: sub.edgeKey ?? null };
 
-  clearActiveSketch();
   selectedPartId = sub.partId;
   hideHuds();
 
@@ -8289,6 +8346,13 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
 
   if (activeTool === 'move') {
     if (!moveState) {
+      if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.hasSelection()) {
+        const snap = findSnap(e);
+        if (!snap) { showToast('Click a base point to move the selected sketch'); return; }
+        moveState = { sketchMove: true, basePt: snap.pos.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: false };
+        statusHintEl.textContent = 'Move: Click destination to relocate the selected sketch.';
+        return;
+      }
       const snap = findSnap(e);
       const pid = snap?.partId || pickFaceAtEvent(e)?.partId || selectedPartId;
       if (!pid || !snap) { showToast('Click a point on a part to start moving'); return; }
@@ -9371,6 +9435,28 @@ function openContextMenu(clientX, clientY, kind, partId) {
     addItem('Rename Part', () => cc71RenamePart(partId), { id: 'rename' });
     cc92AddIsolateItems(addItem, divider, partId);
     addItem('Delete Part', () => cc112RequestDelete(pk(partId)), { id: 'delete', danger: true });
+  } else if (kind === 'curve') {
+    const api = window.ChipCADSketchSelect;
+    const sk = api && api.primarySketch && api.primarySketch();
+    const closed = !!(sk && sk.closed);
+    header(closed ? 'Closed curve' : 'Curve');
+    addItem('Move', () => api.runAction('move'), { id: 'sk_move' });
+    addItem('Rotate', () => api.runAction('rotate'), { id: 'sk_rotate' });
+    addItem('Copy', () => api.runAction('copy'), { id: 'sk_copy' });
+    addItem('Offset', () => api.runAction('offset'), { id: 'sk_offset' });
+    addItem('Edit points / handles', () => api.runAction('edit'), { id: 'sk_edit' });
+    addItem('Add Point', () => api.runAction('add_point'), { id: 'sk_add_point' });
+    addItem('Split', () => api.runAction('split'), { id: 'sk_split' });
+    addItem('Explode Curve', () => api.runAction('explode'), { id: 'sk_explode' });
+    addItem('Join Curve', () => api.runAction('join'), { id: 'sk_join' });
+    addItem('Reverse', () => api.runAction('reverse'), { id: 'sk_reverse' });
+    if (closed) addItem('Push / Pull', () => api.runAction('push_pull'), { id: 'sk_push_pull' });
+    if (closed) addItem('Make Face', () => api.runAction('make_face'), { id: 'sk_make_face' });
+    divider();
+    addItem('Hide', () => api.runAction('hide'), { id: 'sk_hide' });
+    addItem(sk && sk.locked ? 'Unlock' : 'Lock', () => api.runAction('lock'), { id: 'sk_lock' });
+    addItem('Assign Layer', () => api.runAction('layer'), { id: 'sk_layer' });
+    addItem('Delete', () => api.runAction('delete'), { id: 'sk_delete', danger: true });
   } else if (kind === 'corner') {
     header('Corner · ' + pname);
     addItem('Move from Corner', () => cc66HandleContextAction('corner', 'cc66_move_corner'), { id: 'move_corner' });
@@ -9582,6 +9668,10 @@ function openPushPullContextMenu(clientX, clientY) {
 
 // Right-click selection: same hit priority as left-click (corner > edge > face).
 function cc71SelectForRightClick(e) {
+  if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.handleRightClick) {
+    const curveHit = window.ChipCADSketchSelect.handleRightClick(e);
+    if (curveHit) return curveHit;
+  }
   const eng = ensureInferenceEngine();
   const sub = eng ? eng.pickSubEntity(e) : null;
   if (!sub) return { kind: 'empty', partId: null };
@@ -9638,7 +9728,10 @@ function cc71SelectForRightClick(e) {
       openPushPullContextMenu(e.clientX, e.clientY);
       return;
     }
-    const sketchHit = pickSketchFaceAtEvent(e);
+    const curveEdge = window.ChipCADSketchSelect && window.ChipCADSketchSelect.pickAtEvent
+      ? window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: false, preferVertex: false })
+      : null;
+    const sketchHit = curveEdge ? null : pickSketchFaceAtEvent(e);
     if (sketchHit) {
       selectSketchFace(sketchHit.sketch);
       openSketchFaceContextMenu(e.clientX, e.clientY, sketchHit.sketch);
@@ -9704,6 +9797,7 @@ function cc125BoxSelectAllowed() {
   if (window.ChipCADShell?.isActive?.()) return false;
   if (window.ChipCADInteract?.isActive?.()) return false;
   if (window.ChipCADSection?.isDragging?.()) return false;
+  if (window.ChipCADSketchSelect?.isDragging?.()) return false;
   const fcHud = document.getElementById('hud-fillet');
   if (fcHud && !fcHud.classList.contains('hidden')) return false;
   if (typeof cc66Live !== 'undefined' && cc66Live) return false;
@@ -9828,6 +9922,7 @@ window.addEventListener('pointermove', (e) => {
   b.x1 = e.clientX; b.y1 = e.clientY;
   if (!b.active) {
     if (Math.hypot(b.x1 - b.x0, b.y1 - b.y0) < 5) return;
+    if (window.ChipCADSketchSelect?.isDragging?.()) { cc125Box = null; return; }
     if (!cc125BoxSelectAllowed()) { cc125Box = null; return; }
     b.active = true;
     try { renderer.domElement.setPointerCapture?.(b.pointerId); } catch {}
@@ -9850,6 +9945,11 @@ window.addEventListener('pointerup', (e) => {
   for (const id of hits) ids.add(id);
   window.__cc129BoxSelectAt = performance.now(); // CC-129: box selection has no click order
   cc125ApplyPartSelection(ids);
+  if (window.ChipCADSketchSelect) {
+    const skIds = window.ChipCADSketchSelect.sketchesInBox(b.x0, b.y0, b.x1, b.y1);
+    if (skIds.length) window.ChipCADSketchSelect.applyBox(skIds, additive);
+    else if (!additive && !hits.length) window.ChipCADSketchSelect.clear();
+  }
 }, true);
 window.addEventListener('pointercancel', () => { if (cc125Box) cc125CancelBox(); }, true);
 window.addEventListener('keydown', (e) => {
@@ -9941,9 +10041,14 @@ function hierHiddenByGroup(key) {
 }
 function partShown(part) {
   if (!part || !part.visible) return false;
+  if (part.locked) return false;
   if (hier.hidden && Object.keys(hier.hidden).length && hierHiddenByGroup(pk(part.id))) return false;
-  if (window.ChipCADLayers && !window.ChipCADLayers.partLayerVisible(part.id)) return false;
+  if (window.ChipCADLayers && window.ChipCADLayers.partLayerVisible && !window.ChipCADLayers.partLayerVisible(part.id)) return false;
   return true;
+}
+function partPickable(partId) {
+  const part = appState?.parts.find(p => p.id === partId);
+  return !!(part && partShown(part) && !part.locked);
 }
 function hierNodeShown(key) {
   if (hierHiddenByGroup(key)) return false;
@@ -10808,7 +10913,11 @@ function renderInspector() {
     ? [...hierGroupSel].map(id => appState?.parts.find(p => p.id === id)).filter(Boolean) : [];
   if (!part) {
     closeDimsPopover();
-    inspectorEl.innerHTML = '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div><div id="insp-motion-root"></div>';
+    const sketchHtml = window.ChipCADSketchSelect && window.ChipCADSketchSelect.hasSelection()
+      ? window.ChipCADSketchSelect.inspectorHtml()
+      : '<div class="empty-inspector">Select a part to inspect or edit dimensions.</div>';
+    inspectorEl.innerHTML = sketchHtml + '<div id="insp-motion-root"></div>';
+    if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.hasSelection()) window.ChipCADSketchSelect.bindInspector();
     if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
     return;
   }
@@ -11014,6 +11123,7 @@ function renderInspector() {
   });
 
   if (window.ChipCADHistory) window.ChipCADHistory.wire(part);
+  try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {}
   if (window.ChipCADInteract) window.ChipCADInteract.renderInspectorSection(document.getElementById('insp-motion-root'));
 
   document.getElementById('btn-toggle-history').onclick = () => {
@@ -11292,6 +11402,9 @@ function applyState(state, focusPartId = null) {
   if (appState?.scene_meta?.v014 && v014Ctrl) {
     v014Ctrl.loadMeta(appState.scene_meta.v014);
   }
+  if (window.ChipCADTextLabels && window.ChipCADTextLabels.loadFromState) {
+    try { window.ChipCADTextLabels.loadFromState(appState); } catch (_) {}
+  }
   if (Array.isArray(appState?.scene_meta?.upToLinks)) {
     upToLinks = appState.scene_meta.upToLinks.map(l => ({ ...l }));
   }
@@ -11314,6 +11427,8 @@ function applyState(state, focusPartId = null) {
   renderInspector();
   rebuildScene();
   updateDimensionOverlays();
+  try { window.ChipCADHistoryOps?.restoreSketches?.(state); } catch (_) {}
+  setTimeout(() => { try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {} }, 0);
 }
 
 // ---- Prefs & Toolbar Wiring ----
@@ -11947,6 +12062,11 @@ document.addEventListener('keydown', (e) => {
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
+    if (window.ChipCADSketchSelect && (e.shiftKey ? window.ChipCADSketchSelect.canRedo?.() : window.ChipCADSketchSelect.canUndo?.())) {
+      if (e.shiftKey) window.ChipCADSketchSelect.redo();
+      else window.ChipCADSketchSelect.undo();
+      return;
+    }
     if (e.shiftKey) {
       if (splitLoopRedoStack.length) {
         splitLoopUndoStack.push(cloneSplitLoops(faceSplitLoops));
@@ -12474,7 +12594,17 @@ function catmullRomToCubics(pts, closed) {
 function renderDrawnSketches() {
   clearGroup(drawnSketchGroup);
   for (const sk of drawnSketches) {
-    const isSel = selectedSketch === sk || (followMeState.profile && followMeState.profile.id === sk.id) || (followMeState.path && followMeState.path.id === sk.id);
+    if (!sk.id) sk.id = 'sk_' + (nextLocalId++);
+    if (window.ChipCADLayers && window.ChipCADLayers.getState && !sk.layerId) {
+      sk.layerId = window.ChipCADLayers.getState().active || null;
+    }
+    if (sk.hidden) continue;
+    if (sk.layerId && window.ChipCADLayers && window.ChipCADLayers.getState) {
+      const layer = (window.ChipCADLayers.getState().items || []).find(l => l.id === sk.layerId);
+      if (layer && layer.visible === false) continue;
+    }
+    const isSel = selectedSketch === sk || (followMeState.profile && followMeState.profile.id === sk.id) || (followMeState.path && followMeState.path.id === sk.id)
+      || (window.ChipCADSketchSelect && window.ChipCADSketchSelect.getSelection().some(s => s.id === sk.id));
     const col = isSel ? 0xf59e0b : (sk.closed ? 0x0ea5e9 : 0x6366f1);
     if (sk.kind === 'rect') {
       const w = Math.abs(sk.uMax - sk.uMin), h = Math.abs(sk.vMax - sk.vMin);
@@ -12673,11 +12803,17 @@ function extractFaceBoundarySketch(hit) {
 
 // ---- Pick Closest 2D Drawn Sketch Near Cursor ----
 function pickDrawnSketchAtEvent(e) {
+  if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.pickAtEvent) {
+    const hit = window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: true });
+    return hit ? hit.curve.sk : null;
+  }
   const rect = renderer.domElement.getBoundingClientRect();
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-  let best = null, bestDist = 18;
+  const tol = (window.ChipCADPick && window.ChipCADPick.PICK_TOL_PX) || 5;
+  let best = null, bestDist = tol;
   const all = activeSketch ? [activeSketch, ...drawnSketches] : drawnSketches;
   for (const sk of all) {
+    if (sk.hidden || sk.locked) continue;
     let pts3 = [];
     if (sk.closed || sk === activeSketch) {
       pts3 = sampleSketchOutlineUV(sk).map(([u, v]) => uvToWorld(sk, u, v, 0.14));
@@ -14063,14 +14199,16 @@ function finishOpenLineChain() {
   for (let i = 0; i < wp.length - 1; i++) {
     pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
   }
-  drawnSketches.push({
+  const lineSk = {
     id: 'sk_' + (nextLocalId++),
     kind: 'polyline',
     closed: false,
     planeOrigin: lineState.planeOrigin, uAxis: lineState.uAxis, vAxis: lineState.vAxis, normal: lineState.normal,
     worldPoints: wp,
     pathSegs,
-  });
+  };
+  drawnSketches.push(lineSk);
+  try { window.ChipCADHistoryOps?.recordSketch?.(lineSk, 'line'); } catch (_) {}
   lineState = null;
   clearGroup(toolPreviewGroup);
   setDragReadout(null);
@@ -14108,6 +14246,7 @@ function finishSpline(closed) {
       planeOrigin: splineState.planeOrigin, uAxis: splineState.uAxis, vAxis: splineState.vAxis, normal: splineState.normal,
       targetPartId: splineState.targetPartId,
       segments: segs,
+      ctrlUV: splineState.ptsUV.map(p => p.slice()),
     };
     drawnSketches.push(sk);
     splineState = null;
@@ -14130,14 +14269,17 @@ function finishSpline(closed) {
     for (let i = 0; i < wp.length - 1; i++) {
       pathSegs.push({ kind: 'line', a: [wp[i].x, wp[i].y, wp[i].z], b: [wp[i + 1].x, wp[i + 1].y, wp[i + 1].z] });
     }
-    drawnSketches.push({
+    const splineSk = {
       id: 'sk_' + (nextLocalId++),
       kind: 'spline',
       closed: false,
       planeOrigin: splineState.planeOrigin, uAxis: splineState.uAxis, vAxis: splineState.vAxis, normal: splineState.normal,
       worldPoints: wp,
       pathSegs,
-    });
+      ctrlUV: splineState.ptsUV.map(p => p.slice()),
+    };
+    drawnSketches.push(splineSk);
+    try { window.ChipCADHistoryOps?.recordSketch?.(splineSk, 'spline'); } catch (_) {}
     splineState = null;
     clearGroup(toolPreviewGroup);
     setDragReadout(null);
@@ -15556,7 +15698,7 @@ window.ChipCAD = {
   renderPartsList: () => renderPartsList(),
   fromDisplay: (v) => fromDisplay(v),
   fmtLenNum: (mm) => fmtLen(mm),
-  clearSelection: () => { selectedPartId = null; hierGroupSel = new Set(); selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null; smartFitState = null; hideHuds(); renderPartsList(); renderInspector(); refreshHighlights(); syncFitButtonTitle(); },
+  clearSelection: () => { selectedPartId = null; hierGroupSel = new Set(); selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null; smartFitState = null; if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.clear(); hideHuds(); renderPartsList(); renderInspector(); refreshHighlights(); syncFitButtonTitle(); },
   saveSceneMeta: (patch) => {
     const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
     Object.assign(cur, patch || {});
@@ -15584,6 +15726,20 @@ window.ChipCAD = {
   getPrefs: () => prefs,
   makePartMaterial: (part) => makePartMaterial(part),
   getActiveSketch: () => activeSketch,
+  getDrawnSketches: () => drawnSketches,
+  sampleSketchOutlineUV: (sk) => sampleSketchOutlineUV(sk),
+  uvToWorld: (sk, u, v, lift) => uvToWorld(sk, u, v, lift),
+  worldToUV: (sk, pt) => worldToUV(sk, pt),
+  catmullRomToCubics: (pts, closed) => catmullRomToCubics(pts, closed),
+  computeCircleFrom3Pts: (p0, p1, p2) => computeCircleFrom3Pts(p0, p1, p2),
+  renderDrawnSketches: () => renderDrawnSketches(),
+  rebuildSnapCache: () => rebuildSnapCache(),
+  deleteSketchesById: (ids) => deleteSketchesById(ids),
+  partPickable: (id) => partPickable(id),
+  clearPartSelectionForSketch: () => {
+    selectedPartId = null; hierGroupSel = new Set(); selectedFace = null; selectedFaces = []; selectedEdges = []; selectedVertex = null;
+    renderPartsList(); refreshHighlights();
+  },
   getLineState: () => lineState,
   // True when an active modeling tool owns ArrowUp/ArrowDown (axis locks, drawing, Move, etc.).
   arrowsOwnedByTool: () => {
@@ -15662,8 +15818,10 @@ window.ChipCAD = {
     return sk;
   },
   getLastFacePick: () => lastFacePickV014,
+  pickFaceAtEvent: (ev) => pickFaceAtEvent(ev),
   getUnits: () => prefs.units,
   setTool: (t) => setTool(t),
+  activateSketchForPushPull: (sk) => { if (sk) finalizeSketch(sk); },
   setHint: (msg) => { if (statusHintEl) statusHintEl.textContent = msg; },
   showToast: (msg, err = false) => showToast(msg, err),
   fmtLen: (mm) => fmtLenUnit(mm),
@@ -15986,6 +16144,9 @@ setTimeout(() => {
   if (appState?.scene_meta?.v014 && v014Ctrl) {
     v014Ctrl.loadMeta(appState.scene_meta.v014);
   }
+  if (window.ChipCADTextLabels && window.ChipCADTextLabels.loadFromState) {
+    try { window.ChipCADTextLabels.loadFromState(appState); } catch (_) {}
+  }
 }, 400);
 
 // Boot (moved here from mid-module in v0.1.4b: calling setTool() before the
@@ -16262,6 +16423,7 @@ const ChipCADFiles = (() => {
 
   async function doSave(name, overwrite) {
     try { await hierSave(); } catch (_) {}
+    try { await window.ChipCADHistoryOps?.syncSketches?.(); } catch (_) {}
     const body = {};
     if (name) body.name = name;
     if (overwrite) body.overwrite = true;

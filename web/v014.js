@@ -245,7 +245,7 @@ function handleSetTool(tool) {
     'revolve', 'loft', 'shell', 'hole_wizard', 'woodwork_joints',
     'boolean_combine', 'split_body', 'rib_emboss', 'draft', 'thread',
     'mirror_3d', 'pattern_3d', 'direct_face', 'align', 'assemblies',
-    'protractor', 'text_tool', 'artwork_vcarve', 'construction_geom', 'mass_props',
+    'protractor', 'text_3d', 'artwork_vcarve', 'construction_geom', 'mass_props',
     'dxf_svg', 'mesh_slicer', 'parameters', 'drawings', 'sketch_heal',
   ]);
   if (!V014_TOOLS.has(tool)) return false;
@@ -276,7 +276,7 @@ function handleSetTool(tool) {
     case 'align': openAlignHud(); break;
     case 'assemblies': openAssembliesHud(); break;
     case 'protractor': openProtractorHud(); break;
-    case 'text_tool': openTextHud(); break;
+    case 'text_3d': openTextHud(); break;
     case 'artwork_vcarve': openArtworkHud(); break;
     case 'construction_geom': openConstructionGeomHud(); break;
     case 'mass_props': openMassPropsHud(); break;
@@ -2040,42 +2040,34 @@ function openProtractorHud() {
 
 // ---- 25. TEXT / 2D LABEL / 3D TEXT ----
 function openTextHud() {
-  bridge.setHint('Text: Place a viewport callout label or extrude real solid text.');
-  showHud('Text & 3D Text', `
-    <div class="hud-row"><label class="hud-label">Mode</label>
-      <select id="v-tx-mode" class="v-in"><option value="3d">3D Extruded Solid Text</option><option value="2d">2D Viewport Callout Label</option></select>
-    </div>
+  bridge.setHint('3D Text: Set the letters, height, and depth, then click a face or point to place extruded solid text.');
+  showHud('3D Text', `
     <div class="hud-row"><label class="hud-label">Text</label><input id="v-tx-str" class="v-in" value="CHIPCAD"/></div>
     <div class="hud-row"><label class="hud-label">Height</label><input id="v-tx-h" class="v-in" value="18mm"/></div>
     <div class="hud-row"><label class="hud-label">Depth</label><input id="v-tx-d" class="v-in" value="4mm"/></div>
     <div class="hud-row"><label class="hud-label">Origin X,Y,Z</label><input id="v-tx-orig" class="v-in" value="10, 20, 20"/></div>
-    <button id="v-tx-go" class="tb-btn primary full-btn">Place Text</button>
+    <button id="v-tx-go" class="tb-btn primary full-btn">Place 3D Text</button>
   `, () => {
-    document.getElementById('v-tx-go').onclick = async () => {
-      const mode = document.getElementById('v-tx-mode').value;
-      const text = document.getElementById('v-tx-str').value.trim();
-      if (!text) return;
-      const o = document.getElementById('v-tx-orig').value.split(',').map(v => bridge.parseLenMm(v) || 0);
-      const origin = [o[0] || 0, o[1] || 0, o[2] || 0];
-      if (mode === '2d') {
-        v014Meta.labels2d.push({ id: 'lbl_' + Date.now(), text, point: origin });
-        saveV014Meta();
-        sync2DLabels();
-        bridge.showToast('Added 2D viewport callout label');
-      } else {
-        const res = await bridge.apiCall('/api/parts/text3d', {
-          method: 'POST',
-          body: {
-            text,
-            height: bridge.parseLenMm(document.getElementById('v-tx-h').value) || 18,
-            depth: bridge.parseLenMm(document.getElementById('v-tx-d').value) || 4,
-            origin, u_axis: [1, 0, 0], v_axis: [0, 1, 0], normal: [0, 0, 1],
-          },
-        });
-        if (res) bridge.showToast('Created 3D extruded text solid');
-      }
-    };
+    document.getElementById('v-tx-go').onclick = () => place3DText();
   });
+}
+
+async function place3DText(originOverride) {
+  const textEl = document.getElementById('v-tx-str');
+  const text = (textEl && textEl.value || '').trim();
+  if (!text) return;
+  const o = originOverride || (document.getElementById('v-tx-orig')?.value || '0,0,0').split(',').map(v => bridge.parseLenMm(v) || 0);
+  const origin = [o[0] || 0, o[1] || 0, o[2] || 0];
+  const res = await bridge.apiCall('/api/parts/text3d', {
+    method: 'POST',
+    body: {
+      text,
+      height: bridge.parseLenMm(document.getElementById('v-tx-h')?.value) || 18,
+      depth: bridge.parseLenMm(document.getElementById('v-tx-d')?.value) || 4,
+      origin, u_axis: [1, 0, 0], v_axis: [0, 1, 0], normal: [0, 0, 1],
+    },
+  });
+  if (res) bridge.showToast('Created 3D extruded text solid');
 }
 
 // ---- 26. CONSTRUCTION GEOMETRY (Planes, Axes, Points) ----
@@ -2407,6 +2399,49 @@ function openParametersHud() {
   });
 }
 
+function shopDrawingProject(pt, viewName) {
+  const p = Array.isArray(pt) ? pt : [0, 0, 0];
+  const name = String(viewName || '');
+  if (name.indexOf('Front') === 0) return [p[0], p[2]];
+  if (name.indexOf('Right') === 0) return [p[1], p[2]];
+  if (name.indexOf('Iso') === 0) {
+    const c30 = 0.8660254037844386, s30 = 0.5;
+    return [(p[0] - p[1]) * c30, (p[0] + p[1]) * s30 * 0.5 + p[2] * 0.8660254];
+  }
+  return [p[0], p[1]];
+}
+
+function shopDrawingLabels(box, ox, oy, sc) {
+  const list = (window.ChipCADTextLabels && window.ChipCADTextLabels.getLabels)
+    ? window.ChipCADTextLabels.getLabels()
+    : [];
+  if (!list.length) return '';
+  let out = '';
+  let screenSlot = 0;
+  for (const lab of list) {
+    if (!lab || !lab.text) continue;
+    const screenOnly = lab.kind === 'screen' || lab.leader === false;
+    if (screenOnly && String(box.view.name || '').indexOf('Top') !== 0) continue;
+    const uv = shopDrawingProject(lab.anchor, box.view.name);
+    const ax = ox + (uv[0] - box.view.min_x) * sc;
+    const ay = oy + (box.view.height - (uv[1] - box.view.min_y)) * sc;
+    let tx = screenOnly ? (box.x + 12) : (ax + 18);
+    let ty = screenOnly ? (box.y + 36 + screenSlot * 14) : (ay - 16);
+    if (screenOnly) screenSlot += 1;
+    tx = Math.max(box.x + 8, Math.min(tx, box.x + box.w - 72));
+    ty = Math.max(box.y + 28, Math.min(ty, box.y + box.h - 16));
+    if (lab.leader !== false && lab.kind !== 'screen') {
+      out += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#0f172a" stroke-width="1"/>`;
+      out += `<circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="2.2" fill="#0f172a"/>`;
+    }
+    const lines = String(lab.text).split(/\n/);
+    lines.forEach((line, i) => {
+      out += `<text x="${(tx + 3).toFixed(1)}" y="${(ty + i * 11).toFixed(1)}" font-family="sans-serif" font-size="10" fill="#0f172a">${escapeHtml(line)}</text>`;
+    });
+  }
+  return out;
+}
+
 // ---- 31. 2D SHOP DRAWINGS (Orthographic Views + Title Block + Cut List/BOM + Print/SVG) ----
 async function openDrawingsModal() {
   const data = await bridge.apiCall('/api/drawing/views', { method: 'GET', skipState: true });
@@ -2438,6 +2473,7 @@ async function openDrawingsModal() {
         svg += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/>`;
       }
       svg += '</g>';
+      svg += shopDrawingLabels(b, ox, oy, sc);
       // Overall dimension annotation
       svg += `<text x="${b.x + b.w - 10}" y="${b.y + b.h - 10}" text-anchor="end" font-family="monospace" font-size="11" fill="#2563eb">${bridge.fmtLen(b.view.width)} × ${bridge.fmtLen(b.view.height)}</text>`;
     }
@@ -2510,6 +2546,14 @@ async function openDrawingsModal() {
 // VIEWPORT CLICK & VCB HANDLERS FOR v0.1.4 TOOLS
 // ============================================================================
 async function handleViewportClick(tool, facePick, worldPt) {
+  if (tool === 'text_3d') {
+    const origin = (facePick && facePick.point) || worldPt;
+    if (!origin) return true;
+    const origEl = document.getElementById('v-tx-orig');
+    if (origEl) origEl.value = origin.map(v => Number(v).toFixed(2)).join(', ');
+    await place3DText(origin);
+    return true;
+  }
   if (tool === 'shell' && shellState) {
     // Face clicks are handled by the Shell capture-phase pointer handler (multi-face toggle)
     return true;

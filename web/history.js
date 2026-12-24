@@ -42,6 +42,8 @@
     if (k === 'cylinder') return 'Base Cylinder ⌀' + fmt(part.base.diameter) + ' × ' + fmt(part.base.height);
     if (k === 'sketch_extrude') return 'Base Sketch Extrude';
     if (k === 'mesh') return 'Base Mesh';
+    if (k === 'polypipe') return 'PolyPipe ' + (part.base.shape || 'Circle') + (part.base.hollow ? ' Hollow' : '') + ' ⌀' + fmt(part.base.diameter);
+    if (k === 'text3d') return 'Text' + (part.base.text ? ' ' + part.base.text : '');
     return 'Base Solid' + (part.base?.source_name ? ' (' + part.base.source_name + ')' : '');
   }
 
@@ -84,6 +86,16 @@
       case 'joinery': return (st.label || 'Joinery') + (st.role ? ' (' + (st.role === 'host' ? 'Host' : 'Mating') + ')' : '') + (st.dogbones ? ' + dogbones' : '');
       case 'artwork': return 'Artwork' + (st.label ? ': ' + st.label : ' (V-Carve ' + (st.v_angle_deg || 90) + '°)');
       case 'scale': return 'Scale';
+      case 'poly_pipe':
+      case 'polypipe': {
+        const req = st.req || {};
+        const shape = req.profile?.shape || 'circle';
+        const dia = req.profile?.diameter;
+        return 'PolyPipe ' + shape + (req.hollow ? ' Hollow' : '') + (dia != null ? ' ⌀' + fmt(dia) : '');
+      }
+      case 'boolean': return 'Boolean ' + (st.op || '');
+      case 'woodwork': return 'Woodwork ' + (st.joint_type || '');
+      case 'split': return 'Split Body';
       default: return String(st.kind || 'Step').replace(/_/g, ' ');
     }
   }
@@ -286,7 +298,7 @@
         if (isRollbackMode(live())) {
           setIndex(live(), n);
         } else {
-          openEditor(live(), n, row);
+          triggerEditForRow(live(), n);
         }
       });
       row.addEventListener('contextmenu', (e) => {
@@ -438,6 +450,10 @@
   }
 
   function openEditor(part, n, anchorEl) {
+    const step = n > 1 ? (part.steps || [])[n - 2] : null;
+    if ((n === 1 && (part.base?.kind === 'polypipe' || part.base?.kind === 'poly_pipe' || isPolyPipePart(part))) || step?.kind === 'polypipe' || step?.kind === 'poly_pipe') {
+      if (window.ChipCADPolyPipe?.openEdit) { window.ChipCADPolyPipe.openEdit(part.id, step?.id || null); return; }
+    }
     closeEditor();
     editor = { partId: part.id, stepId: null, n };
     const b = editorBodyHtml(part, n);
@@ -546,6 +562,7 @@
     'push_pull', 'sketch_extrude', 'cut_hole', 'cut_pocket', 'cut_rect',
     'fillet', 'chamfer', 'shell', 'hole_wizard', 'draft',
     'transform', 'scale', 'mirror', 'thread', 'rib_emboss', 'direct_face_edit', 'polypipe',
+    'boolean', 'woodwork', 'split', 'artwork', 'joinery', 'poly_pipe',
   ]);
 
   function isPolyPipePart(part) {
@@ -562,7 +579,7 @@
     if (!part) return { editable: false, reason: 'Part not found' };
     if (n === 1) {
       const k = part.base?.kind;
-      if (k === 'box' || k === 'cylinder' || k === 'sketch_extrude') return { editable: true, reason: '' };
+      if (k === 'box' || k === 'cylinder' || k === 'sketch_extrude' || k === 'polypipe' || k === 'text3d') return { editable: true, reason: '' };
       if (isPolyPipePart(part)) return { editable: true, reason: '' };
       if (fieldsFor(part, 1).length > 0) return { editable: true, reason: '' };
       return { editable: false, reason: 'This imported solid has no editable parameters' };
@@ -582,9 +599,9 @@
     if (!part) return;
     if (isRollbackMode(part)) exitRollback();
     const row = document.querySelector('#hist-section .hist-row[data-hist-n="' + n + '"]');
-    // PolyPipe base step: open the PolyPipe pop-up in Edit Mode (CC-133) if available.
-    if (n === 1 && isPolyPipePart(part)) {
-      if (window.ChipCADPolyPipe?.openEdit) { window.ChipCADPolyPipe.openEdit(part.id); return; }
+    const step = n > 1 ? (part.steps || [])[n - 2] : null;
+    if ((n === 1 && (part.base?.kind === 'polypipe' || part.base?.kind === 'poly_pipe' || isPolyPipePart(part))) || step?.kind === 'polypipe' || step?.kind === 'poly_pipe') {
+      if (window.ChipCADPolyPipe?.openEdit) { window.ChipCADPolyPipe.openEdit(part.id, step?.id || null); return; }
       if (row) {
         row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
         return;
