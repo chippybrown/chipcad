@@ -1416,9 +1416,8 @@ function openShellHud() {
 
     const onWheel = (e) => {
       if (!shellState) return;
-      // If user explicitly focused some OTHER input (e.g. Inspector), let site-wide scrubber own it
-      const ae = document.activeElement;
-      if (ae && ae.tagName === 'INPUT' && ae.id !== 'v-sh-t') return;
+      const overField = !!(e.target && e.target.closest && e.target.closest('#v-sh-t'));
+      if (!overField) return; // wheel zooms unless the cursor is over the wall-thickness field
       e.preventDefault();
       e.stopImmediatePropagation();
       let dy = e.deltaY;

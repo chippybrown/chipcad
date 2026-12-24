@@ -2,6 +2,12 @@ import * as THREE from '/vendor/three.module.min.js';
 import { initToolbar, syncActiveToolInToolbar } from '/toolbar.js';
 import { initV014, evalParamExpressionSync } from '/v014.js';
 import { parse3mf, soupToBinaryStl, bytesToBase64, readZip } from '/threemf.js';
+import { parseLengthMm } from '/len-parse.js';
+import {
+  rectFromCorners, rectFromCenter, rectSize, rectFromTypedCorner, rectFromTypedCenter,
+  pointInRect, isRectTool, squareCenterCorner,
+} from '/rect-geom.js';
+import { pickNiceStepMm, snapToStep } from '/wheel-step.js';
 let v014Ctrl = null;
 let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
@@ -1176,6 +1182,13 @@ let ppBidirectional = false;  // CC-75: symmetric ±dist extrusion
 let hoveredFace = null;       // { partId, faceIndex }
 let selectedFace = null;      // { partId, faceIndex, face }
 let activeSketch = null;      // placed 2D rect/circle awaiting push/pull
+let selectedSketch = null;    // finished rectangle (or other closed sketch) face
+let sketchDrawPlane = null;   // plane locked when drawing onto a selected sketch face
+let rectKind = 'corner';      // 'corner' | 'center'
+try {
+  const savedRectKind = localStorage.getItem('chipcad.rectKind');
+  if (savedRectKind === 'center' || savedRectKind === 'corner') rectKind = savedRectKind;
+} catch (_) {}
 let hasFittedOnce = false;
 
 // DOM refs
@@ -1242,31 +1255,12 @@ function parseDimNumber(t) {
 function parseLenMm(str) {
   const s = String(str || '').trim();
   if (!s) return NaN;
-  if (s.includes('/')) {
-    if (s.endsWith('"') || s.toLowerCase().endsWith('in')) {
-      const n = parseDimNumber(s.replace(/["in]+$/i, ''));
-      return Number.isFinite(n) ? n * MM_PER_IN : NaN;
-    }
-    if (s.toLowerCase().endsWith('mm')) return parseDimNumber(s.replace(/mm$/i, ''));
-    const n = parseDimNumber(s);
-    return Number.isFinite(n) ? fromDisplay(n) : NaN;
-  }
-  if (s.endsWith('"') || s.toLowerCase().endsWith('in')) {
-    const num = parseFloat(s.replace(/["in]+$/i, '').trim());
-    return Number.isFinite(num) ? num * MM_PER_IN : NaN;
-  }
-  if (s.toLowerCase().endsWith('mm')) {
-    const num = parseFloat(s.replace(/mm$/i, '').trim());
-    return Number.isFinite(num) ? num : NaN;
-  }
-  if (/^[+-]?\d*\.?\d+$/.test(s)) {
-    const num = parseFloat(s);
-    return Number.isFinite(num) ? fromDisplay(num) : NaN;
-  }
+  // Shared parser: feet/inches/metric, mixed units, bare numbers in project units.
+  const parsed = parseLengthMm(s, prefs.units);
+  if (Number.isFinite(parsed)) return parsed;
   const paramVal = evalParamExpressionSync(s);
   if (Number.isFinite(paramVal)) return paramVal;
-  const num = parseFloat(s);
-  return Number.isFinite(num) ? fromDisplay(num) : NaN;
+  return NaN;
 }
 function fmtVol(mm3) {
   if (prefs.units === 'in') {
@@ -1776,7 +1770,7 @@ camera.updateProjectionMatrix();
 controls.minDistance = 0.5;
 renderer.domElement.addEventListener('wheel', (e) => {
   if (dimEditRec && dimEditRec.editing) return; // dimension editor owns the wheel
-  if (typeof isPpWheelActive === 'function' && isPpWheelActive() && !(e.ctrlKey && !e.altKey)) return; // Push/Pull owns the wheel (Ctrl+wheel still zooms, CC-113)
+  if (typeof numericInputUnderPointer === 'function' && numericInputUnderPointer(e)) return; // hover over a number field nudges that field
   e.preventDefault();
   let notches = e.deltaY;
   if (prefs.invertScroll) notches = -notches; // CC-91 Invert Scroll Zoom
@@ -3569,6 +3563,131 @@ function updatePushPullGizmo() {
   }
 }
 
+let ppDistPillEl = null;
+let ppDistPillInput = null;
+function ensurePpDistPill() {
+  if (ppDistPillEl) return ppDistPillEl;
+  ppDistPillEl = document.createElement('div');
+  ppDistPillEl.id = 'pp-dist-pill';
+  ppDistPillEl.className = 'pp-dist-pill hidden';
+  ppDistPillInput = document.createElement('input');
+  ppDistPillInput.id = 'pp-dist-pill-input';
+  ppDistPillInput.type = 'text';
+  ppDistPillInput.inputMode = 'decimal';
+  ppDistPillInput.setAttribute('aria-label', 'Push/Pull distance');
+  ppDistPillEl.appendChild(ppDistPillInput);
+  (document.getElementById('overlay-layer') || document.body).appendChild(ppDistPillEl);
+  ppDistPillEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+  ppDistPillInput.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyPpDistPill();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      ppCancelDrag(true);
+    }
+  });
+  ppDistPillInput.addEventListener('input', () => {
+    const d = parseLenMm(ppDistPillInput.value);
+    if (!Number.isFinite(d)) return;
+    if (!ppDrag) {
+      const tgt = getActivePpTarget();
+      if (tgt) ppStartWheelMode(tgt, null);
+    }
+    if (!ppDrag) return;
+    ppDrag.deltaMm = d;
+    ppDrag.wheelDeltaMm = d;
+    ppDistInput.value = fmtLen(d);
+    ppApplyDeltaToPreview(ppDrag, null, null);
+  });
+  return ppDistPillEl;
+}
+
+function hidePpDistPill() {
+  if (ppDistPillEl) ppDistPillEl.classList.add('hidden');
+}
+
+function syncPpDistPill() {
+  ensurePpDistPill();
+  if (!ppDistPillInput) return;
+  if (document.activeElement === ppDistPillInput) return;
+  const mm = ppDrag ? ppDrag.deltaMm : 0;
+  ppDistPillInput.value = fmtLen(mm);
+}
+
+function applyPpDistPill() {
+  const raw = ppDistPillInput ? ppDistPillInput.value : '';
+  const d = parseLenMm(raw);
+  if (!Number.isFinite(d) || Math.abs(d) < 1e-4) {
+    showToast('Enter a non-zero distance', true);
+    return;
+  }
+  ppDistInput.value = raw;
+  if (ppDrag) {
+    ppDrag.deltaMm = d;
+    ppDrag.wheelDeltaMm = d;
+  }
+  applyPushPull();
+}
+
+function updatePpDistPill() {
+  const tgt = getActivePpTarget();
+  const show = !!(tgt && (activeTool === 'push_pull' || activeSketch || ppDrag || ppGizmoGroup.visible));
+  if (!show) { hidePpDistPill(); return; }
+  ensurePpDistPill();
+  const origin = (ppDrag && ppDrag.origin) ? ppDrag.origin.clone().addScaledVector(ppDrag.normal, ppDrag.deltaMm || 0) : tgt.origin;
+  const scr = projectToScreen(origin);
+  if (!scr) { hidePpDistPill(); return; }
+  const wrap = document.getElementById('viewport-wrap') || document.body;
+  const wr = wrap.getBoundingClientRect();
+  ppDistPillEl.style.left = (scr.x + 18) + 'px';
+  ppDistPillEl.style.top = (scr.y - 14) + 'px';
+  ppDistPillEl.classList.remove('hidden');
+  syncPpDistPill();
+}
+
+let circleRadiusPillEl = null;
+let circleRadiusPillInput = null;
+function ensureCircleRadiusPill() {
+  if (circleRadiusPillEl) return circleRadiusPillEl;
+  circleRadiusPillEl = document.createElement('div');
+  circleRadiusPillEl.id = 'circle-radius-pill';
+  circleRadiusPillEl.className = 'pp-dist-pill hidden';
+  circleRadiusPillInput = document.createElement('input');
+  circleRadiusPillInput.id = 'circle-radius-pill-input';
+  circleRadiusPillInput.type = 'text';
+  circleRadiusPillInput.setAttribute('aria-label', 'Circle radius');
+  circleRadiusPillEl.appendChild(circleRadiusPillInput);
+  (document.getElementById('overlay-layer') || document.body).appendChild(circleRadiusPillEl);
+  circleRadiusPillEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+  circleRadiusPillInput.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); circleConfirmSizing(); }
+  });
+  circleRadiusPillInput.addEventListener('input', () => {
+    if (!circleSizingActive()) return;
+    const r = parseLenMm(circleRadiusPillInput.value);
+    if (Number.isFinite(r) && r > 0) circleSetRadius(r);
+  });
+  return circleRadiusPillEl;
+}
+
+function updateCircleRadiusPill() {
+  if (!circleSizingActive()) {
+    circleRadiusPillEl?.classList.add('hidden');
+    return;
+  }
+  ensureCircleRadiusPill();
+  const c = drawState.planeOrigin.clone().addScaledVector(drawState.uAxis, drawState.u0).addScaledVector(drawState.vAxis, drawState.v0);
+  const scr = projectToScreen(c);
+  if (!scr) { circleRadiusPillEl.classList.add('hidden'); return; }
+  circleRadiusPillEl.style.left = (scr.x + 16) + 'px';
+  circleRadiusPillEl.style.top = (scr.y - 12) + 'px';
+  circleRadiusPillEl.classList.remove('hidden');
+  if (document.activeElement !== circleRadiusPillInput) circleRadiusPillInput.value = fmtLen(drawState.radius);
+}
+
 function rayAxisParam(e, origin, normal) {
   const rect = renderer.domElement.getBoundingClientRect();
   const ndc = new THREE.Vector2(
@@ -4395,8 +4514,15 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
   const ok = await apiCall('/api/sketch/extrude', { method: 'POST', body });
   if (ok) {
     ppBidirectional = false;
+    if (sk && sk.id) {
+      const idx = drawnSketches.findIndex(s => s.id === sk.id);
+      if (idx !== -1) drawnSketches.splice(idx, 1);
+      if (selectedSketch && selectedSketch.id === sk.id) selectedSketch = null;
+      renderDrawnSketches();
+    }
     clearActiveSketch();
     hideHuds();
+    hidePpDistPill();
     const after = appState ? appState.parts.length : 0;
     let verb;
     if (mode === 'new' || (mode === 'auto' && after > before)) verb = 'New part';
@@ -4824,13 +4950,23 @@ function ppStickyHint(drag) {
   const st = ppWheelStepInfo(null).label;
   const fine = ppWheelStepInfo({ shiftKey: true }).label;
   statusHintEl.textContent = 'Push/Pull: ' + ppFmtDelta(drag.deltaMm) + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : '') +
-    ' — Scroll wheel ±' + st + ' or type distance (Shift ±' + fine + ' · Alt ±' + ppWheelStepInfo({ altKey: true }).label + ') • Enter to apply · Esc cancels';
+    ' — Drag arrows, hover the distance pill and scroll ±' + st + ', or type a distance • Enter to apply · Esc cancels';
 }
 
 function ppUpdateFromArrowDrag(e) {
-  // CC-113: dragging the Push/Pull arrow no longer changes the distance; the wheel / typed value rules.
   const drag = ppDrag;
   if (!drag) return;
+  const t = rayAxisParam(e, drag.origin, drag.normal);
+  let delta = (drag.dragBaseDeltaMm || 0) + (t - (drag.dragStartT || 0));
+  const step = computeAutoWheelStep({ e, worldPt: drag.origin }).mm;
+  if (!e.altKey && step > 0) delta = snapToStep(delta, step);
+  drag.deltaMm = delta;
+  drag.wheelDeltaMm = delta;
+  drag.upTo = null;
+  drag.upToRef = null;
+  ppClearUpToVisual();
+  ppApplyDeltaToPreview(drag, e, null);
+  syncPpDistPill();
   if (ppDragBadge.style.display !== 'none' && e && e.clientX != null) {
     ppDragBadge.style.left = (e.clientX + 14) + 'px';
     ppDragBadge.style.top = (e.clientY - 26) + 'px';
@@ -4935,6 +5071,7 @@ function ppCancelDrag(clearSelection = false) {
     clearActiveSketch();
     hideHuds();
     clearPpPreview();
+    hidePpDistPill();
     if (typeof ppHidePinchWarning === 'function') ppHidePinchWarning();
     ppBrep.failed = null;
   }
@@ -4950,6 +5087,7 @@ function ppStartWheelMode(tgt, e) {
   ppDistInput.value = fmtLen(0);
   ppStickyHint(ppDrag);
   updatePushPullGizmo();
+  updatePpDistPill();
 }
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
@@ -5008,21 +5146,14 @@ window.addEventListener('pointerup', async (e) => {
   drag.draggingArrow = false;
   controls.enabled = true;
   const movedPx = Math.hypot(e.clientX - (drag.downX ?? e.clientX), e.clientY - (drag.downY ?? e.clientY));
-  // CC-113: releasing the arrow never commits or changes the distance; Enter / Apply commits.
   drag.sticky = true;
   ppStickyHint(drag);
+  syncPpDistPill();
 });
 
 function isPpWheelActive() {
-  if (window.ChipCADHistory?.isRollbackMode?.()) return false;
-  if (dimEditRec && dimEditRec.editing) return false;
-  if (typeof circleSizingActive === 'function' && circleSizingActive()) return false;
-  if (typeof cc66Live !== 'undefined' && cc66Live) return false;
-  if (window.ChipCADShell?.isActive?.()) return false;
-  if (ppDrag) return true;
-  const tgt = getActivePpTarget();
-  if (!tgt) return false;
-  return !!(ppGizmoGroup.visible || !hudPushPull.classList.contains('hidden') || activeTool === 'push_pull');
+  // Wheel zooms everywhere; Push/Pull distance changes only when the cursor is over the distance pill.
+  return false;
 }
 
 window.addEventListener('wheel', (e) => {
@@ -5123,6 +5254,304 @@ function clearActiveSketch() {
   clearGroup(sketchGroup);
 }
 
+function isRectDrawTool(tool = activeTool) {
+  return isRectTool(tool);
+}
+
+function currentRectKind(e) {
+  if (activeTool === 'center_rect') return (e && (e.ctrlKey || e.metaKey)) ? 'corner' : 'center';
+  if (e && (e.ctrlKey || e.metaKey)) return rectKind === 'center' ? 'corner' : 'center';
+  return rectKind;
+}
+
+function setRectKind(kind, persist = true) {
+  rectKind = kind === 'center' ? 'center' : 'corner';
+  if (persist) {
+    try { localStorage.setItem('chipcad.rectKind', rectKind); } catch (_) {}
+  }
+  syncRectHintBar();
+}
+
+function rectHintText() {
+  if (rectKind === 'center') {
+    return 'Center Rectangle: Click the center, then drag out a corner (or type W, H + Enter). Ctrl = Corner. Esc cancels.';
+  }
+  return 'Corner Rectangle (R): Click start corner, then opposite corner (or type W, H + Enter). Ctrl = Center. Esc cancels.';
+}
+
+function ensureRectHintBar() {
+  let bar = document.getElementById('rect-hint-bar');
+  if (bar) return bar;
+  bar = document.createElement('div');
+  bar.id = 'rect-hint-bar';
+  bar.className = 'rect-hint-bar hidden';
+  bar.innerHTML = '<span class="rect-hint-lbl">Rectangle</span>'
+    + '<button type="button" data-rect-kind="corner">Corner</button>'
+    + '<button type="button" data-rect-kind="center">Center</button>'
+    + '<span class="rect-hint-mod">Ctrl switches</span>';
+  (document.getElementById('viewport-wrap') || document.body).appendChild(bar);
+  bar.addEventListener('pointerdown', (e) => e.stopPropagation());
+  bar.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-rect-kind]');
+    if (!btn) return;
+    setRectKind(btn.dataset.rectKind);
+    if (btn.dataset.rectKind === 'center' && activeTool === 'rect') setTool('center_rect');
+    else if (btn.dataset.rectKind === 'corner' && activeTool === 'center_rect') setTool('rect');
+    else if (statusHintEl) statusHintEl.textContent = rectHintText();
+  });
+  return bar;
+}
+
+function syncRectHintBar() {
+  const bar = ensureRectHintBar();
+  const on = isRectDrawTool();
+  bar.classList.toggle('hidden', !on);
+  bar.querySelectorAll('[data-rect-kind]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.rectKind === rectKind);
+  });
+}
+
+function hideRectHintBar() {
+  document.getElementById('rect-hint-bar')?.classList.add('hidden');
+}
+
+function rectBoundsFromDraw(ds) {
+  const kind = ds.rectKind || 'corner';
+  if (kind === 'center') return rectFromCenter(ds.u0, ds.v0, ds.u1, ds.v1);
+  return rectFromCorners(ds.u0, ds.v0, ds.u1, ds.v1);
+}
+
+function circleFrom3Points(a, b, c) {
+  const [ax, ay] = a, [bx, by] = b, [cx, cy] = c;
+  const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+  if (Math.abs(d) < 1e-9) return null;
+  const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+  const u = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+  const v = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+  return { u, v, radius: Math.hypot(ax - u, ay - v) };
+}
+
+function finishCircleFace(sk) {
+  drawState = null;
+  setDragReadout(null);
+  showSnapVisual(null);
+  if (!sk.id) sk.id = 'sk_' + (nextLocalId++);
+  sk.closed = true;
+  sk.kind = 'circle';
+  if (!drawnSketches.includes(sk)) drawnSketches.push(sk);
+  selectedSketch = sk;
+  activeSketch = null;
+  clearGroup(sketchGroup);
+  renderDrawnSketches();
+  renderer.render(scene, camera);
+  hideHuds();
+  const hint = 'Circle placed. Right-click the face for Push/Pull and more.';
+  if (statusHintEl) statusHintEl.textContent = hint;
+}
+
+function finishRectangleFace(sk) {
+  drawState = null;
+  setDragReadout(null);
+  showSnapVisual(null);
+  if (!sk.id) sk.id = 'sk_' + (nextLocalId++);
+  sk.closed = true;
+  sk.kind = 'rect';
+  if (!drawnSketches.includes(sk)) drawnSketches.push(sk);
+  selectedSketch = sk;
+  activeSketch = null;
+  clearGroup(sketchGroup);
+  renderDrawnSketches();
+  renderer.render(scene, camera);
+  selectedFace = null;
+  refreshHighlights();
+  hideHuds();
+  const hint = 'Rectangle placed. Right-click the face for Push/Pull and more.';
+  if (statusHintEl) statusHintEl.textContent = hint;
+  showToast(hint);
+}
+
+function allPickableSketches() {
+  const all = drawnSketches.slice();
+  if (activeSketch && !all.includes(activeSketch)) all.push(activeSketch);
+  return all;
+}
+
+function pickSketchFaceAtEvent(e) {
+  const sketches = allPickableSketches();
+  for (let i = sketches.length - 1; i >= 0; i--) {
+    const sk = sketches[i];
+    if (!sk || sk.kind !== 'rect') continue;
+    const hit = rayIntersectPlane(e, sk.planeOrigin, sk.normal);
+    if (!hit) continue;
+    const uv = worldToUV(sk, hit);
+    if (pointInRect(uv[0], uv[1], sk)) return { sketch: sk, point: hit };
+  }
+  return null;
+}
+
+function selectSketchFace(sk) {
+  selectedSketch = sk;
+  selectedFace = null;
+  selectedFaces = [];
+  selectedEdges = [];
+  selectedVertex = null;
+  selectedPartId = sk.targetPartId || selectedPartId;
+  renderDrawnSketches();
+  refreshHighlights();
+}
+
+let faceCaddyEl = null;
+function closeFaceCaddy() {
+  if (faceCaddyEl) { faceCaddyEl.remove(); faceCaddyEl = null; }
+}
+
+function startPushPullOnSketch(sk) {
+  if (!sk) return;
+  selectedSketch = sk;
+  activeSketch = sk;
+  renderSketchShape(sk, 0x10b981);
+  setTool('push_pull');
+}
+
+function startDrawOnSketch(sk, tool) {
+  if (!sk) return;
+  selectedSketch = sk;
+  sketchDrawPlane = {
+    planeOrigin: sk.planeOrigin.clone(),
+    uAxis: sk.uAxis.clone(),
+    vAxis: sk.vAxis.clone(),
+    normal: sk.normal.clone(),
+    targetPartId: sk.targetPartId || null,
+  };
+  setTool(tool);
+  if (statusHintEl) statusHintEl.textContent = 'Drawing on the rectangle face — click to start.';
+}
+
+function deleteSketchFace(sk) {
+  if (!sk) return;
+  const idx = drawnSketches.indexOf(sk);
+  if (idx !== -1) drawnSketches.splice(idx, 1);
+  if (selectedSketch === sk) selectedSketch = null;
+  if (activeSketch === sk) clearActiveSketch();
+  renderDrawnSketches();
+  closeFaceCaddy();
+  showToast('Deleted rectangle');
+}
+
+function startOffsetOnSketch(sk) {
+  if (!sk) return;
+  selectedSketch = sk;
+  setTool('offset');
+  offsetState = { sourceSketch: sk, distMm: 0, previewSketch: null };
+  statusHintEl.textContent = 'Offset: Move mouse inward/outward and click (or type distance + Enter).';
+}
+
+function startArtworkOnSketch(sk) {
+  if (sk?.targetPartId) {
+    selectedPartId = sk.targetPartId;
+    setTool('artwork_vcarve');
+    return;
+  }
+  showToast('Artwork / V-carve needs a solid part face. Push/Pull the rectangle first.', true);
+}
+
+// Shared action list for the left-click tool caddy and the right-click menu on a rectangle face.
+function getSketchFaceActions(sk) {
+  return [
+    { id: 'push_pull', label: 'Push / Pull', run: () => startPushPullOnSketch(sk) },
+    { id: 'line', label: 'Line', run: () => startDrawOnSketch(sk, 'line') },
+    { id: 'arc', label: 'Arc', run: () => startDrawOnSketch(sk, 'arc') },
+    { id: 'circle', label: 'Circle', run: () => startDrawOnSketch(sk, 'circle') },
+    { id: 'rect', label: 'Rectangle', run: () => startDrawOnSketch(sk, 'rect') },
+    { id: 'sep1', sep: true },
+    { id: 'offset', label: 'Offset', run: () => startOffsetOnSketch(sk) },
+    { id: 'artwork_vcarve', label: 'Artwork / V-Carve', run: () => startArtworkOnSketch(sk) },
+    { id: 'delete', label: 'Delete', danger: true, run: () => deleteSketchFace(sk) },
+  ];
+}
+
+function getSolidFaceActions(partId) {
+  const part = partId ? appState?.parts.find(p => p.id === partId) : null;
+  const actions = [
+    { id: 'push_pull', label: 'Push / Pull', run: () => cc71StartPushPull() },
+    { id: 'line', label: 'Line', run: () => { setTool('line'); statusHintEl.textContent = 'Line on Face: click to start drawing on the selected face.'; } },
+    { id: 'arc', label: 'Arc', run: () => setTool('arc') },
+    { id: 'circle', label: 'Circle', run: () => setTool('circle') },
+    { id: 'rect', label: 'Rectangle', run: () => setTool('rect') },
+    { id: 'sep1', sep: true },
+    { id: 'offset', label: 'Offset', run: () => { if (!cc66HandleContextAction('face', 'offset')) setTool('offset'); } },
+    { id: 'shell', label: 'Shell', run: () => setTool('shell') },
+    { id: 'hole', label: 'Hole', run: () => { if (!cc66HandleContextAction('face', 'hole_wizard')) setTool('hole_wizard'); } },
+    { id: 'draft', label: 'Draft', run: () => { if (!cc66HandleContextAction('face', 'draft')) setTool('draft'); } },
+    { id: 'artwork_vcarve', label: 'Artwork / V-Carve', run: () => setTool('artwork_vcarve') },
+    { id: 'sketch', label: 'Sketch on Face', run: () => cc71SketchOnFace() },
+    { id: 'sep2', sep: true },
+    { id: 'zoom_sel', label: 'Zoom to Selection', run: () => zoomToSelection() },
+    { id: 'duplicate', label: 'Duplicate', run: () => cc71DuplicatePart(partId) },
+  ];
+  if (part && isLinkedReplica(part)) {
+    actions.push({ id: 'make_unique', label: 'Make Unique (Linked ×' + replicaCount(part) + ')', run: () => makePartUnique(part.id) });
+  }
+  actions.push(
+    { id: 'rename', label: 'Rename', run: () => cc71RenamePart(partId) },
+    { id: 'hide', label: 'Hide', run: () => cc71HidePart(partId) },
+    { id: 'delete', label: 'Delete', danger: true, run: () => cc112RequestDelete(pk(partId)) },
+  );
+  return actions;
+}
+
+function openFaceCaddy(clientX, clientY, sk) {
+  closeFaceCaddy();
+  closePartContextMenu();
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu cc71-menu face-caddy';
+  menu.setAttribute('role', 'menu');
+  const head = document.createElement('div');
+  head.className = 'cc71-head';
+  head.textContent = 'Rectangle face';
+  menu.appendChild(head);
+  for (const a of getSketchFaceActions(sk)) {
+    if (a.sep) {
+      const d = document.createElement('div');
+      d.className = 'cc71-sep';
+      menu.appendChild(d);
+      continue;
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = a.label;
+    b.dataset.action = a.id;
+    if (a.danger) b.classList.add('cc71-danger');
+    b.onclick = (ev) => { ev.stopPropagation(); closeFaceCaddy(); a.run(); };
+    menu.appendChild(b);
+  }
+  document.body.appendChild(menu);
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.max(4, Math.min(clientX, window.innerWidth - w - 6)) + 'px';
+  menu.style.top = Math.max(4, Math.min(clientY, window.innerHeight - h - 6)) + 'px';
+  faceCaddyEl = menu;
+}
+
+function sketchPlaneSnapOpts() {
+  if (!sketchDrawPlane) return {};
+  return { planeOrigin: sketchDrawPlane.planeOrigin, planeNormal: sketchDrawPlane.normal };
+}
+
+function applySketchDrawPlane(state, snap) {
+  if (!sketchDrawPlane) return false;
+  state.planeOrigin = sketchDrawPlane.planeOrigin.clone();
+  state.uAxis = sketchDrawPlane.uAxis.clone();
+  state.vAxis = sketchDrawPlane.vAxis.clone();
+  state.normal = sketchDrawPlane.normal.clone();
+  state.targetPartId = sketchDrawPlane.targetPartId;
+  if (snap) {
+    const rel = snap.pos.clone().sub(state.planeOrigin);
+    state.u0 = rel.dot(state.uAxis);
+    state.v0 = rel.dot(state.vAxis);
+  }
+  return true;
+}
+
 function renderSketchShape(sk, colorHex = 0x2563eb) {
   clearGroup(sketchGroup);
   if (!sk) return;
@@ -5213,7 +5642,7 @@ function finalizeSketch(sk) {
   // (no extra click needed; wheel must not zoom the camera).
   const skTgt = getActivePpTarget();
   if (skTgt && skTgt.isSketch) ppStartWheelMode(skTgt, null);
-  else statusHintEl.textContent = 'Push/Pull: Scroll wheel or type distance • Enter to apply.';
+  else statusHintEl.textContent = 'Push/Pull: Drag the arrows, or type a distance in the pill • Enter to apply.';
 }
 
 // ---- Move (M) State ----
@@ -6717,6 +7146,8 @@ function animate() {
     controls.update();
   }
   updatePushPullGizmo();
+  updatePpDistPill();
+  updateCircleRadiusPill();
   updateNavWidget();
   updateDimensionOverlays();
   if (window.ChipCADInteract) window.ChipCADInteract.tick();
@@ -7028,7 +7459,8 @@ function circleWheelNotches(e) {
 }
 window.addEventListener('wheel', (e) => {
   if (!circleSizingActive()) return;
-  if (e.target && e.target.closest && e.target.closest('input, textarea, select')) return;
+  const overPill = !!(e.target && e.target.closest && e.target.closest('#circle-radius-pill, #circle-radius-pill-input'));
+  if (!overPill) return; // wheel zooms unless the cursor is over the radius pill
   e.preventDefault();
   e.stopImmediatePropagation();
   const dir = circleWheelNotches(e);
@@ -7070,7 +7502,30 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     return;
   }
 
-  if ((activeTool === 'rect' || activeTool === 'circle') && drawState) {
+  if ((activeTool === 'circle_2pt' || activeTool === 'circle_3pt') && drawState) {
+    const snap = findSnap(e, { planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal });
+    if (!snap) { showSnapVisual(null); return; }
+    const rel = snap.pos.clone().sub(drawState.planeOrigin);
+    const u1 = rel.dot(drawState.uAxis);
+    const v1 = rel.dot(drawState.vAxis);
+    showSnapVisual(snap, e);
+    if (activeTool === 'circle_2pt') {
+      const cu = (drawState.u0 + u1) * 0.5, cv = (drawState.v0 + v1) * 0.5;
+      const r = Math.hypot(u1 - drawState.u0, v1 - drawState.v0) * 0.5;
+      renderSketchShape({ kind: 'circle', planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal, u: cu, v: cv, radius: r });
+      setDragReadout(`Ø ${fmtLenUnit(r * 2)}`, e);
+    } else {
+      const pts = drawState.pts || [];
+      const preview = pts.concat([[u1, v1]]);
+      if (preview.length >= 3) {
+        const cc = circleFrom3Points(preview[0], preview[1], preview[2]);
+        if (cc) renderSketchShape({ kind: 'circle', planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal, u: cc.u, v: cc.v, radius: cc.radius });
+      }
+    }
+    return;
+  }
+
+  if ((isRectDrawTool() || activeTool === 'circle') && drawState) {
     const anchorPt = drawState.planeOrigin.clone().addScaledVector(drawState.uAxis, drawState.u0).addScaledVector(drawState.vAxis, drawState.v0);
     const snap = findSnap(e, { anchorPt, planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal });
     if (!snap) { showSnapVisual(null); return; }
@@ -7084,21 +7539,27 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     }
     let sqInfo = null;
     if (drawState.kind === 'rect' && !e.altKey && inferenceEngine) {
-      sqInfo = inferenceEngine.checkSquare(drawState.u0, drawState.v0, u1, v1, drawState.planeOrigin, drawState.uAxis, drawState.vAxis, drawState.normal);
-      if (sqInfo.isSquare) { u1 = sqInfo.u1; v1 = sqInfo.v1; }
+      if ((drawState.rectKind || 'corner') === 'center') {
+        const sq = squareCenterCorner(drawState.u0, drawState.v0, u1, v1);
+        if (Math.abs(Math.abs(u1 - drawState.u0) - Math.abs(v1 - drawState.v0)) < Math.max(Math.abs(u1 - drawState.u0), Math.abs(v1 - drawState.v0)) * 0.08) {
+          u1 = sq.u1; v1 = sq.v1; sqInfo = { isSquare: true };
+        }
+      } else {
+        sqInfo = inferenceEngine.checkSquare(drawState.u0, drawState.v0, u1, v1, drawState.planeOrigin, drawState.uAxis, drawState.vAxis, drawState.normal);
+        if (sqInfo.isSquare) { u1 = sqInfo.u1; v1 = sqInfo.v1; }
+      }
     }
     showSnapVisual(snap, e, sqInfo && sqInfo.isSquare ? { diagLine: sqInfo.diagLine, badgeOverride: 'Square' } : null);
     drawState.u1 = u1; drawState.v1 = v1;
     if (drawState.kind === 'rect') {
-      const w = Math.abs(u1 - drawState.u0);
-      const h = Math.abs(v1 - drawState.v0);
+      const bounds = rectBoundsFromDraw(drawState);
+      const size = rectSize(bounds);
       renderSketchShape({
         kind: 'rect',
         planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
-        uMin: Math.min(drawState.u0, u1), uMax: Math.max(drawState.u0, u1),
-        vMin: Math.min(drawState.v0, v1), vMax: Math.max(drawState.v0, v1),
+        uMin: bounds.uMin, uMax: bounds.uMax, vMin: bounds.vMin, vMax: bounds.vMax,
       });
-      setDragReadout(`${fmtLenUnit(w)} × ${fmtLenUnit(h)}${sqInfo && sqInfo.isSquare ? ' · Square' : ''}`, e);
+      setDragReadout(`${fmtLenUnit(size.w)} × ${fmtLenUnit(size.h)}${sqInfo && sqInfo.isSquare ? ' · Square' : ''}`, e);
     } else {
       const r = Math.hypot(u1 - drawState.u0, v1 - drawState.v0);
       renderSketchShape({
@@ -7347,6 +7808,18 @@ function cc124TreeMultiClick(e, partId) {
 function selectSubEntityAtEvent(e) {
   const eng = ensureInferenceEngine();
   if (!(typeof cc124IsMulti === "function" ? cc124IsMulti(e) : (e.shiftKey || e.ctrlKey || e.metaKey)) && hierGroupSel && hierGroupSel.size) hierGroupSel = new Set(); // CC-125
+  const sketchHit = pickSketchFaceAtEvent(e);
+  if (sketchHit) {
+    selectSketchFace(sketchHit.sketch);
+    hideHuds();
+    renderPartsList();
+    renderInspector();
+    openFaceCaddy(e.clientX, e.clientY, sketchHit.sketch);
+    if (statusHintEl) statusHintEl.textContent = 'Rectangle selected. Use the tool caddy, or right-click the face for Push/Pull and more.';
+    return;
+  }
+  closeFaceCaddy();
+  selectedSketch = null;
   const sub = eng ? eng.pickSubEntity(e) : null;
   if (!sub) {
     if (!cc124IsMulti(e)) {
@@ -7685,27 +8158,83 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     return;
   }
 
-  if (activeTool === 'rect' || activeTool === 'circle') {
+  if (activeTool === 'circle_2pt' || activeTool === 'circle_3pt') {
+    const snap = findSnap(e, drawState ? { planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal } : sketchPlaneSnapOpts());
+    if (!snap) return;
+    if (!drawState) {
+      clearActiveSketch(); hideHuds();
+      const fh = snap.faceHit;
+      const basis = sketchDrawPlane
+        ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
+        : makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      const planeOrigin = sketchDrawPlane ? sketchDrawPlane.planeOrigin.clone() : snap.pos.clone();
+      const rel = snap.pos.clone().sub(planeOrigin);
+      const u0 = sketchDrawPlane ? rel.dot(basis.u) : 0;
+      const v0 = sketchDrawPlane ? rel.dot(basis.v) : 0;
+      drawState = {
+        kind: activeTool, planeOrigin, uAxis: basis.u, vAxis: basis.v, normal: basis.n,
+        targetPartId: sketchDrawPlane?.targetPartId || fh?.partId || null,
+        u0, v0, u1: u0, v1: v0, pts: [[u0, v0]],
+      };
+      statusHintEl.textContent = activeTool === 'circle_2pt' ? 'Click the other end of the diameter.' : 'Click the second point on the circle.';
+      return;
+    }
+    const rel = snap.pos.clone().sub(drawState.planeOrigin);
+    const uv = [rel.dot(drawState.uAxis), rel.dot(drawState.vAxis)];
+    if (activeTool === 'circle_2pt') {
+      const cu = (drawState.u0 + uv[0]) * 0.5, cv = (drawState.v0 + uv[1]) * 0.5;
+      const r = Math.hypot(uv[0] - drawState.u0, uv[1] - drawState.v0) * 0.5;
+      if (r < 0.2) { showToast('Circle too small', true); return; }
+      finalizeSketch({
+        kind: 'circle', planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+        targetPartId: drawState.targetPartId, u: cu, v: cv, radius: r,
+      });
+      return;
+    }
+    drawState.pts.push(uv);
+    if (drawState.pts.length < 3) {
+      statusHintEl.textContent = 'Click the third point on the circle.';
+      return;
+    }
+    const cc = circleFrom3Points(drawState.pts[0], drawState.pts[1], drawState.pts[2]);
+    if (!cc || cc.radius < 0.2) { showToast('Those points do not make a circle', true); drawState.pts.pop(); return; }
+    finalizeSketch({
+      kind: 'circle', planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
+      targetPartId: drawState.targetPartId, u: cc.u, v: cc.v, radius: cc.radius,
+    });
+    return;
+  }
+
+  if (isRectDrawTool() || activeTool === 'circle') {
     if (!drawState) {
       clearActiveSketch();
       hideHuds();
-      const snap = findSnap(e);
+      const snap = findSnap(e, sketchPlaneSnapOpts());
       if (!snap) return;
       const fh = snap.faceHit;
-      const normalArr = fh?.face?.normal || [0, 0, 1];
-      const basis = makePlaneBasis(normalArr);
-      const planeOrigin = snap.pos.clone();
+      const normalArr = sketchDrawPlane ? [sketchDrawPlane.normal.x, sketchDrawPlane.normal.y, sketchDrawPlane.normal.z] : (fh?.face?.normal || [0, 0, 1]);
+      const basis = sketchDrawPlane
+        ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
+        : makePlaneBasis(normalArr);
+      const planeOrigin = sketchDrawPlane ? sketchDrawPlane.planeOrigin.clone() : snap.pos.clone();
+      const rel = snap.pos.clone().sub(planeOrigin);
+      const uStart = sketchDrawPlane ? rel.dot(basis.u) : 0;
+      const vStart = sketchDrawPlane ? rel.dot(basis.v) : 0;
+      const kindNow = isRectDrawTool() ? currentRectKind(e) : 'corner';
       drawState = {
-        kind: activeTool,
+        kind: isRectDrawTool() ? 'rect' : activeTool,
+        rectKind: kindNow,
         planeOrigin,
         uAxis: basis.u,
         vAxis: basis.v,
         normal: basis.n,
-        targetPartId: fh?.partId || null,
-        u0: 0, v0: 0, u1: 0, v1: 0,
+        targetPartId: sketchDrawPlane?.targetPartId || fh?.partId || null,
+        u0: uStart, v0: vStart, u1: uStart, v1: vStart,
       };
-      statusHintEl.textContent = activeTool === 'rect'
-        ? 'Click opposite corner (or type W, H + Enter, e.g. 40, 20).'
+      statusHintEl.textContent = isRectDrawTool()
+        ? (kindNow === 'center'
+          ? 'Click a corner (or type W, H + Enter). Size is centered on the first click.'
+          : 'Click opposite corner (or type W, H + Enter, e.g. 40, 20).')
         : 'Click edge for radius (or type radius + Enter, e.g. 15).';
       if (activeTool === 'circle') {
         // CC-76: start at a clean default radius (0.25" / 5 mm); wheel sizes it.
@@ -7721,15 +8250,14 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       }
     } else {
       if (drawState.kind === 'rect') {
-        const w = Math.abs(drawState.u1 - drawState.u0);
-        const h = Math.abs(drawState.v1 - drawState.v0);
-        if (w < 0.2 || h < 0.2) { showToast('Rectangle too small', true); return; }
-        finalizeSketch({
+        const bounds = rectBoundsFromDraw(drawState);
+        const size = rectSize(bounds);
+        if (size.w < 0.2 || size.h < 0.2) { showToast('Rectangle too small', true); return; }
+        finishRectangleFace({
           kind: 'rect',
           planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
           targetPartId: drawState.targetPartId,
-          uMin: Math.min(drawState.u0, drawState.u1), uMax: Math.max(drawState.u0, drawState.u1),
-          vMin: Math.min(drawState.v0, drawState.v1), vMax: Math.max(drawState.v0, drawState.v1),
+          uMin: bounds.uMin, uMax: bounds.uMax, vMin: bounds.vMin, vMax: bounds.vMax,
         });
       } else {
         circleConfirmSizing();
@@ -8014,6 +8542,7 @@ function hideHuds() {
   document.getElementById('hud-fillet')?.classList.toggle('hidden', activeTool !== 'fillet' && activeTool !== 'chamfer');
   document.getElementById('hud-followme')?.classList.toggle('hidden', activeTool !== 'follow_me');
   document.getElementById('hud-section')?.classList.toggle('hidden', activeTool !== 'section');
+  if (activeTool !== 'push_pull') hidePpDistPill();
 }
 
 function syncPpModeUi() {
@@ -8790,20 +9319,20 @@ function openContextMenu(clientX, clientY, kind, partId) {
 
   if (kind === 'face') {
     header('Face · ' + pname);
-    addItem('Push / Pull', () => cc71StartPushPull(), { id: 'push_pull' });
-    addItem('Offset', () => { if (!cc66HandleContextAction('face', 'offset')) setTool('offset'); }, { id: 'offset' });
-    addItem('Shell', () => setTool('shell'), { id: 'shell' });
-    addItem('Hole', () => { if (!cc66HandleContextAction('face', 'hole_wizard')) setTool('hole_wizard'); }, { id: 'hole' });
-    addItem('Draft', () => { if (!cc66HandleContextAction('face', 'draft')) setTool('draft'); }, { id: 'draft' });
-    addItem('Sketch on Face', () => cc71SketchOnFace(), { id: 'sketch' });
-    divider();
-    addItem('Zoom to Selection', () => zoomToSelection(), { id: 'zoom_sel' });
-    addItem('Duplicate', () => cc71DuplicatePart(partId), { id: 'duplicate' });
-    if (part && isLinkedReplica(part)) addItem('Make Unique (Linked ×' + replicaCount(part) + ')', () => makePartUnique(part.id), { id: 'make_unique' });
-    addItem('Rename', () => cc71RenamePart(partId), { id: 'rename' });
-    addItem('Hide', () => cc71HidePart(partId), { id: 'hide' });
+    for (const a of getSolidFaceActions(partId)) {
+      if (a.sep) { divider(); continue; }
+      addItem(a.label, a.run, { id: a.id, danger: !!a.danger });
+    }
     cc92AddIsolateItems(addItem, divider, partId);
-    addItem('Delete', () => cc112RequestDelete(pk(partId)), { id: 'delete', danger: true });
+  } else if (kind === 'sketch_face') {
+    header('Rectangle face');
+    const sk = selectedSketch;
+    if (sk) {
+      for (const a of getSketchFaceActions(sk)) {
+        if (a.sep) { divider(); continue; }
+        addItem(a.label, a.run, { id: a.id, danger: !!a.danger });
+      }
+    }
   } else if (kind === 'edge') {
     const n = selectedEdges.length;
     header((n > 1 ? n + ' Edges' : 'Edge') + ' · ' + pname);
@@ -8848,6 +9377,11 @@ function openContextMenu(clientX, clientY, kind, partId) {
   menu.style.top = y + 'px';
   ctxMenuEl = menu;
   window.ChipCAD?.updateContextBar?.();
+}
+
+function openSketchFaceContextMenu(clientX, clientY, sk) {
+  selectedSketch = sk;
+  openContextMenu(clientX, clientY, 'sketch_face', sk?.targetPartId || null);
 }
 
 // ==== CC-75: Compact Right-Click Options Menu during active Push/Pull ====
@@ -9078,6 +9612,12 @@ function cc71SelectForRightClick(e) {
       openPushPullContextMenu(e.clientX, e.clientY);
       return;
     }
+    const sketchHit = pickSketchFaceAtEvent(e);
+    if (sketchHit) {
+      selectSketchFace(sketchHit.sketch);
+      openSketchFaceContextMenu(e.clientX, e.clientY, sketchHit.sketch);
+      return;
+    }
     const sel = cc71SelectForRightClick(e);
     if (sel.kind !== 'empty') {
       renderPartsList(); renderInspector(); refreshHighlights();
@@ -9098,8 +9638,12 @@ function cc71SelectForRightClick(e) {
   window.addEventListener('pointercancel', () => { pendingCtx = null; }, true);
   window.addEventListener('pointerdown', (e) => {
     if (ctxMenuEl && !ctxMenuEl.contains(e.target)) closePartContextMenu();
+    if (faceCaddyEl && !faceCaddyEl.contains(e.target) && e.button === 0) {
+      // Left-click outside the caddy dismisses it; a click on empty space also clears via select.
+      if (!e.target.closest || !e.target.closest('#viewport')) closeFaceCaddy();
+    }
   }, true);
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePartContextMenu(); });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closePartContextMenu(); closeFaceCaddy(); } });
   window.addEventListener('wheel', () => closePartContextMenu(), { passive: true });
   window.addEventListener('blur', () => closePartContextMenu());
 })();
@@ -10779,9 +11323,15 @@ function setTool(tool) {
   if (tool !== 'fillet' && tool !== 'chamfer' && typeof highlightGroup !== 'undefined' && fcBrep.hidHighlights) { highlightGroup.visible = true; fcBrep.hidHighlights = false; }
   cancelActiveToolOp();
   if (tool !== 'push_pull') clearActiveSketch();
+  if (tool !== 'line' && tool !== 'arc' && tool !== 'circle' && tool !== 'circle_2pt' && tool !== 'circle_3pt' && !isRectTool(tool) && tool !== 'spline') sketchDrawPlane = null;
+  closeFaceCaddy();
   activeTool = tool;
+  if (tool === 'rect') setRectKind('corner', false);
+  if (tool === 'center_rect') setRectKind('center', false);
+  syncRectHintBar();
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
   hideHuds();
+  syncRectHintBar();
   syncActiveToolInToolbar(tool);
   if (v014Ctrl && v014Ctrl.onSetTool(tool)) {
     return;
@@ -10792,11 +11342,19 @@ function setTool(tool) {
   if (tool === 'paint') {
     hudPaint.classList.remove('hidden');
     statusHintEl.textContent = 'Paint Bucket: Pick a Color or Material, then click any part in 3D.';
-  } else if (tool === 'rect') {
-    statusHintEl.textContent = 'Rectangle (R): Click start corner on ground or any face, drag & click (or type W, H + Enter).';
+  } else if (tool === 'rect' || tool === 'center_rect') {
+    statusHintEl.textContent = rectHintText();
   } else if (tool === 'circle') {
     statusHintEl.textContent = 'Circle (C): Click the center on ground or any face, roll the mouse wheel to size (Shift = ultra-fine, Alt = coarse) or type a radius, then click or Enter to confirm.';
+  } else if (tool === 'circle_2pt') {
+    statusHintEl.textContent = '2-Point Circle: Click one end of the diameter, then the other end.';
+  } else if (tool === 'circle_3pt') {
+    statusHintEl.textContent = '3-Point Circle: Click three points on the circumference.';
   } else if (tool === 'push_pull') {
+    if (!activeSketch && selectedSketch) {
+      activeSketch = selectedSketch;
+      renderSketchShape(selectedSketch, 0x10b981);
+    }
     const tgt = getActivePpTarget();
     if (tgt) {
       if (tgt.isSketch) openPushPullHudForSketch(tgt.sketch);
@@ -10804,7 +11362,7 @@ function setTool(tool) {
       refreshHighlights();
       ppStartWheelMode(tgt, null);
     } else {
-      statusHintEl.textContent = 'Push / Pull (P): Click any face, then scroll wheel or type distance • Enter to apply.';
+      statusHintEl.textContent = 'Push / Pull (P): Click any face, then drag the arrows or type a distance in the pill • Enter to apply.';
     }
   } else if (tool === 'move') {
     statusHintEl.textContent = 'Move (M): Click base point on a part, drag to snap (Arrow keys lock X/Y/Z, Ctrl = Copy).';
@@ -11177,16 +11735,14 @@ async function commitVcbBuffer() {
   if (drawState && drawState.kind === 'rect') {
     const parts = raw.split(/[,xX]+/).map(s => parseLenMm(s));
     if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1]) && parts[0] > 0.1 && parts[1] > 0.1) {
-      const su = (drawState.u1 - drawState.u0) < 0 ? -1 : 1;
-      const sv = (drawState.v1 - drawState.v0) < 0 ? -1 : 1;
-      const u2 = drawState.u0 + su * parts[0];
-      const v2 = drawState.v0 + sv * parts[1];
-      finalizeSketch({
+      const bounds = (drawState.rectKind || 'corner') === 'center'
+        ? rectFromTypedCenter(drawState.u0, drawState.v0, parts[0], parts[1])
+        : rectFromTypedCorner(drawState.u0, drawState.v0, drawState.u1, drawState.v1, parts[0], parts[1]);
+      finishRectangleFace({
         kind: 'rect',
         planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
         targetPartId: drawState.targetPartId,
-        uMin: Math.min(drawState.u0, u2), uMax: Math.max(drawState.u0, u2),
-        vMin: Math.min(drawState.v0, v2), vMax: Math.max(drawState.v0, v2),
+        uMin: bounds.uMin, uMax: bounds.uMax, vMin: bounds.vMin, vMax: bounds.vMax,
       });
     }
     return;
@@ -11355,11 +11911,14 @@ document.addEventListener('keydown', (e) => {
     } else {
       apiCall('/api/redo', { method: 'POST' });
     }
-  } else if (e.key === 'Escape') {
+  } else   if (e.key === 'Escape') {
+    if (faceCaddyEl) { closeFaceCaddy(); return; }
     selectedFace = null;
+    selectedSketch = null;
     clearActiveSketch();
     cancelActiveToolOp();
     hideHuds();
+    hideRectHintBar();
     refreshHighlights();
     setTool('select');
   } else if (window.ChipCADHotkeys) {
@@ -11850,8 +12409,26 @@ function catmullRomToCubics(pts, closed) {
 function renderDrawnSketches() {
   clearGroup(drawnSketchGroup);
   for (const sk of drawnSketches) {
-    const isSel = (followMeState.profile && followMeState.profile.id === sk.id) || (followMeState.path && followMeState.path.id === sk.id);
+    const isSel = selectedSketch === sk || (followMeState.profile && followMeState.profile.id === sk.id) || (followMeState.path && followMeState.path.id === sk.id);
     const col = isSel ? 0xf59e0b : (sk.closed ? 0x0ea5e9 : 0x6366f1);
+    if (sk.kind === 'rect') {
+      const w = Math.abs(sk.uMax - sk.uMin), h = Math.abs(sk.vMax - sk.vMin);
+      if (w > 0.1 && h > 0.1) {
+        const fill = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshBasicMaterial({ color: isSel ? 0xf59e0b : 0x38bdf8, transparent: true, opacity: isSel ? 0.28 : 0.18, side: THREE.DoubleSide, depthTest: false })
+        );
+        const m = new THREE.Matrix4().makeBasis(sk.uAxis, sk.vAxis, sk.normal);
+        fill.quaternion.setFromRotationMatrix(m);
+        fill.position.copy(sk.planeOrigin)
+          .addScaledVector(sk.uAxis, (sk.uMin + sk.uMax) * 0.5)
+          .addScaledVector(sk.vAxis, (sk.vMin + sk.vMax) * 0.5)
+          .addScaledVector(sk.normal, 0.12);
+        fill.renderOrder = 905;
+        fill.userData.sketchId = sk.id;
+        drawnSketchGroup.add(fill);
+      }
+    }
     let pts3 = [];
     if (sk.closed) {
       const uv = sampleSketchOutlineUV(sk);
@@ -13904,16 +14481,21 @@ async function handleV013PointerUp(e) {
   if (activeTool === 'line') {
     if (!lineState) {
       clearActiveSketch(); hideHuds();
-      const snap = findSnap(e);
+      const snap = findSnap(e, sketchPlaneSnapOpts());
       if (!snap) return true;
       const fh = snap.faceHit;
-      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      const basis = sketchDrawPlane
+        ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
+        : makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      const planeOrigin = sketchDrawPlane ? sketchDrawPlane.planeOrigin.clone() : snap.pos.clone();
+      const rel = snap.pos.clone().sub(planeOrigin);
+      const startUV = sketchDrawPlane ? [rel.dot(basis.u), rel.dot(basis.v)] : [0, 0];
       lineState = {
-        planeOrigin: snap.pos.clone(),
+        planeOrigin,
         uAxis: basis.u, vAxis: basis.v, normal: basis.n,
-        targetPartId: fh?.partId || null,
-        ptsUV: [[0, 0]],
-        curUV: [0, 0],
+        targetPartId: sketchDrawPlane?.targetPartId || fh?.partId || null,
+        ptsUV: [startUV],
+        curUV: startUV.slice(),
         axisLock: null,
         curAxis: null,
       };
@@ -13941,19 +14523,24 @@ async function handleV013PointerUp(e) {
   if (activeTool === 'arc') {
     const snap = arcState
       ? findSnap(e, { planeOrigin: arcState.planeOrigin, planeNormal: arcState.normal })
-      : findSnap(e);
+      : findSnap(e, sketchPlaneSnapOpts());
     if (!snap) return true;
     if (!arcState) {
       clearActiveSketch();
       const fh = snap.faceHit;
-      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      const basis = sketchDrawPlane
+        ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
+        : makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      const planeOrigin = sketchDrawPlane ? sketchDrawPlane.planeOrigin.clone() : snap.pos.clone();
+      const rel = snap.pos.clone().sub(planeOrigin);
+      const p0 = sketchDrawPlane ? [rel.dot(basis.u), rel.dot(basis.v)] : [0, 0];
       arcState = {
         mode: arcMode,
-        planeOrigin: snap.pos.clone(),
+        planeOrigin,
         uAxis: basis.u, vAxis: basis.v, normal: basis.n,
-        targetPartId: fh?.partId || null,
+        targetPartId: sketchDrawPlane?.targetPartId || fh?.partId || null,
         phase: 1,
-        p0: [0, 0], p1: null, curArc: null,
+        p0, p1: null, curArc: null,
       };
     } else if (arcState.phase === 1) {
       arcState.p1 = snapUVStep(...worldToUV(arcState, snap.pos), e, snap);
@@ -14817,6 +15404,8 @@ function cc66HandleContextAction(kind, id) {
 window.addEventListener('wheel', (e) => {
   const fcActive = (activeTool === 'fillet' || activeTool === 'chamfer') && (fcState.edges.length > 0 || fcState.allEdges);
   if (!cc66Live && !fcActive) return;
+  const overField = !!(e.target && e.target.closest && e.target.closest('#cc66-live-val, #fc-val, .hud-input'));
+  if (!overField) return; // wheel zooms unless hovering the live number field
   if (e.target && e.target.closest && e.target.closest('textarea, select')) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -15100,7 +15689,12 @@ function parseWheelScrubInput(el) {
   }
 
   // Text dimension inputs: match clean numeric + optional unit suffix (or fractional inches)
-  if (!raw) return null;
+  if (!raw) return { value: 0, space: '', unit: prefs.units === 'in' ? '"' : '', isNumberType: false };
+  const mixedMm = parseLenMm(raw);
+  if (Number.isFinite(mixedMm) && /[a-zA-Z'"′″]|ft|in|mm|cm|\d\s*-\s*\d/.test(raw)) {
+    const unit = prefs.units === 'in' ? '"' : '';
+    return { value: toDisplay(mixedMm), space: '', unit, isNumberType: false, mixed: true };
+  }
   const fracMatch = raw.match(/^\s*([+-]?(?:\d+\s+)?)(\d+)\s*\/\s*(\d+)(\s*)(in|"|mm)?\s*$/i);
   if (fracMatch) {
     const wholeStr = (fracMatch[1] || '').trim();
@@ -15173,11 +15767,21 @@ function computeWheelScrubSpec(el, parsed, e) {
   };
 }
 
+function numericInputUnderPointer(e) {
+  if (!e || e.clientX == null) return null;
+  const hit = document.elementFromPoint(e.clientX, e.clientY);
+  if (!hit) return null;
+  const el = hit.tagName === 'INPUT' ? hit : hit.closest?.('input');
+  if (!el || el.tagName !== 'INPUT') return null;
+  return parseWheelScrubInput(el) ? el : null;
+}
+
 window.addEventListener('wheel', (e) => {
   if (dimEditRec && dimEditRec.editing) return; // inline 3D dimension editor owns its wheel
-  const el = document.activeElement;
-  if (!el || el.tagName !== 'INPUT') return;
+  const el = numericInputUnderPointer(e);
+  if (!el) return; // wheel zooms everywhere else
   if (window.ChipCADShell?.isActive?.() && el.id === 'v-sh-t') return; // Shell owns #v-sh-t with live clamping
+  if (circleSizingActive() && el.id === 'circle-radius-pill-input') return; // circle pill has its own handler
   const parsed = parseWheelScrubInput(el);
   if (!parsed) return;
 
@@ -15192,6 +15796,9 @@ window.addEventListener('wheel', (e) => {
   const dir = dy < 0 ? 1 : -1;
   const spec = computeWheelScrubSpec(el, parsed, e);
   let next = parsed.value + dir * spec.step;
+  if (spec.kind === 'in' || spec.kind === 'mm' || spec.kind === 'cm' || spec.kind === 'ft') {
+    next = snapToStep(next, spec.step);
+  }
 
   const minAttr = el.getAttribute('min');
   const maxAttr = el.getAttribute('max');
@@ -15201,7 +15808,6 @@ window.addEventListener('wheel', (e) => {
   else if (spec.minFloor !== null && parsed.value >= 0) next = Math.max(spec.minFloor, next);
   if (Number.isFinite(maxVal)) next = Math.min(maxVal, next);
 
-  // Format cleanly without floating-point noise
   const cleanNum = spec.kind === 'int'
     ? Math.round(next)
     : Number(next.toFixed(6));
@@ -16451,8 +17057,32 @@ function cc130FloorIdx(ladder, mm) {
 }
 
 // Base (unmodified) ladder index for the current view / manual pin.
+function cc130PixelsPerMmAt(worldPt) {
+  try {
+    const origin = worldPt && worldPt.clone ? worldPt.clone() : (controls?.target ? controls.target.clone() : new THREE.Vector3());
+    const p0 = projectToScreen(origin);
+    if (!p0) return 0;
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+    const p1 = projectToScreen(origin.clone().add(right));
+    if (!p1) return 0;
+    return Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  } catch (_) { return 0; }
+}
+
+function ppWheelWorldPoint() {
+  if (ppDrag && ppDrag.origin) return ppDrag.origin;
+  if (selectedFace?.hitPoint) return new THREE.Vector3(selectedFace.hitPoint[0], selectedFace.hitPoint[1], selectedFace.hitPoint[2]);
+  if (selectedFace?.face?.centroid) return new THREE.Vector3(...selectedFace.face.centroid);
+  return controls?.target || new THREE.Vector3();
+}
+
 function cc130BaseIndex(ladder) {
   if (cc130ManualMm) return cc130NearestIdx(ladder, cc130ManualMm);
+  const ppm = cc130PixelsPerMmAt(ppWheelWorldPoint());
+  if (ppm > 1e-9) {
+    const picked = pickNiceStepMm(ppm, prefs.units);
+    return cc130NearestIdx(ladder, picked.mm);
+  }
   const h = cc130VisibleHeightMm();
   const target = (h > 0 ? h : 500) * CC130_TARGET_FRACTION;
   return cc130NearestIdx(ladder, target);
@@ -16467,17 +17097,20 @@ function cc130BaseIndex(ladder) {
 function computeAutoWheelStep(opts = {}) {
   const units = opts.units || prefs.units;
   const ladder = cc130Ladder(units);
-  let i = cc130BaseIndex(ladder);
-  const e = opts.e;
-  if (e && e.shiftKey) i -= 2;
-  else if (e && (e.altKey || (e.ctrlKey && opts.ctrlCoarse))) i += 2;
-  if (Number.isFinite(opts.maxMm) && opts.maxMm > 0 && ladder[i] && ladder[i].mm > opts.maxMm) {
-    i = cc130FloorIdx(ladder, opts.maxMm);
+  if (cc130ManualMm) {
+    let i = cc130NearestIdx(ladder, cc130ManualMm);
+    if (opts.e && opts.e.shiftKey) i = Math.max(0, i - 1);
+    i = Math.max(0, Math.min(ladder.length - 1, i));
+    return { mm: ladder[i].mm, label: ladder[i].label, index: i, mode: 'manual', visibleHeightMm: cc130VisibleHeightMm() };
   }
-  i = Math.max(0, Math.min(ladder.length - 1, i));
+  const ppm = cc130PixelsPerMmAt(opts.worldPt || ppWheelWorldPoint());
+  const picked = pickNiceStepMm(ppm > 1e-9 ? ppm : 0, units, {
+    shift: !!(opts.e && opts.e.shiftKey),
+    maxMm: opts.maxMm,
+  });
   return {
-    mm: ladder[i].mm, label: ladder[i].label, index: i,
-    mode: cc130ManualMm ? 'manual' : 'auto',
+    mm: picked.mm, label: picked.label, index: picked.index,
+    mode: 'auto',
     visibleHeightMm: cc130VisibleHeightMm(),
   };
 }

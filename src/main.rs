@@ -32,6 +32,10 @@ const EMBED_V014: &str = include_str!("../web/v014.js");
 const EMBED_INFERENCE: &str = include_str!("../web/inference.js");
 const EMBED_THREEMF: &str = include_str!("../web/threemf.js");
 const EMBED_CATALOG: &str = include_str!("../web/catalog.js");
+const EMBED_LEN_PARSE: &str = include_str!("../web/len-parse.js");
+const EMBED_RECT_GEOM: &str = include_str!("../web/rect-geom.js");
+const EMBED_WHEEL_STEP: &str = include_str!("../web/wheel-step.js");
+const EMBED_TOOL_FAMILIES: &str = include_str!("../web/tool-families.js");
 const EMBED_THREE: &str = include_str!("../web/vendor/three.module.min.js");
 const EMBED_ORBIT: &str = include_str!("../web/vendor/OrbitControls.js");
 
@@ -182,6 +186,10 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         "/inference.js" => Some(("inference.js", "application/javascript; charset=utf-8", EMBED_INFERENCE)),
         "/threemf.js" => Some(("threemf.js", "application/javascript; charset=utf-8", EMBED_THREEMF)),
         "/catalog.js" => Some(("catalog.js", "application/javascript; charset=utf-8", EMBED_CATALOG)),
+        "/len-parse.js" => Some(("len-parse.js", "application/javascript; charset=utf-8", EMBED_LEN_PARSE)),
+        "/rect-geom.js" => Some(("rect-geom.js", "application/javascript; charset=utf-8", EMBED_RECT_GEOM)),
+        "/wheel-step.js" => Some(("wheel-step.js", "application/javascript; charset=utf-8", EMBED_WHEEL_STEP)),
+        "/tool-families.js" => Some(("tool-families.js", "application/javascript; charset=utf-8", EMBED_TOOL_FAMILIES)),
         "/vendor/three.module.min.js" => Some((
             "vendor/three.module.min.js",
             "application/javascript; charset=utf-8",
