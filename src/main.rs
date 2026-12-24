@@ -1,5 +1,6 @@
 mod artwork;
 mod dxf_svg;
+mod sketch_heal;
 mod io;
 mod mesh_io;
 mod model;
@@ -10,6 +11,7 @@ mod projects;
 mod skp;
 mod polypipe;
 mod joinery;
+mod dovetail;
 mod updater;
 
 use std::env;
@@ -33,6 +35,10 @@ const EMBED_TEXT_LABELS: &str = include_str!("../web/text-labels.js");
 const EMBED_INFERENCE: &str = include_str!("../web/inference.js");
 const EMBED_THREEMF: &str = include_str!("../web/threemf.js");
 const EMBED_CATALOG: &str = include_str!("../web/catalog.js");
+const EMBED_LEN_PARSE: &str = include_str!("../web/len-parse.js");
+const EMBED_RECT_GEOM: &str = include_str!("../web/rect-geom.js");
+const EMBED_WHEEL_STEP: &str = include_str!("../web/wheel-step.js");
+const EMBED_TOOL_FAMILIES: &str = include_str!("../web/tool-families.js");
 const EMBED_THREE: &str = include_str!("../web/vendor/three.module.min.js");
 const EMBED_ORBIT: &str = include_str!("../web/vendor/OrbitControls.js");
 
@@ -184,6 +190,10 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         "/inference.js" => Some(("inference.js", "application/javascript; charset=utf-8", EMBED_INFERENCE)),
         "/threemf.js" => Some(("threemf.js", "application/javascript; charset=utf-8", EMBED_THREEMF)),
         "/catalog.js" => Some(("catalog.js", "application/javascript; charset=utf-8", EMBED_CATALOG)),
+        "/len-parse.js" => Some(("len-parse.js", "application/javascript; charset=utf-8", EMBED_LEN_PARSE)),
+        "/rect-geom.js" => Some(("rect-geom.js", "application/javascript; charset=utf-8", EMBED_RECT_GEOM)),
+        "/wheel-step.js" => Some(("wheel-step.js", "application/javascript; charset=utf-8", EMBED_WHEEL_STEP)),
+        "/tool-families.js" => Some(("tool-families.js", "application/javascript; charset=utf-8", EMBED_TOOL_FAMILIES)),
         "/vendor/three.module.min.js" => Some((
             "vendor/three.module.min.js",
             "application/javascript; charset=utf-8",
@@ -645,6 +655,24 @@ struct JoineryReq {
     contact_axis: Option<usize>,
     #[serde(default)]
     preview: Option<bool>,
+    #[serde(default)]
+    variant: Option<String>,
+    #[serde(default)]
+    angle_deg: Option<f64>,
+    #[serde(default)]
+    angle: Option<String>,
+    #[serde(default)]
+    tail_count: Option<usize>,
+    #[serde(default)]
+    spacing: Option<f64>,
+    #[serde(default)]
+    half_pins: Option<bool>,
+    #[serde(default)]
+    cnc: Option<bool>,
+    #[serde(default)]
+    cutter_radius: Option<f64>,
+    #[serde(default)]
+    rough_bit_diameter: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -724,6 +752,13 @@ fn default_density() -> f64 { 0.70 }
 #[derive(Deserialize)]
 struct TextImportReq {
     data: String,
+}
+
+#[derive(Deserialize)]
+struct SketchSegReq {
+    segments: Vec<sketch_heal::Seg2>,
+    #[serde(default)]
+    tolerance_mm: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1119,8 +1154,11 @@ fn handle_request(
                 Err(e) => return json_err(400, e),
             };
             let mut st = state.lock().unwrap();
-            match st.polypipe(&body) {
-                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+            match st.polypipe_ids(&body) {
+                Ok(ids) => {
+                    let id = ids.first().cloned().unwrap_or_default();
+                    json_ok(&serde_json::json!({ "id": id, "ids": ids, "state": st.state_dto() }))
+                }
                 Err(e) => json_err(400, e),
             }
         }
@@ -1231,6 +1269,21 @@ fn handle_request(
                 body.bit_diameter.unwrap_or(6.35),
                 body.tab_count.unwrap_or(3),
                 body.contact_axis,
+                &{
+                    let cnc = body.cnc.unwrap_or(false);
+                    crate::joinery::dovetail_opts_from_request(
+                        body.variant.clone().unwrap_or_else(|| "through".into()),
+                        body.angle_deg.unwrap_or(0.0),
+                        body.angle.clone().unwrap_or_default(),
+                        body.tail_count.or(body.tab_count).unwrap_or(4),
+                        body.spacing.unwrap_or(0.0),
+                        body.half_pins.unwrap_or(true),
+                        cnc,
+                        body.bit_diameter.unwrap_or(if cnc { 12.7 } else { 6.35 }),
+                        body.rough_bit_diameter.unwrap_or(6.35),
+                        body.cutter_radius.unwrap_or(0.0),
+                    )
+                },
                 body.preview.unwrap_or(false),
             ) {
                 Ok(v) => json_ok(&v),
@@ -1278,7 +1331,10 @@ fn handle_request(
                 Err(e) => return json_err(400, e),
             };
             match dxf_svg::parse_dxf(&body.data) {
-                Ok(sketches) => json_ok(&serde_json::json!({ "sketches": sketches })),
+                Ok(sketches) => {
+                    let segments = sketch_heal::sketches_to_segments(&sketches);
+                    json_ok(&serde_json::json!({ "sketches": sketches, "segments": segments }))
+                }
                 Err(e) => json_err(400, e),
             }
         }
@@ -1289,9 +1345,30 @@ fn handle_request(
                 Err(e) => return json_err(400, e),
             };
             match dxf_svg::parse_svg(&body.data) {
-                Ok(sketches) => json_ok(&serde_json::json!({ "sketches": sketches })),
+                Ok(sketches) => {
+                    let segments = sketch_heal::sketches_to_segments(&sketches);
+                    json_ok(&serde_json::json!({ "sketches": sketches, "segments": segments }))
+                }
                 Err(e) => json_err(400, e),
             }
+        }
+
+        (Method::Post, "/api/sketch/check") => {
+            let body: SketchSegReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let tol = body.tolerance_mm.unwrap_or(sketch_heal::DEFAULT_TOLERANCE_MM);
+            json_ok(&sketch_heal::check_segments(&body.segments, tol))
+        }
+
+        (Method::Post, "/api/sketch/heal") => {
+            let body: SketchSegReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let tol = body.tolerance_mm.unwrap_or(sketch_heal::DEFAULT_TOLERANCE_MM);
+            json_ok(&sketch_heal::heal_segments(&body.segments, tol))
         }
 
         (Method::Post, "/api/import/mesh") => {
@@ -1913,5 +1990,46 @@ fn main() {
     for mut req in server.incoming_requests() {
         let resp = handle_request(&mut req, &state, &cfg.web_dir);
         let _ = req.respond(resp);
+    }
+}
+
+#[cfg(test)]
+mod web_history_wheel_tests {
+    const STYLE: &str = include_str!("../web/style.css");
+    const HISTORY: &str = include_str!("../web/history.js");
+    const APP: &str = include_str!("../web/app.js");
+    const WALK: &str = include_str!("../web/build-walkthrough.js");
+
+    #[test]
+    fn jog_drums_are_half_as_thick() {
+        assert!(STYLE.contains(".cc170-jog { position: relative; width: 18px;"));
+        assert!(STYLE.contains(".cc170-wheel { position: fixed; z-index: 34; width: 28px;"));
+        assert!(APP.contains("const v = any ? '36px' : '0px';"));
+        assert!(WALK.contains("const v = (active || hwOn) ? '36px' : '0px';"));
+    }
+
+    #[test]
+    fn history_wheel_scrub_is_hover_only() {
+        assert!(!HISTORY.contains("closest('#hist-section')"));
+        assert!(!HISTORY.contains("roll the wheel over Part Steps to scrub history"));
+        assert!(APP.contains("root.addEventListener('wheel'"));
+        assert!(HISTORY.contains("Mouse-wheel history scrubbing lives only on the docked History Wheel"));
+    }
+
+    #[test]
+    fn arrow_keys_step_history_off_the_wheel() {
+        assert!(HISTORY.contains("e.key !== 'ArrowUp' && e.key !== 'ArrowDown'"));
+        assert!(HISTORY.contains("pointerOverHistoryWheel()"));
+        assert!(HISTORY.contains("arrowsOwnedByTool"));
+        assert!(APP.contains("arrowsOwnedByTool:"));
+        assert!(HISTORY.contains("stepHistoryLogical(e.key === 'ArrowUp' ? -1 : 1)"));
+    }
+
+    #[test]
+    fn part_steps_sort_is_display_only_and_persisted() {
+        assert!(HISTORY.contains("chipcad.histStepsOrder"));
+        assert!(HISTORY.contains("stepsOrder === 'desc' ? logical.slice().reverse() : logical"));
+        assert!(HISTORY.contains("Independent of Part Steps display order"));
+        assert!(APP.contains("id=\"hist-sort-toggle\""));
     }
 }

@@ -259,7 +259,7 @@ function handleSetTool(tool) {
     'boolean_combine', 'split_body', 'rib_emboss', 'draft', 'thread',
     'mirror_3d', 'pattern_3d', 'direct_face', 'align', 'assemblies',
     'protractor', 'text_3d', 'artwork_vcarve', 'construction_geom', 'mass_props',
-    'dxf_svg', 'mesh_slicer', 'parameters', 'drawings',
+    'dxf_svg', 'mesh_slicer', 'parameters', 'drawings', 'sketch_heal',
   ]);
   if (!V014_TOOLS.has(tool)) return false;
 
@@ -294,6 +294,7 @@ function handleSetTool(tool) {
     case 'construction_geom': openConstructionGeomHud(); break;
     case 'mass_props': openMassPropsHud(); break;
     case 'dxf_svg': openDxfSvgHud(); break;
+    case 'sketch_heal': window.ChipCADSketchHeal?.open?.(); break;
     case 'mesh_slicer': openMeshSlicerHud(); break;
     case 'parameters': openParametersHud(); break;
     case 'drawings': openDrawingsModal(); break;
@@ -1416,9 +1417,8 @@ function openShellHud() {
 
     const onWheel = (e) => {
       if (!shellState) return;
-      // If user explicitly focused some OTHER input (e.g. Inspector), let site-wide scrubber own it
-      const ae = document.activeElement;
-      if (ae && ae.tagName === 'INPUT' && ae.id !== 'v-sh-t') return;
+      const overField = !!(e.target && e.target.closest && e.target.closest('#v-sh-t'));
+      if (!overField) return; // wheel zooms unless the cursor is over the wall-thickness field
       e.preventDefault();
       e.stopImmediatePropagation();
       let dy = e.deltaY;
@@ -1658,6 +1658,9 @@ function openWoodworkHud() {
         <option value="dogbone">CNC Dogbone Reliefs</option>
         <option value="finger_joint">Finger / Box Joint</option>
         <option value="tab_slot">Tab &amp; Slot (Mortise/Tenon)</option>
+        <option value="dovetail">Through Dovetail</option>
+        <option value="half_blind_dovetail">Half-blind Dovetail</option>
+        <option value="sliding_dovetail">Sliding Dovetail</option>
       </select>
     </div>
     <div class="hud-row"><label class="hud-label">Part A</label><select id="v-ww-a" class="v-in">${partOptionsHtml(getActivePartId())}</select></div>
@@ -2241,19 +2244,29 @@ function openDxfSvgHud() {
       const endpoint = f.name.toLowerCase().endsWith('.svg') ? '/api/import/svg' : '/api/import/dxf';
       const res = await bridge.apiCall(endpoint, { method: 'POST', body: { data: text }, skipState: true });
       if (res?.sketches?.length) {
+        if (window.ChipCADLayers && window.ChipCADLayers.ingestDxfSketches) {
+          await window.ChipCADLayers.ingestDxfSketches(res.sketches);
+        }
         for (const sk of res.sketches) {
-          if (sk.kind === 'circle' && sk.center && sk.radius) {
+          const layerId = (window.ChipCADLayers && sk.layer && window.ChipCADLayers.getState)
+            ? (window.ChipCADLayers.getState().items.find(l => String(l.name).toLowerCase() === String(sk.layer).toLowerCase()) || {}).id
+            : null;
+          const ctx = layerId ? { layerId } : null;
+          if (window.ChipCADSketchHeal?.addImportedSketch) {
+            window.ChipCADSketchHeal.addImportedSketch(sk, ctx);
+          } else if (sk.kind === 'circle' && sk.center && sk.radius) {
             const pts = [];
             for (let i = 0; i < 36; i++) {
               const a = (i / 36) * Math.PI * 2;
               pts.push([sk.center[0] + sk.radius * Math.cos(a), sk.center[1] + sk.radius * Math.sin(a)]);
             }
-            bridge.addPolygonSketch(pts, null);
+            bridge.addPolygonSketch(pts, ctx);
           } else if (sk.points?.length >= 3) {
-            bridge.addPolygonSketch(sk.points, null);
+            bridge.addPolygonSketch(sk.points, ctx);
           }
         }
         bridge.showToast(`Imported ${res.sketches.length} 2D sketch shape(s) from ${f.name}`);
+        window.ChipCADSketchHeal?.afterImport?.();
       }
     };
     document.getElementById('v-exp-dxf').onclick = () => {

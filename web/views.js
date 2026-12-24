@@ -695,7 +695,7 @@ function init(C) {
       }
       return '<div class="cvp-saved-row" draggable="true" data-cv-scene-id="' + esc(v.id) + '" data-cv-index="' + i + '">' +
         '<span class="cvp-drag-handle" title="Drag to reorder (or right-click for scene options)" aria-hidden="true">&#8942;&#8942;</span>' +
-        '<button type="button" class="cvp-saved-name" data-cv-restore="' + esc(v.id) + '" title="Restore this scene (camera, eye toggles, part visibility). Double-click to rename. Right-click for more options.">' + esc(v.name) + '</button>' +
+        '<button type="button" class="cvp-saved-name" data-cv-restore="' + esc(v.id) + '" title="Restore this scene (camera, eye toggles, part visibility, layer visibility). Double-click to rename. Right-click for more options.">' + esc(v.name) + '</button>' +
         '<button type="button" class="cvp-saved-act" data-cv-rename="' + esc(v.id) + '" title="Edit scene (name, View toggles, camera)">' + ICON_RENAME + '</button>' +
         '</div>';
     }).join('');
@@ -730,6 +730,8 @@ function init(C) {
       // CC-166: Interact joint positions (door hinge angles, drawer slide extension)
       // so the scene comes back exactly as it was captured.
       interact: captureInteractJoints(),
+      // Layers: remember which layers were visible when this scene was captured.
+      layers: window.ChipCADLayers ? window.ChipCADLayers.captureVisibility() : undefined,
     };
   }
 
@@ -845,6 +847,9 @@ function init(C) {
     // (scenes without saved joint positions restore fully closed). Applied after the
     // Exploded View restore; explode offsets are composed on top at render time.
     restoreInteractJoints(v);
+    if (v.layers && window.ChipCADLayers) {
+      try { await window.ChipCADLayers.restoreVisibility(v.layers); } catch (_) {}
+    }
     if (v.camera && Array.isArray(v.camera.position) && Array.isArray(v.camera.target)) {
       animateCamera(new THREE.Vector3().fromArray(v.camera.position), new THREE.Vector3().fromArray(v.camera.target),
         Array.isArray(v.camera.up) ? new THREE.Vector3().fromArray(v.camera.up) : new THREE.Vector3(0, 0, 1));

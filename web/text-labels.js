@@ -910,6 +910,15 @@
   root.ChipCADTextLabels = {
     core: Core,
     getLabels: () => serializeLabels(labels, settings),
+    getSelectedId: () => selectedId,
+    assignSelectedLayer: (layerId) => {
+      const lab = labels.find(l => l.id === selectedId);
+      if (!lab || !layerId) return false;
+      lab.layerId = layerId;
+      persist();
+      render();
+      return true;
+    },
     getSettings: () => ({ ...settings }),
     loadFromState,
     labelsVisible,

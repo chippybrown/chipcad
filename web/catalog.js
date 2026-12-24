@@ -145,6 +145,10 @@
     const info = r.data.info || {};
     const tris = info.triangle_count ? (' (' + info.triangle_count + ' triangles)') : '';
     applyImportedState(r.data.state, 'Imported SketchUp model "' + file.name + '"' + tris);
+    const tags = (r.data.info && r.data.info.tags) || [];
+    if (window.ChipCADLayers && window.ChipCADLayers.ingestImportedTags) {
+      await window.ChipCADLayers.ingestImportedTags(tags, r.data.id);
+    }
     return r.data;
   }
 

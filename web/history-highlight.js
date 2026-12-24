@@ -197,6 +197,22 @@
             }
           }
           dogbones.push({ p0, p1, ax, r, h, center: add(p0, mul(ax, h / 2)) });
+        } else if (t.shape === 'prism' && Array.isArray(t.points) && t.points.length) {
+          const nAx = Array.isArray(t.normal) ? t.normal : [0, 0, 1];
+          const uAx = Array.isArray(t.u_axis) ? t.u_axis : [1, 0, 0];
+          const vAx = Array.isArray(t.v_axis) ? t.v_axis : [0, 1, 0];
+          const origin = Array.isArray(t.plane_origin) ? t.plane_origin : (t.a || [0, 0, 0]);
+          const dist = Math.max(t.distance || 1, 0.5);
+          for (const uv of t.points) {
+            for (const s of [0, dist]) {
+              const p = [
+                origin[0] + uAx[0] * uv[0] + vAx[0] * uv[1] + nAx[0] * s,
+                origin[1] + uAx[1] * uv[0] + vAx[1] * uv[1] + nAx[1] * s,
+                origin[2] + uAx[2] * uv[0] + vAx[2] * uv[1] + nAx[2] * s,
+              ];
+              allPts.push(mapPoint(p, ops));
+            }
+          }
         } else if (isPt(t.a) && isPt(t.b)) {
           const mn = [Math.min(t.a[0], t.b[0]), Math.min(t.a[1], t.b[1]), Math.min(t.a[2], t.b[2])];
           const mx = [Math.max(t.a[0], t.b[0]), Math.max(t.a[1], t.b[1]), Math.max(t.a[2], t.b[2])];
