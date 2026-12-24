@@ -86,6 +86,15 @@ impl Default for PolyPipeProfile {
     }
 }
 
+/// One independent PolyPipe path (used when several disconnected lines are piped together).
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct PolyPipePathSpec {
+    #[serde(default)]
+    pub path: Vec<[f64; 3]>,
+    #[serde(default)]
+    pub closed: bool,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct PolyPipeReq {
     /// Ordered path points in mm (a single chained path).
@@ -93,6 +102,10 @@ pub struct PolyPipeReq {
     pub path: Vec<[f64; 3]>,
     #[serde(default)]
     pub closed: bool,
+    /// When non-empty, each entry is an independent path that shares this request's profile
+    /// and settings. `path` / `closed` remain the single-path form for older clients.
+    #[serde(default)]
+    pub paths: Vec<PolyPipePathSpec>,
     #[serde(default)]
     pub reverse: bool,
     #[serde(default)]
@@ -882,23 +895,74 @@ fn solid_of(st: &AppState, id: &str) -> Result<Body, String> {
         .ok_or_else(|| "PolyPipe Add / Remove / Intersect needs a solid B-Rep target part (not an imported mesh)".to_string())
 }
 
+fn path_specs(req: &PolyPipeReq) -> Vec<PolyPipePathSpec> {
+    if !req.paths.is_empty() {
+        req.paths.clone()
+    } else {
+        vec![PolyPipePathSpec {
+            path: req.path.clone(),
+            closed: req.closed,
+        }]
+    }
+}
+
+fn req_for_path(req: &PolyPipeReq, spec: &PolyPipePathSpec) -> PolyPipeReq {
+    let mut one = req.clone();
+    one.path = spec.path.clone();
+    one.closed = spec.closed;
+    one.paths.clear();
+    one
+}
+
+fn build_all_bodies(req: &PolyPipeReq) -> Result<Vec<Body>, String> {
+    let specs = path_specs(req);
+    if specs.is_empty() {
+        return Err("Pick a path with at least two points (click edges or choose a sample path)".into());
+    }
+    let mut bodies = Vec::with_capacity(specs.len());
+    for (i, spec) in specs.iter().enumerate() {
+        let one = req_for_path(req, spec);
+        let (body, _, _) = build_polypipe_body(&one).map_err(|e| {
+            if specs.len() == 1 {
+                e
+            } else {
+                format!("Path {}: {e}", i + 1)
+            }
+        })?;
+        bodies.push(body);
+    }
+    Ok(bodies)
+}
+
 impl AppState {
     /// Create a PolyPipe solid, or combine it with a target part. One undo step.
+    /// Several independent paths in `req.paths` are applied together as one undo step.
+    #[allow(dead_code)]
     pub fn polypipe(&mut self, req: &PolyPipeReq) -> Result<String, String> {
-        let (body, _, _) = build_polypipe_body(req)?;
+        self.polypipe_ids(req).map(|ids| ids.into_iter().next().unwrap_or_default())
+    }
+
+    /// Same as [`Self::polypipe`], but returns every created / affected part id.
+    pub fn polypipe_ids(&mut self, req: &PolyPipeReq) -> Result<Vec<String>, String> {
+        let bodies = build_all_bodies(req)?;
         let mode = req.mode.trim().to_ascii_lowercase();
         let label = shape_label(&req.profile.shape);
         let hollow = if req.hollow { " Hollow" } else { "" };
         match mode.as_str() {
             "new" | "" => {
                 self.push_undo();
-                let n = self.project.parts.len() + 1;
-                let name = req
-                    .name
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| format!("PolyPipe {label}{hollow} {n}"));
-                bake_new_part(self, body, name)
+                let count = bodies.len();
+                let mut ids = Vec::with_capacity(count);
+                let named = req.name.clone().filter(|s| !s.trim().is_empty());
+                for (i, body) in bodies.into_iter().enumerate() {
+                    let n = self.project.parts.len() + 1;
+                    let name = match &named {
+                        Some(custom) if count == 1 && i == 0 => custom.clone(),
+                        _ => format!("PolyPipe {label}{hollow} {n}"),
+                    };
+                    ids.push(bake_new_part(self, body, name)?);
+                }
+                Ok(ids)
             }
             "add" | "union" | "remove" | "cut" | "subtract" | "intersect" => {
                 let tid = req
@@ -915,9 +979,12 @@ impl AppState {
                 } else {
                     BoolOp::Cut
                 };
-                let result = boolean(&target, &body, op)
-                    .map_err(|e| format!("PolyPipe {mode} failed: {e:?}"))?
-                    .ok_or_else(|| format!("PolyPipe {mode} produced no solid (the pipe may not overlap the target)"))?;
+                let mut result = target;
+                for body in &bodies {
+                    result = boolean(&result, body, op)
+                        .map_err(|e| format!("PolyPipe {mode} failed: {e:?}"))?
+                        .ok_or_else(|| format!("PolyPipe {mode} produced no solid (the pipe may not overlap the target)"))?;
+                }
                 self.push_undo();
                 let step_data = solidcraft_kernel::step_export(&[&result], "polypipe").map_err(|e| format!("STEP bake failed: {e:?}"))?;
                 let ev = tessellate_body(result)?;
@@ -929,11 +996,14 @@ impl AppState {
                 };
                 self.project.parts[idx].steps.clear();
                 self.cache.insert(tid.clone(), Ok(ev));
+                let mut ids = vec![tid];
                 if req.keep_pipe && !is_add {
-                    let n = self.project.parts.len() + 1;
-                    bake_new_part(self, body, format!("PolyPipe {label}{hollow} {n}"))?;
+                    for body in bodies {
+                        let n = self.project.parts.len() + 1;
+                        ids.push(bake_new_part(self, body, format!("PolyPipe {label}{hollow} {n}"))?);
+                    }
                 }
-                Ok(tid)
+                Ok(ids)
             }
             other => Err(format!("Unknown PolyPipe result mode: {other}")),
         }
@@ -1039,5 +1109,55 @@ mod tests {
         app.undo().unwrap();
         app.undo().unwrap();
         assert_eq!(app.project.parts.len(), before);
+    }
+
+    #[test]
+    fn multi_path_creates_one_part_per_path_and_one_undo() {
+        let mut app = AppState::new();
+        let before = app.project.parts.len();
+        let req: PolyPipeReq = serde_json::from_value(serde_json::json!({
+            "paths": [
+                { "path": [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]], "closed": false },
+                { "path": [[0.0, 30.0, 0.0], [40.0, 30.0, 0.0]], "closed": false },
+                { "path": [[0.0, 60.0, 0.0], [0.0, 60.0, 40.0]], "closed": false }
+            ],
+            "profile": { "shape": "circle", "diameter": 8.0 }
+        }))
+        .unwrap();
+        let ids = app.polypipe_ids(&req).unwrap();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(app.project.parts.len(), before + 3);
+        for id in &ids {
+            assert!(app.cache.get(id).unwrap().is_ok());
+        }
+        app.undo().unwrap();
+        assert_eq!(app.project.parts.len(), before);
+        assert!(app.undo().is_err(), "multi-path create must be a single undo step");
+    }
+
+    #[test]
+    fn multi_path_rejects_all_when_one_path_is_invalid() {
+        let mut app = AppState::new();
+        let before = app.project.parts.len();
+        let req: PolyPipeReq = serde_json::from_value(serde_json::json!({
+            "paths": [
+                { "path": [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]] },
+                { "path": [[0.0, 10.0, 0.0]] }
+            ],
+            "profile": { "shape": "circle" }
+        }))
+        .unwrap();
+        let err = app.polypipe_ids(&req).unwrap_err();
+        assert!(err.contains("Path 2"), "err={err}");
+        assert_eq!(app.project.parts.len(), before);
+    }
+
+    #[test]
+    fn single_path_request_still_works_without_paths_array() {
+        let mut app = AppState::new();
+        let req = req_with(vec![[0.0, 0.0, 0.0], [25.0, 0.0, 0.0]], "circle");
+        let id = app.polypipe(&req).unwrap();
+        assert_eq!(app.project.parts.len(), 1);
+        assert!(app.cache.get(&id).unwrap().is_ok());
     }
 }

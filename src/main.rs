@@ -1117,8 +1117,11 @@ fn handle_request(
                 Err(e) => return json_err(400, e),
             };
             let mut st = state.lock().unwrap();
-            match st.polypipe(&body) {
-                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+            match st.polypipe_ids(&body) {
+                Ok(ids) => {
+                    let id = ids.first().cloned().unwrap_or_default();
+                    json_ok(&serde_json::json!({ "id": id, "ids": ids, "state": st.state_dto() }))
+                }
                 Err(e) => json_err(400, e),
             }
         }
@@ -1911,5 +1914,46 @@ fn main() {
     for mut req in server.incoming_requests() {
         let resp = handle_request(&mut req, &state, &cfg.web_dir);
         let _ = req.respond(resp);
+    }
+}
+
+#[cfg(test)]
+mod web_history_wheel_tests {
+    const STYLE: &str = include_str!("../web/style.css");
+    const HISTORY: &str = include_str!("../web/history.js");
+    const APP: &str = include_str!("../web/app.js");
+    const WALK: &str = include_str!("../web/build-walkthrough.js");
+
+    #[test]
+    fn jog_drums_are_half_as_thick() {
+        assert!(STYLE.contains(".cc170-jog { position: relative; width: 18px;"));
+        assert!(STYLE.contains(".cc170-wheel { position: fixed; z-index: 34; width: 28px;"));
+        assert!(APP.contains("const v = any ? '36px' : '0px';"));
+        assert!(WALK.contains("const v = (active || hwOn) ? '36px' : '0px';"));
+    }
+
+    #[test]
+    fn history_wheel_scrub_is_hover_only() {
+        assert!(!HISTORY.contains("closest('#hist-section')"));
+        assert!(!HISTORY.contains("roll the wheel over Part Steps to scrub history"));
+        assert!(APP.contains("root.addEventListener('wheel'"));
+        assert!(HISTORY.contains("Mouse-wheel history scrubbing lives only on the docked History Wheel"));
+    }
+
+    #[test]
+    fn arrow_keys_step_history_off_the_wheel() {
+        assert!(HISTORY.contains("e.key !== 'ArrowUp' && e.key !== 'ArrowDown'"));
+        assert!(HISTORY.contains("pointerOverHistoryWheel()"));
+        assert!(HISTORY.contains("arrowsOwnedByTool"));
+        assert!(APP.contains("arrowsOwnedByTool:"));
+        assert!(HISTORY.contains("stepHistoryLogical(e.key === 'ArrowUp' ? -1 : 1)"));
+    }
+
+    #[test]
+    fn part_steps_sort_is_display_only_and_persisted() {
+        assert!(HISTORY.contains("chipcad.histStepsOrder"));
+        assert!(HISTORY.contains("stepsOrder === 'desc' ? logical.slice().reverse() : logical"));
+        assert!(HISTORY.contains("Independent of Part Steps display order"));
+        assert!(APP.contains("id=\"hist-sort-toggle\""));
     }
 }

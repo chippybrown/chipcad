@@ -10384,6 +10384,7 @@ function renderInspector() {
     <div class="insp-section" id="hist-section">
       <div class="insp-title">
         <span>Part Steps</span>
+        ${part.history_enabled ? `<button type="button" id="hist-sort-toggle" class="hist-sort-btn${(window.ChipCADHistory && window.ChipCADHistory.getStepsOrder && window.ChipCADHistory.getStepsOrder() === 'desc') ? ' desc' : ''}" title="${(window.ChipCADHistory && window.ChipCADHistory.getStepsOrder && window.ChipCADHistory.getStepsOrder() === 'desc') ? 'Showing newest steps first. Click to show oldest first.' : 'Showing oldest steps first. Click to show newest first.'}" aria-label="Toggle Part Steps display order">${(window.ChipCADHistory && window.ChipCADHistory.getStepsOrder && window.ChipCADHistory.getStepsOrder() === 'desc') ? '&#9660;' : '&#9650;'}</button>` : ''}
         <button id="btn-toggle-history" class="history-btn ${part.history_enabled ? 'hist-on' : 'hist-off'}" aria-pressed="${part.history_enabled ? 'true' : 'false'}" title="${part.history_enabled ? 'History is ON: every feature is recorded as an editable step. Click to turn history OFF (freezes this part into a plain solid and discards its recorded steps).' : 'History is OFF: this part is a plain frozen solid. Click to turn history ON so new features are recorded as editable steps.'}">
           <span class="hist-dot"></span>${part.history_enabled ? 'History: ON' : 'History: OFF'}
         </button>
@@ -14919,6 +14920,24 @@ window.ChipCAD = {
   makePartMaterial: (part) => makePartMaterial(part),
   getActiveSketch: () => activeSketch,
   getLineState: () => lineState,
+  // True when an active modeling tool owns ArrowUp/ArrowDown (axis locks, drawing, Move, etc.).
+  arrowsOwnedByTool: () => {
+    try {
+      if (window.ChipCADWalkthrough?.isActive?.()) return true;
+      if (window.ChipCADInteract?.isActive?.()) return true;
+      if (lineState || rotRectState || moveState || drawState || tapeState || rotState) return true;
+      if (typeof arcState !== 'undefined' && arcState) return true;
+      if (typeof splineState !== 'undefined' && splineState) return true;
+      if (typeof polyState !== 'undefined' && polyState) return true;
+      if (typeof offsetState !== 'undefined' && offsetState) return true;
+      if (activeSketch) return true;
+      if (selectedFace && (activeTool === 'push_pull' || (hudPushPull && !hudPushPull.classList.contains('hidden')))) return true;
+      const tool = activeTool;
+      if (tool === 'line' || tool === 'arc' || tool === 'spline' || tool === 'rot_rect' || tool === 'polygon' || tool === 'offset' || tool === 'move' || tool === 'rotate' || tool === 'tape' || tool === 'follow_me' || tool === 'circle' || tool === 'rect') return true;
+      if (document.getElementById('insp-mat-popover')) return true;
+    } catch (_) {}
+    return false;
+  },
   getToolPreviewChildren: () => toolPreviewGroup.children,
   getLatestDrawnSketch: () => drawnSketches.length ? drawnSketches[drawnSketches.length - 1] : null,
   getLastFacePick: () => lastFacePickV014,
@@ -16772,17 +16791,18 @@ Object.assign(window.ChipCAD, {
   function stripHtml(kind) {
     return (kind === 'hist' ? '<button type="button" class="cc170-final" data-a="final" title="Show Final: keep showing the finished part in 3D while rolled back">Final</button>'
                             : '<div class="cc170-read" data-r></div>')
-      + '<div class="cc170-jog" title="Roll the mouse wheel or drag up/down to scrub"><div class="cc170-ticks"></div></div>'
+      + '<div class="cc170-jog" title="Hover here and roll the mouse wheel, or drag up/down, to scrub"><div class="cc170-ticks"></div></div>'
       + '<button type="button" data-a="up" title="Auto-roll backward (click again = faster: 1x, 2x, 4x)">&#9650;</button>'
       + '<button type="button" data-a="pause" title="Pause auto-roll">&#9208;</button>'
       + '<button type="button" data-a="down" title="Auto-roll forward (click again = faster: 1x, 2x, 4x)">&#9660;</button>'
       + (kind === 'hist' ? '<div class="cc170-read" data-r></div>' : '');
   }
   // Shared jog-wheel input: mouse wheel + vertical drag. cb(dir): +1 forward (wheel down), -1 backward (wheel up).
+  // Wheel scrubbing is limited to the docked wheel itself so Part Steps / the viewport keep their normal scroll and zoom.
   function wireJog(root, cb) {
     const jog = root.querySelector('.cc170-jog');
     let acc = 0, lastT = 0;
-    jog.addEventListener('wheel', (e) => {
+    root.addEventListener('wheel', (e) => {
       e.preventDefault(); e.stopPropagation();
       const now = performance.now();
       if (now - lastT > 400 || (acc && Math.sign(acc) !== Math.sign(e.deltaY))) acc = 0;
@@ -16867,7 +16887,7 @@ Object.assign(window.ChipCAD, {
 
   function setOffset() {
     const any = on || document.body.classList.contains('cc170-bw-on');
-    const v = any ? '56px' : '0px';
+    const v = any ? '36px' : '0px';
     if (document.documentElement.style.getPropertyValue('--cc-wheel-offset') !== v) {
       document.documentElement.style.setProperty('--cc-wheel-offset', v);
       try { window.ChipCADUpperLeftHud?.layout?.(); } catch (_) {}
@@ -16914,7 +16934,7 @@ Object.assign(window.ChipCAD, {
       if (title && !title.querySelector('.cc170-hw')) {
         const lab = document.createElement('label');
         lab.className = 'cc170-check cc170-hw';
-        lab.title = "History Wheel: dock a slim jog wheel beside the sidebar to roll back and forward through this part's history";
+        lab.title = "History Wheel: dock a slim jog wheel beside the sidebar. Hover the wheel and roll the mouse wheel to roll back and forward through this part's history";
         lab.innerHTML = '<input type="checkbox" id="cc170-hw-check"><span>History Wheel</span>';
         lab.querySelector('input').addEventListener('change', (e) => setOn(e.target.checked));
         title.appendChild(lab);
