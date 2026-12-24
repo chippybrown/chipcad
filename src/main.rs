@@ -1314,6 +1314,15 @@ fn handle_request(
             json_ok(&st.state_dto())
         }
 
+        // Live parameter-slider preview: rebuild and return meshes without undo or committing.
+        (Method::Post, "/api/project/preview") => {
+            let proj: Project = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            json_ok(&AppState::preview_project(proj))
+        }
+
 
         (Method::Post, "/api/sketch/revolve") => {
             let body: RevolveReq = match read_json(req) {

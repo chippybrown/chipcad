@@ -922,6 +922,25 @@ impl AppState {
         }
     }
 
+    /// Evaluate `project` for a live preview. Does not change this state or undo history.
+    pub fn preview_project(project: Project) -> StateDto {
+        let mut tmp = AppState {
+            project,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            cache: HashMap::new(),
+        };
+        tmp.rebuild_all();
+        tmp.state_dto()
+    }
+
+    /// Replace the project and record one undo step.
+    pub fn load_project(&mut self, project: Project) {
+        self.push_undo();
+        self.project = project;
+        self.rebuild_all();
+    }
+
     pub fn rebuild_part(&mut self, part_id: &str) -> Result<(), String> {
         let part = self
             .project

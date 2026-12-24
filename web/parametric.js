@@ -139,6 +139,142 @@ async function postProject(proj) {
   return data;
 }
 
+async function postPreview(proj) {
+  const r = await fetch('/api/project/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proj) });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((data && data.error) || ('Preview failed (' + r.status + ')'));
+  return data;
+}
+
+const Live = {
+  active: false,
+  proj: null,
+  startJson: '',
+  timer: 0,
+  pending: null,
+  inflight: null,
+  throttleMs: 90,
+};
+
+function applyParamValues(proj, values, opts = {}) {
+  const sm = proj.scene_meta && typeof proj.scene_meta === 'object' ? proj.scene_meta : (proj.scene_meta = {});
+  if (!sm.v014 || typeof sm.v014 !== 'object') sm.v014 = {};
+  const v014 = sm.v014;
+  if (!Array.isArray(v014.parameters)) v014.parameters = [];
+  for (const [name, mm] of Object.entries(values || {})) {
+    let p = v014.parameters.find(x => x && x.name === name);
+    const expr = (opts.exprs && opts.exprs[name]) ? String(opts.exprs[name]) : fmtExpr(mm);
+    if (!p) { p = { name, expr, value: mm }; v014.parameters.push(p); }
+    else { p.expr = expr; p.value = mm; }
+  }
+  if (opts.config) v014.activeConfig = opts.config;
+  const vars = paramValues(v014);
+  for (const [name, mm] of Object.entries(values || {})) vars[name] = mm;
+  const b = bindingsOf(sm);
+  const lim = checkLimits(b, vars);
+  if (lim) return { ok: false, error: lim };
+  if (b) {
+    const problems = applyBindings(proj, vars);
+    if (problems.length) console.warn('[parametric] binding problems', problems);
+  } else if (sm.v014 && Array.isArray(sm.v014.parameters)) {
+    for (const p of sm.v014.parameters) if (p && p.name in vars) p.value = vars[p.name];
+  }
+  return { ok: true };
+}
+
+let liveStart = null;
+async function beginLiveEdit() {
+  if (Live.active && Live.proj) return true;
+  if (liveStart) return liveStart;
+  liveStart = (async () => {
+    try {
+      Live.proj = await fetchProject();
+      Live.startJson = JSON.stringify(Live.proj);
+      Live.active = true;
+      Live.pending = null;
+      return true;
+    } catch (e) {
+      toast(String(e && e.message || e), true);
+      return false;
+    } finally {
+      liveStart = null;
+    }
+  })();
+  return liveStart;
+}
+
+function previewParameters(values, opts = {}) {
+  if (!Live.active || !Live.proj) return;
+  Live.pending = { values: { ...(Live.pending?.values || {}), ...(values || {}) }, opts: { ...(Live.pending?.opts || {}), ...opts } };
+  if (Live.timer) return;
+  Live.timer = setTimeout(() => { Live.timer = 0; flushPreview(); }, opts.throttleMs ?? Live.throttleMs);
+}
+
+async function flushPreview() {
+  if (!Live.active || !Live.proj) return;
+  if (Live.inflight) {
+    Live.timer = setTimeout(() => { Live.timer = 0; flushPreview(); }, Live.throttleMs);
+    return;
+  }
+  const job = Live.pending;
+  Live.pending = null;
+  if (!job) return;
+  const applied = applyParamValues(Live.proj, job.values, job.opts || {});
+  if (!applied.ok) { toast(applied.error, true); return; }
+  Live.inflight = postPreview(Live.proj).then((st) => {
+    refreshUi(st);
+  }).catch((e) => {
+    console.error('[parametric preview]', e);
+  }).finally(() => {
+    Live.inflight = null;
+    if (Live.pending) {
+      Live.timer = setTimeout(() => { Live.timer = 0; flushPreview(); }, Live.throttleMs);
+    }
+  });
+  await Live.inflight;
+}
+
+async function commitLiveEdit(opts = {}) {
+  if (Live.timer) { clearTimeout(Live.timer); Live.timer = 0; }
+  if (Live.inflight) { try { await Live.inflight; } catch (_) {} }
+  if (Live.pending && Live.proj) {
+    const job = Live.pending;
+    Live.pending = null;
+    const applied = applyParamValues(Live.proj, job.values, job.opts || {});
+    if (!applied.ok) { toast(applied.error, true); }
+  }
+  const proj = Live.proj;
+  const startJson = Live.startJson;
+  Live.active = false;
+  Live.proj = null;
+  Live.startJson = '';
+  Live.pending = null;
+  if (!proj) return false;
+  if (JSON.stringify(proj) === startJson) {
+    try {
+      const st = await fetch('/api/state', { cache: 'no-store' }).then(r => r.json());
+      refreshUi(st);
+    } catch (_) {}
+    return true;
+  }
+  try {
+    const st = await postProject(proj);
+    refreshUi(st);
+    if (opts.toast !== false) toast('Parameter updated');
+    return true;
+  } catch (e) {
+    console.error('[parametric commit]', e);
+    toast(String(e && e.message || e), true);
+    try {
+      const st = await fetch('/api/state', { cache: 'no-store' }).then(r => r.json());
+      refreshUi(st);
+    } catch (_) {}
+    return false;
+  }
+}
+
+function liveEditActive() { return !!Live.active; }
+
 function refreshUi(st) {
   const C = window.ChipCAD;
   if (st && C && C.applyState) C.applyState(st);
@@ -226,7 +362,7 @@ async function driveDimension(d, targetMm) {
   return true;
 }
 
-window.ChipCADParametric = { setParameters, rebuildFromMeta, hasBindings, driveDimension, dimParamName, applyBindings, paramValues };
+window.ChipCADParametric = { setParameters, rebuildFromMeta, hasBindings, driveDimension, dimParamName, applyBindings, paramValues, beginLiveEdit, previewParameters, commitLiveEdit, liveEditActive };
 
 // Called by v014.js after a parameter edit / add / delete / configuration switch in the Parameters HUD.
 function onParametersEdited() {

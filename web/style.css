@@ -1094,6 +1094,53 @@ body.vc-orbiting { user-select: none; }
   font-size: 11.5px;
   padding: 2px 4px;
 }
+.v014-hud.v-par-open { width: 420px; overflow-x: hidden; }
+.v-par-list { max-height: 340px; overflow-x: hidden; }
+.v-par-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 4px 6px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.v-par-card:last-child { border-bottom: 0; }
+.v-par-name { min-width: 72px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+.v-par-edit { flex: 1; padding: 2px 5px; }
+.v-par-value {
+  font-size: 11px;
+  color: #334155;
+  min-width: 62px;
+  text-align: right;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: ns-resize;
+  user-select: none;
+}
+.v-par-value:hover { background: #e0f2fe; color: #0f172a; }
+.v-par-slider {
+  width: 100%;
+  margin: 0;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+.v-par-limits {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
+.v-par-limits label {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  font-size: 10.5px;
+  color: #64748b;
+}
+.v-par-limits .v-in { padding: 2px 4px; font-size: 11px; width: 100%; min-width: 0; box-sizing: border-box; }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-par-card { border-bottom-color: var(--th-border, #334155); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-par-value { color: var(--text, #e2e8f0); }
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .v-par-value:hover { background: rgba(56, 189, 248, 0.16); }
 .mini-x {
   border: 0;
   background: #e2e8f0;
