@@ -10,10 +10,14 @@
   let reqSeq = 0;
   let rbMode = false;       // explicit Rollback toggle
   let rbModePart = null;    // part id the rollback mode belongs to
-  let wheelAccum = 0;
-  let wheelLastT = 0;
   let editor = null;        // { partId, stepId|null, n }
   let showFinal = false;    // Onshape-style Show Final: keep showing the finished part while rolled back / editing earlier steps
+  const STEPS_ORDER_KEY = 'chipcad.histStepsOrder';
+  let stepsOrder = 'asc';   // display only: 'asc' = oldest first, 'desc' = newest first. Build order never changes.
+  try {
+    const saved = localStorage.getItem(STEPS_ORDER_KEY);
+    if (saved === 'desc' || saved === 'asc') stepsOrder = saved;
+  } catch (_) {}
 
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (mm) => { try { return C().fmtLen(mm); } catch { return String(mm); } };
@@ -154,9 +158,8 @@
     if (!fromWheel || !editor) closeEditor();
     rbMode = true;
     rbModePart = part.id;
-    if (!fromWheel) wheelAccum = 0;
     C().renderInspector();
-    C().showToast('Rollback mode ON: roll the mouse wheel to scrub history · Esc or Done exits');
+    C().showToast('Rollback mode ON: hover the History Wheel and roll the mouse wheel, or use Up/Down arrows · Esc exits');
   }
 
   function exitRollback() {
@@ -201,13 +204,16 @@
     };
     const divider = () => '<div class="hist-divider' + (active ? ' active' : '') + '" title="Rollback bar"><span></span><em>' + (active ? '&#9650; later steps rolled back' : 'end of history') + '</em><span></span></div>';
 
-    rows.push(rowHtml(1, baseLabel(part), null, ''));
-    if (mode && cur === 1) rows.push(divider());
     const cards = existingCards || [];
+    const logical = [{ n: 1, html: rowHtml(1, baseLabel(part), null, '') }];
     steps.forEach((st, i) => {
-      const n = i + 2;
-      rows.push(rowHtml(n, stepLabel(st), st.id, cards[i] || ''));
-      if (mode && cur === n && n !== total) rows.push(divider());
+      logical.push({ n: i + 2, html: rowHtml(i + 2, stepLabel(st), st.id, cards[i] || '') });
+    });
+    const display = stepsOrder === 'desc' ? logical.slice().reverse() : logical;
+    display.forEach((item) => {
+      rows.push(item.html);
+      // Divider stays next to the current logical step even when the list is shown newest-first.
+      if (mode && item.n === cur && cur !== total) rows.push(divider());
     });
     if (steps.length === 0) rows.push('<div style="font-size:11.5px;color:#64748b;margin-top:4px">No extra feature steps yet.</div>');
 
@@ -215,7 +221,7 @@
       + (showFinal ? 'Show Final is ON: the 3D view keeps showing the finished part (all steps) even while you are rolled back to or editing an earlier step. Click to turn OFF.' : 'Show Final: keep showing the finished part (all steps) in 3D while you roll back to or edit an earlier step, so you see how the change affects the final part.')
       + '">&#9673; ' + (showFinal ? 'Show Final: ON' : 'Show Final') + '</button>';
     const toggle = '<button type="button" id="hist-rb-toggle" class="hist-rb-toggle' + (mode ? ' on' : '') + '" aria-pressed="' + (mode ? 'true' : 'false') + '" title="'
-      + (mode ? 'Rollback mode is ON: the mouse wheel scrubs history. Click to exit and restore the full part.' : 'Turn on Rollback mode: roll the mouse wheel to step backward/forward through this part\'s history live in 3D.')
+      + (mode ? 'Rollback mode is ON: hover the History Wheel and roll the mouse wheel, or use Up/Down arrows. Click to exit and restore the full part.' : 'Turn on Rollback mode: hover the History Wheel and roll the mouse wheel, or use Up/Down arrows, to step through this part\'s history live in 3D.')
       + '">&#9194; ' + (mode ? 'Rollback: ON' : 'Rollback') + '</button>';
 
     let banner = '';
@@ -230,7 +236,7 @@
         + '<button type="button" class="hist-nav-btn" id="hist-next" title="Step forward in history" ' + (cur >= total ? 'disabled' : '') + '>&#9654;</button>'
         + '<button type="button" class="hist-latest hist-done" id="hist-done" title="Exit Rollback mode and restore the full part (all steps kept)">Done</button>'
         + '</span></div>'
-        + '<div class="hist-rb-banner-sub">Wheel scrubs history · Esc or Done exits</div>'
+        + '<div class="hist-rb-banner-sub">History Wheel or Up/Down arrows scrub history · Esc or Done exits</div>'
         + '</div>';
     } else {
       banner = '<div class="hist-toolbar"><span class="hist-badge" id="hist-badge">Step ' + total + ' / ' + total + '</span></div>';
@@ -239,29 +245,10 @@
     return ''
       + '<div class="hist-mode-row">' + finalBtn + toggle + '</div>'
       + banner
-      + '<div class="hist-list' + (mode ? ' rb-mode' : '') + '" id="hist-list" title="' + (mode ? 'Rollback mode: roll the wheel to scrub history, click a step to jump there' : 'Click a step to edit it · roll the wheel over Part Steps to scrub history') + '">'
+      + '<div class="hist-list' + (mode ? ' rb-mode' : '') + '" id="hist-list" title="' + (mode ? 'Rollback mode: hover the History Wheel to scrub, click a step to jump there' : 'Click a step to edit it · hover the History Wheel and roll the mouse wheel to scrub history') + '">'
       + rows.join('')
       + '</div>'
-      + (mode ? '' : '<div class="hist-hint">Click a step to edit · Roll the wheel here to scrub history</div>');
-  }
-
-  function scrub(part, dir) {
-    const total = 1 + (part.steps?.length || 0);
-    if (total <= 1) return;
-    const cur = (rb && rb.partId === part.id) ? rb.index : total;
-    setIndex(part, cur + dir);
-  }
-
-  function wheelStep(e) {
-    const now = performance.now();
-    if (now - wheelLastT > 400) wheelAccum = 0;
-    wheelLastT = now;
-    if (wheelAccum !== 0 && Math.sign(wheelAccum) !== Math.sign(e.deltaY)) wheelAccum = 0;
-    wheelAccum += e.deltaY * (e.deltaMode === 1 ? 33 : 1);
-    if (Math.abs(wheelAccum) < 40) return 0;
-    const dir = wheelAccum < 0 ? -1 : 1; // wheel up (negative deltaY) = backward
-    wheelAccum = 0;
-    return dir;
+      + (mode ? '' : '<div class="hist-hint">Click a step to edit · Hover the History Wheel to scrub history · Up/Down arrows step when the pointer is off the wheel</div>');
   }
 
   function wire(part) {
@@ -280,46 +267,15 @@
     const tgl = document.getElementById('hist-rb-toggle');
     if (tgl) tgl.onclick = (e) => { e.stopPropagation(); toggleRollback(live()); };
 
-    // Rollback OFF: rolling the wheel while hovering over the Part Steps panel automatically
-    // turns Rollback ON and scrubs one step in the wheel direction.
-    // Rollback ON: the window-level capture handler below scrubs history anywhere.
-    // Shift + wheel over Part Steps always keeps normal sidebar/list scrolling.
-    if (!window.__chipcadHistWheel) {
-      window.__chipcadHistWheel = true;
-      window.addEventListener('wheel', (e) => {
-        // Let the Edit Step pop-up keep its own wheel scrubbing if it is open.
-        if (editor && e.target && e.target.closest && e.target.closest('#hist-edit-pop')) return;
-        // Edit Step pop-up open and the user clicked into one of its fields: the wheel scrubs that field, not history.
-        if (editorEngaged()) return;
-        const overSteps = !!(e.target && e.target.closest && e.target.closest('#hist-section'));
-        if (e.shiftKey && overSteps) return;
-        let p = null;
-        if (rbMode) {
-          p = getPart(rbModePart);
-          if (!p) return;
-        } else {
-          if (!overSteps) return;
-          const secEl = document.getElementById('hist-section');
-          if (!secEl || !secEl.querySelector('#hist-list')) return;
-          p = selPart();
-          if (!p || !p.history_enabled) return;
-          // Swallow the wheel so neither the sidebar nor the camera zooms.
-          e.preventDefault();
-          e.stopPropagation();
-          e.stopImmediatePropagation();
-          const d0 = wheelStep(e);
-          if (d0 === 0) return; // partial trackpad tick: wait for a full notch
-          enterRollback(p, true);
-          scrub(p, d0);
-          return;
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        const dir = wheelStep(e);
-        if (dir) scrub(p, dir);
-      }, { passive: false, capture: true });
-    }
+    const sortBtn = document.getElementById('hist-sort-toggle');
+    if (sortBtn) sortBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setStepsOrder(stepsOrder === 'desc' ? 'asc' : 'desc');
+    };
+
+    // Mouse-wheel history scrubbing lives only on the docked History Wheel (app.js wireJog).
+    // Part Steps and the rest of the UI keep normal list scrolling / viewport zoom.
 
     if (editor) setTimeout(syncEditorToRollback, 0);
 
@@ -864,6 +820,41 @@
     }
   }
 
+  function typingInField(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+  }
+
+  function pointerOverHistoryWheel() {
+    const w = document.getElementById('cc170-hist-wheel');
+    if (!w || w.hidden) return false;
+    try { return w.matches(':hover'); } catch (_) { return false; }
+  }
+
+  function stepHistoryLogical(dir) {
+    // dir: -1 = earlier step, +1 = later step. Independent of Part Steps display order.
+    if (window.ChipCADHistoryWheel?.isOn?.() && typeof window.ChipCADHistoryWheel.step === 'function') {
+      window.ChipCADHistoryWheel.step(dir);
+      return;
+    }
+    const p = selPart();
+    if (!p || !p.history_enabled) return;
+    const total = 1 + (p.steps?.length || 0);
+    if (total <= 1) return;
+    const cur = (rb && rb.partId === p.id) ? rb.index : total;
+    const n = Math.max(1, Math.min(total, cur + dir));
+    if (n === cur) return;
+    if (!rbMode) enterRollback(p, true);
+    setIndex(p, n);
+  }
+
+  function setStepsOrder(next) {
+    stepsOrder = next === 'desc' ? 'desc' : 'asc';
+    try { localStorage.setItem(STEPS_ORDER_KEY, stepsOrder); } catch (_) {}
+    try { C().renderInspector(); } catch (_) {}
+  }
+
   // ---------------- Global keys ----------------
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
@@ -871,6 +862,26 @@
     if (histCtxEl) { closeHistContextMenu(); e.stopPropagation(); return; }
     if (editor) { closeEditor(); e.stopPropagation(); return; }
     if (rbMode || rb) { exitRollback(); }
+  }, true);
+
+  // ArrowUp / ArrowDown step history when the pointer is not over the History Wheel.
+  // Capture phase so this wins over idle inference locking, but yields to focused fields and active tools.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (typingInField(e.target) || typingInField(document.activeElement)) return;
+    if (pointerOverHistoryWheel()) return;
+    if (delModalEl || histCtxEl) return;
+    if (editorEngaged()) return;
+    try { if (C().arrowsOwnedByTool?.()) return; } catch (_) {}
+    const p = selPart();
+    if (!p || !p.history_enabled) return;
+    const total = 1 + (p.steps?.length || 0);
+    if (total <= 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    stepHistoryLogical(e.key === 'ArrowUp' ? -1 : 1);
   }, true);
 
   function onSelectionMaybeChanged() {
@@ -900,6 +911,8 @@
     stepLabel: (st) => stepLabel(st),
     baseLabel: (part) => baseLabel(part),
     getRollback: () => rb ? { partId: rb.partId, index: rb.index, total: rb.total, hasPreview: !!rb.preview } : null,
+    getStepsOrder: () => stepsOrder,
+    setStepsOrder,
     setIndex: (idx) => {
       const p = selPart();
       return p ? setIndex(p, idx) : null;
