@@ -9,8 +9,11 @@ export const ICONS = {
   // Draw 2D
   line: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="5" y1="19" x2="19" y2="5"/><circle cx="5" cy="19" r="2.2" fill="currentColor"/><circle cx="19" cy="5" r="2.2" fill="currentColor"/></svg>',
   rect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="1" fill="currentColor" fill-opacity="0.12"/><circle cx="4" cy="6" r="1.8" fill="currentColor"/><circle cx="20" cy="18" r="1.8" fill="currentColor"/></svg>',
+  center_rect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="1" fill="currentColor" fill-opacity="0.12"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="20" cy="18" r="1.6" fill="currentColor"/></svg>',
   rot_rect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 13l9-8 5 6-9 8-5-6z" fill="currentColor" fill-opacity="0.14"/><circle cx="5" cy="13" r="1.7" fill="currentColor"/><circle cx="14" cy="5" r="1.7" fill="currentColor"/></svg>',
   circle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8" fill="currentColor" fill-opacity="0.12"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><line x1="12" y1="12" x2="19.5" y2="9.5" stroke-dasharray="2 2"/></svg>',
+  circle_2pt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8" fill="currentColor" fill-opacity="0.12"/><circle cx="4" cy="12" r="1.7" fill="currentColor"/><circle cx="20" cy="12" r="1.7" fill="currentColor"/><line x1="4" y1="12" x2="20" y2="12" stroke-dasharray="2 2"/></svg>',
+  circle_3pt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8" fill="currentColor" fill-opacity="0.12"/><circle cx="12" cy="4" r="1.6" fill="currentColor"/><circle cx="5.2" cy="16.5" r="1.6" fill="currentColor"/><circle cx="18.8" cy="16.5" r="1.6" fill="currentColor"/></svg>',
   polygon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" fill="currentColor" fill-opacity="0.12"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg>',
   arc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 17A10 10 0 0 1 20 17"/><circle cx="4" cy="17" r="2" fill="currentColor"/><circle cx="20" cy="17" r="2" fill="currentColor"/><circle cx="12" cy="9" r="1.6" fill="currentColor" opacity="0.6"/></svg>',
   spline: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 18C6 6 12 6 13 12s5 6 8-6"/><circle cx="3" cy="18" r="1.8" fill="currentColor"/><circle cx="13" cy="12" r="1.8" fill="currentColor"/><circle cx="21" cy="6" r="1.8" fill="currentColor"/></svg>',
@@ -105,7 +108,7 @@ export const ICON_PALETTE = {
 export const ICON_CATEGORY = {
   select: 'select', paint: 'select',
   eraser: 'cut', boolean_combine: 'cut', split_body: 'cut', hole_wizard: 'cut',
-  line: 'draw', rect: 'draw', rot_rect: 'draw', circle: 'draw', polygon: 'draw', arc: 'draw',
+  line: 'draw', rect: 'draw', center_rect: 'draw', rot_rect: 'draw', circle: 'draw', circle_2pt: 'draw', circle_3pt: 'draw', polygon: 'draw', arc: 'draw',
   spline: 'draw', slot: 'draw', ellipse: 'draw', rounded_rect: 'draw',
   sketch_fillet: 'draw', mirror_2d: 'draw', sketch_pattern: 'draw', construction_toggle: 'draw',
   constraints: 'draw', project_intersect: 'draw', sketch_heal: 'draw', text_tool: 'draw',

@@ -592,26 +592,27 @@
     }
   }
 
-  function addImportedSketch(sk) {
+  function addImportedSketch(sk, faceCtx) {
     if (!C()) return;
+    const ctx = faceCtx || null;
     if (sk.kind === 'circle' && sk.center && sk.radius) {
       const pts = [];
       for (let i = 0; i < 36; i++) {
         const a = (i / 36) * Math.PI * 2;
         pts.push([sk.center[0] + sk.radius * Math.cos(a), sk.center[1] + sk.radius * Math.sin(a)]);
       }
-      if (C().addClosedPolygonSketch) C().addClosedPolygonSketch(pts, null);
-      else C().addPolygonSketch(pts, null);
+      if (C().addClosedPolygonSketch) C().addClosedPolygonSketch(pts, ctx);
+      else C().addPolygonSketch(pts, ctx);
       return;
     }
     const pts = sk.points || [];
     if (sk.closed && pts.length >= 3) {
-      if (C().addClosedPolygonSketch) C().addClosedPolygonSketch(pts, null);
-      else C().addPolygonSketch(pts, null);
+      if (C().addClosedPolygonSketch) C().addClosedPolygonSketch(pts, ctx);
+      else C().addPolygonSketch(pts, ctx);
       return;
     }
     if (pts.length >= 2) {
-      C().addOpenPolylineSketch?.(pts, null);
+      C().addOpenPolylineSketch?.(pts, ctx);
     }
   }
 

@@ -1,13 +1,19 @@
 // ChipCAD v0.1.4 — Grouped Dropdown Flyout Toolbar & Per-Tool Pinning System
 import { iconSvg, iconCategory } from '/icons.js';
+import {
+  DEFAULT_PINNED as FAMILY_DEFAULT_PINNED,
+  TOOL_FAMILIES,
+  familyOf,
+  familyHead,
+  familyVariants,
+  migratePinnedTools,
+} from '/tool-families.js';
+
+export { TOOL_FAMILIES, familyOf, familyHead, familyVariants, migratePinnedTools };
 
 export const PIN_STORAGE_KEY = 'chipcad_pinned_tools';
 
-export const DEFAULT_PINNED = [
-  'select', 'line', 'rect', 'circle', 'arc',
-  'push_pull', 'offset', 'move', 'rotate', 'scale',
-  'tape', 'dim', 'eraser',
-];
+export const DEFAULT_PINNED = FAMILY_DEFAULT_PINNED;
 
 export const TOOL_GROUPS = [
   {
@@ -27,10 +33,13 @@ export const TOOL_GROUPS = [
     columns: 2,
     tools: [
       { id: 'line', name: 'Line', key: 'L', desc: 'Draw straight edges with RGB axis lock & closed-loop detection', section: 'Lines & Shapes' },
-      { id: 'rect', name: 'Rectangle', key: 'R', desc: '2-corner rectangle on ground or any planar face' },
+      { id: 'rect', name: 'Corner Rectangle', key: 'R', desc: 'Click one corner, then the opposite corner, on ground or any planar face' },
+      { id: 'center_rect', name: 'Center Rectangle', key: '', desc: 'Click the center, then drag out a corner — the rectangle stays symmetric' },
       { id: 'rot_rect', name: 'Rotated Rect', key: 'Shift+R', desc: '3-click angled rectangle at any orientation' },
       { id: 'rounded_rect', name: 'Rounded Rect', key: '', desc: 'Rectangle with parametric corner radius' },
-      { id: 'circle', name: 'Circle', key: 'C', desc: 'Center + radius circle on ground or any face' },
+      { id: 'circle', name: 'Center Circle', key: 'C', desc: 'Click the center, then size the radius' },
+      { id: 'circle_2pt', name: '2-Point Circle', key: '', desc: 'Click both ends of the diameter' },
+      { id: 'circle_3pt', name: '3-Point Circle', key: '', desc: 'Click three points on the circumference' },
       { id: 'polygon', name: 'Polygon', key: 'Shift+C', desc: 'Regular N-sided polygon (type 6s, 8s, etc.)' },
       { id: 'arc', name: 'Arc', key: 'A', desc: '2-Point, 3-Point, or Center-Point arc' },
       { id: 'spline', name: 'Spline', key: 'K', desc: 'Smooth Catmull-Rom cubic spline curve' },
@@ -68,7 +77,7 @@ export const TOOL_GROUPS = [
       { id: 'chamfer', name: 'Chamfer', key: 'Shift+G', desc: 'Bevel real B-Rep edges with exact distance' },
       { id: 'shell', name: 'Shell / Thicken', key: '', desc: 'Hollow out a solid part to a specified wall thickness' },
       { id: 'hole_wizard', name: 'Hole Wizard', key: '', desc: 'Simple, Counterbore, Countersink, and Tapped standard holes' },
-      { id: 'woodwork_joints', name: 'Woodwork Joints', key: '', desc: 'CNC Dogbone reliefs, Finger Joints, and Tab & Slot joinery' },
+      { id: 'woodwork_joints', name: 'Woodwork Joints', key: '', desc: 'CNC Dogbone reliefs, Finger Joints, Tab & Slot, and interlocking Dovetails' },
       { id: 'boolean_combine', name: 'Boolean Combine', key: '', desc: 'Union, Subtract, or Intersect multiple B-Rep parts' },
       { id: 'split_body', name: 'Split Body / Face', key: '', desc: 'Slice a part cleanly along an X/Y/Z or custom plane' },
       { id: 'rib_emboss', name: 'Rib / Web / Emboss', key: '', desc: 'Add structural ribs or raised/recessed face emboss' },
@@ -133,11 +142,29 @@ function loadPinnedTools() {
     if (raw) {
       const arr = JSON.parse(raw);
       if (Array.isArray(arr) && arr.length > 0) {
-        return arr.filter(id => TOOL_MAP.has(id));
+        const migrated = migratePinnedTools(arr, [...TOOL_MAP.keys()]);
+        if (Object.keys(migrated.variantPatch).length) {
+          const map = loadVariantMapSafe();
+          Object.assign(map, migrated.variantPatch);
+          try { localStorage.setItem('chipcad.toolVariants.v1', JSON.stringify(map)); } catch {}
+        }
+        if (JSON.stringify(migrated.pins) !== JSON.stringify(arr)) {
+          try { localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(migrated.pins)); } catch {}
+        }
+        return migrated.pins;
       }
     }
   } catch {}
   return [...DEFAULT_PINNED];
+}
+
+function loadVariantMapSafe() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('chipcad.toolVariants.v1') || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
 }
 
 function savePinnedTools() {
@@ -146,22 +173,31 @@ function savePinnedTools() {
   } catch {}
 }
 
+function refreshPinnedUi() {
+  renderToolbar();
+  renderLeftDock();
+  renderTopRibbon();
+}
+
 export function resetPinnedTools() {
   pinnedTools = [...DEFAULT_PINNED];
   savePinnedTools();
-  renderToolbar();
+  refreshPinnedUi();
 }
 
 export function togglePinTool(toolId) {
-  if (!TOOL_MAP.has(toolId)) return;
-  const idx = pinnedTools.indexOf(toolId);
-  if (idx >= 0) {
-    pinnedTools.splice(idx, 1);
-  } else {
-    pinnedTools.push(toolId);
-  }
+  if (!TOOL_MAP.has(toolId) && !TOOL_FAMILIES.some(f => f.id === toolId)) return;
+  const head = familyHead(toolId);
+  if (head !== toolId) saveVariantChoice(head, toolId);
+  const idx = pinnedTools.indexOf(head);
+  if (idx >= 0) pinnedTools.splice(idx, 1);
+  else pinnedTools.push(head);
   savePinnedTools();
-  renderToolbar();
+  refreshPinnedUi();
+}
+
+export function getPinnedTools() {
+  return pinnedTools.slice();
 }
 
 export function closeAllGroupDropdowns() {
@@ -214,7 +250,14 @@ export function renderToolbar() {
     }
     let curSection = null;
     let sectionList = list;
+    const renderedHeads = new Set();
     for (const t of g.tools) {
+      const head = familyHead(t.id);
+      if (head !== t.id || renderedHeads.has(head)) continue;
+      renderedHeads.add(head);
+      const fam = familyOf(head);
+      const shownId = rememberedTool(head, familyVariants(head));
+      const shown = TOOL_MAP.get(shownId) || t;
       if (t.section && t.section !== curSection) {
         curSection = t.section;
         const sec = document.createElement('div');
@@ -228,39 +271,85 @@ export function renderToolbar() {
           list.appendChild(sectionList);
         }
       }
-      const isPinned = pinnedTools.includes(t.id);
+      const isPinned = pinnedTools.includes(head);
+      const familyActive = fam ? fam.members.includes(currentTool) : currentTool === head;
       const row = document.createElement('div');
-      row.className = 'cad-dd-item' + (t.id === currentTool ? ' active' : '');
-      row.dataset.tool = t.id;
-      row.title = tip(t); // CC-69: live shortcut label
+      row.className = 'cad-dd-item' + (familyActive ? ' active' : '');
+      row.dataset.tool = shownId;
+      row.dataset.family = head;
+      row.title = tip(shown);
 
       const mainBtn = document.createElement('button');
       mainBtn.className = 'cad-dd-main';
       mainBtn.innerHTML = `
-        <span class="cad-dd-ico">${iconSvg(t.id, 18)}</span>
+        <span class="cad-dd-ico">${iconSvg(shownId, 18)}</span>
         <span class="cad-dd-text">
-          <span class="cad-dd-name">${t.name}${toolKey(t) ? ` <kbd class="cad-kbd">${toolKey(t)}</kbd>` : ''}</span>
-          <span class="cad-dd-desc">${t.desc}</span>
+          <span class="cad-dd-name">${fam ? fam.label : shown.name}${toolKey(shown) ? ` <kbd class="cad-kbd">${toolKey(shown)}</kbd>` : ''}</span>
+          <span class="cad-dd-desc">${shown.desc}</span>
         </span>
       `;
       mainBtn.onclick = (e) => {
         e.stopPropagation();
         closeAllGroupDropdowns();
-        window.ChipCAD?.setTool?.(t.id);
+        window.ChipCAD?.setTool?.(shownId);
       };
+
+      const variants = familyVariants(head);
+      if (variants.length) {
+        const expand = document.createElement('button');
+        expand.type = 'button';
+        expand.className = 'cad-dd-expand';
+        expand.title = 'Show ' + (fam ? fam.label : head) + ' variants';
+        expand.textContent = '▸';
+        expand.onclick = (e) => {
+          e.stopPropagation();
+          const strip = row.nextElementSibling;
+          if (strip && strip.classList.contains('cad-dd-variants')) {
+            strip.classList.toggle('hidden');
+            expand.textContent = strip.classList.contains('hidden') ? '▸' : '▾';
+          }
+        };
+        row.appendChild(mainBtn);
+        row.appendChild(expand);
+      } else {
+        row.appendChild(mainBtn);
+      }
 
       const pinBtn = document.createElement('button');
       pinBtn.className = 'cad-pin-btn' + (isPinned ? ' pinned' : '');
-      pinBtn.title = isPinned ? 'Unpin from quick bar' : 'Pin to quick bar';
+      pinBtn.title = isPinned ? 'Unpin from toolbar' : 'Pin to toolbar';
       pinBtn.innerHTML = iconSvg(isPinned ? 'pin_filled' : 'pin', 14);
       pinBtn.onclick = (e) => {
         e.stopPropagation();
-        togglePinTool(t.id);
+        togglePinTool(head);
       };
 
-      row.appendChild(mainBtn);
       row.appendChild(pinBtn);
       sectionList.appendChild(row);
+
+      if (variants.length) {
+        const strip = document.createElement('div');
+        strip.className = 'cad-dd-variants hidden';
+        for (const vid of [head, ...variants]) {
+          const vt = TOOL_MAP.get(vid);
+          if (!vt) continue;
+          const vb = document.createElement('button');
+          vb.type = 'button';
+          vb.className = 'cad-dd-variant' + (vid === currentTool ? ' active' : '');
+          vb.dataset.tool = vid;
+          vb.title = tip(vt);
+          vb.innerHTML = iconSvg(vid, 16) + '<span>' + vt.name + '</span>';
+          vb.onclick = (e) => {
+            e.stopPropagation();
+            saveVariantChoice(head, vid);
+            closeAllGroupDropdowns();
+            window.ChipCAD?.setTool?.(vid);
+            refreshPinnedUi();
+          };
+          strip.appendChild(vb);
+        }
+        sectionList.appendChild(strip);
+      }
     }
 
     panel.appendChild(list);
@@ -292,22 +381,8 @@ export function renderToolbar() {
     groupsHost.appendChild(wrap);
   }
 
-  // 2. Render Pinned Quick-Access Bar
+  // Pinned tools live on the left dock. Keep the old pinned bar empty/hidden.
   pinnedHost.innerHTML = '';
-  for (const tid of pinnedTools) {
-    const t = TOOL_MAP.get(tid);
-    if (!t) continue;
-    const btn = document.createElement('button');
-    btn.className = 'cad-pin-tool' + (tid === currentTool ? ' active' : '');
-    btn.dataset.tool = tid;
-    btn.title = tip(t);
-    btn.innerHTML = `<span class="cad-ico">${iconSvg(tid, 17)}</span><span class="cad-pin-lbl">${t.name.split(' ')[0]}</span>`;
-    btn.onclick = () => {
-      closeAllGroupDropdowns();
-      window.ChipCAD?.setTool?.(tid);
-    };
-    pinnedHost.appendChild(btn);
-  }
 }
 
 export function initToolbar() {
@@ -339,8 +414,8 @@ export const LEFT_DOCK = [
   { id: 'paint', variants: [] },
   { sep: true },
   { id: 'line', variants: [] },
-  { id: 'rect', variants: ['rot_rect', 'rounded_rect'] },
-  { id: 'circle', variants: ['polygon', 'ellipse'] },
+  { id: 'rect', variants: ['center_rect', 'rot_rect', 'rounded_rect'] },
+  { id: 'circle', variants: ['circle_2pt', 'circle_3pt', 'polygon', 'ellipse'] },
   { id: 'arc', variants: [] },
   { id: 'offset', variants: [] },
   { sep: true },
@@ -356,14 +431,14 @@ export const TOP_RIBBON = [
     { id: 'push_pull', featured: true, shortLabel: 'Push/Pull' }, { id: 'follow_me' }, { id: 'revolve' }, { id: 'loft' }, { id: 'text_tool' },
   ] },
   { label: 'Modify', tools: [
-    { id: 'fillet', variants: ['chamfer', 'sketch_fillet'] }, { id: 'chamfer' }, { id: 'shell' },
+    { id: 'fillet', variants: ['chamfer'] }, { id: 'shell' },
     { id: 'hole_wizard' }, { id: 'draft' }, { id: 'direct_face' }, { id: 'rib_emboss' }, { id: 'thread' },
   ] },
   { label: 'Cut', tools: [
     { id: 'boolean_combine' }, { id: 'split_body' },
   ] },
   { label: 'Transform', tools: [
-    { id: 'move' }, { id: 'rotate' }, { id: 'scale', variants: ['mirror_3d'] }, { id: 'mirror_3d' },
+    { id: 'move' }, { id: 'rotate' }, { id: 'scale', variants: ['mirror_3d'] },
     { id: 'pattern_3d' }, { id: 'align' }, { id: 'woodwork_joints' }, { id: 'assemblies' },
   ] },
   { label: 'Measure', tools: [
@@ -409,39 +484,124 @@ function tip(t) {
   return t.name + (k ? ' (' + k + ')' : '') + ' — ' + t.desc;
 }
 
+const VARIANT_STORE_KEY = 'chipcad.toolVariants.v1';
+
+function loadVariantMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(VARIANT_STORE_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveVariantChoice(familyId, toolId) {
+  const map = loadVariantMap();
+  map[familyId] = toolId;
+  try { localStorage.setItem(VARIANT_STORE_KEY, JSON.stringify(map)); } catch {}
+}
+
+function familyMembers(familyId, variants) {
+  return [familyId, ...(variants || [])];
+}
+
+function rememberedTool(familyId, variants) {
+  const saved = loadVariantMap()[familyId];
+  const members = familyMembers(familyId, variants);
+  return members.includes(saved) ? saved : familyId;
+}
+
 function closeFlyouts(except) {
-  document.querySelectorAll('.cc-flyout').forEach(f => { if (f !== except) f.classList.add('hidden'); });
+  document.querySelectorAll('.cc-flyout').forEach(f => {
+    if (f !== except) f.classList.add('hidden');
+  });
+}
+
+function placeFlyout(fly, anchor, preferSide) {
+  if (fly.parentElement !== document.body) document.body.appendChild(fly);
+  fly.classList.remove('hidden');
+  fly.style.position = 'fixed';
+  fly.style.left = '0px';
+  fly.style.top = '0px';
+  const r = anchor.getBoundingClientRect();
+  const fw = fly.offsetWidth || 190;
+  const fh = fly.offsetHeight || 80;
+  let left = preferSide ? r.right + 6 : r.left;
+  let top = preferSide ? r.top : r.bottom + 4;
+  if (left + fw > window.innerWidth - 8) left = Math.max(8, r.left - fw - 6);
+  if (top + fh > window.innerHeight - 8) top = Math.max(8, window.innerHeight - fh - 8);
+  fly.style.left = left + 'px';
+  fly.style.top = top + 'px';
 }
 
 function makeToolButton(tid, cls, size, variants, shortLabel) {
-  const t = TOOL_MAP.get(tid);
+  const familyId = tid;
+  const shownId = rememberedTool(familyId, variants);
+  const t = TOOL_MAP.get(shownId) || TOOL_MAP.get(tid);
   const wrap = document.createElement('div');
   wrap.className = 'cc-tool-wrap';
+  wrap.dataset.family = familyId;
   const btn = document.createElement('button');
   btn.className = cls + (shortLabel ? ' cc-ribbon-featured' : '');
-  btn.dataset.tool = tid;
-  btn.dataset.cat = iconCategory(tid);
-  btn.title = t ? tip(t) : tid;
-  btn.setAttribute('aria-label', t ? t.name : tid);
-  btn.innerHTML = iconSvg(tid, size) + (shortLabel ? '<span class="cc-ribbon-lbl">' + shortLabel + '</span>' : '');
+  btn.dataset.tool = shownId;
+  btn.dataset.family = familyId;
+  btn.dataset.cat = iconCategory(shownId);
+  btn.title = t ? tip(t) : shownId;
+  btn.setAttribute('aria-label', t ? t.name : shownId);
+  btn.innerHTML = iconSvg(shownId, size) + (shortLabel ? '<span class="cc-ribbon-lbl">' + shortLabel + '</span>' : '');
+
+  const hasVariants = !!(variants && variants.length);
+  let fly = null;
+  let holdTimer = null;
+  let holdOpened = false;
+
+  const openFamilyFlyout = () => {
+    if (!fly) return;
+    closeFlyouts(fly);
+    closeAllGroupDropdowns();
+    const preferSide = !!wrap.closest('.cad-left-dock');
+    placeFlyout(fly, wrap, preferSide);
+  };
+
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (holdOpened) { holdOpened = false; return; }
     closeFlyouts();
     closeAllGroupDropdowns();
-    window.ChipCAD?.setTool?.(tid);
+    window.ChipCAD?.setTool?.(btn.dataset.tool || familyId);
   });
+  if (hasVariants) {
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      holdOpened = false;
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => { holdOpened = true; openFamilyFlyout(); }, 420);
+    });
+    btn.addEventListener('pointerup', () => clearTimeout(holdTimer));
+    btn.addEventListener('pointerleave', () => clearTimeout(holdTimer));
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openFamilyFlyout();
+    });
+  }
   wrap.appendChild(btn);
-  if (variants && variants.length) {
+
+  if (hasVariants) {
     const chev = document.createElement('button');
+    chev.type = 'button';
     chev.className = 'cc-variant-chev';
-    chev.title = 'More ' + (t ? t.name : '') + ' variants';
+    chev.title = 'More ' + (TOOL_MAP.get(familyId)?.name || familyId) + ' variants';
+    chev.setAttribute('aria-label', chev.title);
     chev.innerHTML = '<svg viewBox="0 0 8 8" width="7" height="7"><path d="M8 0v8H0z" fill="currentColor"/></svg>';
-    const fly = document.createElement('div');
+    fly = document.createElement('div');
     fly.className = 'cc-flyout hidden';
-    for (const vid of [tid, ...variants]) {
+    fly.dataset.family = familyId;
+    for (const vid of familyMembers(familyId, variants)) {
       const vt = TOOL_MAP.get(vid);
       if (!vt) continue;
       const vb = document.createElement('button');
+      vb.type = 'button';
       vb.className = 'cc-flyout-item';
       vb.dataset.tool = vid;
       vb.dataset.cat = iconCategory(vid);
@@ -449,20 +609,27 @@ function makeToolButton(tid, cls, size, variants, shortLabel) {
       vb.innerHTML = iconSvg(vid, 18) + '<span>' + vt.name + '</span>' + (toolKey(vt) ? '<kbd class="cad-kbd">' + toolKey(vt) + '</kbd>' : '');
       vb.addEventListener('click', (e) => {
         e.stopPropagation();
+        saveVariantChoice(familyId, vid);
         closeFlyouts();
         window.ChipCAD?.setTool?.(vid);
+        renderLeftDock();
+        renderTopRibbon();
       });
       fly.appendChild(vb);
     }
-    chev.addEventListener('click', (e) => {
+    const toggleFly = (e) => {
+      e.preventDefault();
       e.stopPropagation();
       const open = fly.classList.contains('hidden');
-      closeFlyouts(fly);
-      closeAllGroupDropdowns();
-      fly.classList.toggle('hidden', !open);
-    });
+      if (open) openFamilyFlyout();
+      else closeFlyouts();
+    };
+    chev.addEventListener('click', toggleFly);
+    chev.addEventListener('contextmenu', toggleFly);
     wrap.appendChild(chev);
     wrap.appendChild(fly);
+  } else {
+    wrap.querySelector('.cc-variant-chev')?.remove();
   }
   return wrap;
 }
@@ -471,17 +638,22 @@ export function renderLeftDock() {
   const dock = document.getElementById('cad-left-dock');
   if (!dock) return;
   const cur = window.ChipCAD?.getActiveTool?.() || 'select';
+  document.querySelectorAll('body > .cc-flyout').forEach(f => f.remove());
   dock.querySelectorAll('.cc-dock-tools').forEach(n => n.remove());
   const host = document.createElement('div');
   host.className = 'cc-dock-tools';
-  for (const item of LEFT_DOCK) {
-    if (item.sep) {
+  let lastGroup = null;
+  for (const pinId of pinnedTools) {
+    const head = familyHead(pinId);
+    const tool = TOOL_MAP.get(head);
+    if (!tool) continue;
+    if (lastGroup && tool.groupId !== lastGroup) {
       const s = document.createElement('div');
       s.className = 'cc-dock-sep';
       host.appendChild(s);
-      continue;
     }
-    host.appendChild(makeToolButton(item.id, 'cc-dock-btn', 22, item.variants));
+    lastGroup = tool.groupId;
+    host.appendChild(makeToolButton(head, 'cc-dock-btn', 22, familyVariants(head)));
   }
   dock.insertBefore(host, dock.firstChild);
   syncDockActive(cur);
@@ -489,7 +661,9 @@ export function renderLeftDock() {
 
 function syncDockActive(cur) {
   document.querySelectorAll('#cad-left-dock [data-tool], #cad-top-ribbon [data-tool], #cad-context-bar [data-tool]').forEach(el => {
-    el.classList.toggle('active', el.dataset.tool === cur);
+    const family = el.dataset.family;
+    const members = family ? familyMembers(family, familyVariants(family)) : [el.dataset.tool];
+    el.classList.toggle('active', el.dataset.tool === cur || members.includes(cur));
   });
 }
 
@@ -497,6 +671,7 @@ export function renderTopRibbon() {
   const host = document.getElementById('cad-top-ribbon');
   if (!host) return;
   const cur = window.ChipCAD?.getActiveTool?.() || 'select';
+  document.querySelectorAll('body > .cc-flyout').forEach(f => f.remove());
   host.innerHTML = '';
   for (const grp of TOP_RIBBON) {
     const g = document.createElement('div');
