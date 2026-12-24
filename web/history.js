@@ -448,7 +448,7 @@
     const fields = fieldsFor(part, n);
     return { st, fields, html: '<div class="hud-title"><span>Edit Step ' + n + ': ' + esc(title) + '</span><button type="button" class="hud-close" id="hist-edit-x" title="Cancel (Esc)">×</button></div>'
       + (fields.length
-        ? fields.map(f => '<div class="hud-row"><label class="hud-label">' + esc(f.label) + '</label><input class="hud-input hist-edit-inp" type="number" step="any" data-key="' + f.key + '" data-kind="' + f.kind + '" value="' + esc(f.value) + '" /></div>').join('')
+        ? fields.map(f => '<div class="hud-row"><label class="hud-label">' + esc(f.label) + '</label><input class="hud-input hist-edit-inp" type="text" inputmode="decimal" data-key="' + f.key + '" data-kind="' + f.kind + '" value="' + esc(f.value) + '" /></div>').join('')
           + '<div class="hist-edit-hint">Click a value to edit it · roll the wheel on a clicked value to scrub it</div>'
         : '<div class="hist-edit-hint">This step has no editable values.</div>')
       + '<div class="hud-row hist-edit-actions"><button type="button" class="tb-btn chip-btn" id="hist-edit-cancel">Cancel</button>'
@@ -512,9 +512,24 @@
     const vals = {};
     for (const f of fields) {
       const inp = pop.querySelector('.hist-edit-inp[data-key="' + f.key + '"]');
-      const v = parseFloat(inp?.value);
-      if (!Number.isFinite(v)) { C().showToast('Enter a valid number for ' + f.label, true); return; }
-      vals[f.key] = f.kind === 'len' ? toMm(v) : v;
+      let v;
+      if (f.kind === 'len') {
+        const mm = C().parseLenMm(inp?.value);
+        if (!Number.isFinite(mm)) {
+          window.ChipCADExpr?.showExprHint?.(inp, 'Invalid expression');
+          C().showToast('Enter a valid expression for ' + f.label, true);
+          return;
+        }
+        vals[f.key] = mm;
+        continue;
+      }
+      v = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(inp?.value) : parseFloat(inp?.value);
+      if (!Number.isFinite(v)) {
+        window.ChipCADExpr?.showExprHint?.(inp, 'Invalid expression');
+        C().showToast('Enter a valid expression for ' + f.label, true);
+        return;
+      }
+      vals[f.key] = v;
     }
     const via = fields[0].via;
     const ed = editor;

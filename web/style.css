@@ -176,6 +176,24 @@ body { display: flex; flex-direction: column; }
   outline: none; border-color: var(--accent); background: #fff;
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
 }
+.expr-invalid, input.expr-invalid {
+  border-color: #dc2626 !important;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.18) !important;
+}
+.expr-hint {
+  color: #dc2626;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: 2px;
+  flex: 1 0 100%;
+  width: 100%;
+  order: 99;
+}
+.vcb-pill.expr-invalid {
+  color: #fecaca;
+  border-color: #dc2626;
+}
 .name-input {
   width: 100%; padding: 5px 8px; border: 1px solid var(--border);
   border-radius: 5px; font-size: 13px; font-weight: 600;
@@ -316,6 +334,10 @@ body { display: flex; flex-direction: column; }
 .hud-row {
   display: flex; align-items: center; gap: 8px; margin-top: 7px;
 }
+.hud-input, .v-in, .dim-input, .placed-dim-input { min-width: 72px; }
+.hud-row:has(> .expr-hint),
+.v-list-row:has(> .expr-hint),
+.dim-field:has(> .expr-hint) { flex-wrap: wrap; }
 .hud-row.space-between { justify-content: space-between; }
 .hud-label { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .hud-row input[type="range"] { flex: 1; accent-color: var(--accent); }

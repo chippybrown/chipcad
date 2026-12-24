@@ -253,7 +253,7 @@
       + '<div class="cj-row"><span>Slot Depth</span><span class="cj-seg"><button type="button" class="cj-segb' + (S.cut === 'blind' ? ' on' : '') + '" data-act="blind" title="Blind: hidden / non-seeing joint, default half the Host thickness">Blind</button><button type="button" class="cj-segb' + (S.cut === 'through' ? ' on' : '') + '" data-act="through" title="Through: cut all the way through the Host panel">Through</button><button type="button" class="cj-segb' + (S.cut === 'custom' ? ' on' : '') + '" data-act="custom" title="Use the Joint Depth typed below">Custom</button></span></div>'
       + row('Joint Depth', 'cj-depth', fmtNum(effectiveDepth()), S.cut === 'through' ? 'disabled' : '')
       + row('Bit Dia', 'cj-bit', fmtNum(S.bit))
-      + '<label class="cj-row"><span>Tab Count</span><span class="cj-inwrap cj-tabwrap"><button type="button" class="cj-auto' + (S.autoTabs ? ' on' : '') + '" data-act="auto_tabs" title="Auto: odd tab count with balanced ~1.5-3 inch tabs, equally distributed. Type a count for manual.">Auto</button><input id="cj-tabs" class="cj-in cj-tabin" type="number" min="1" max="24" step="1" value="' + effectiveTabs() + '"/></span></label>'
+      + '<label class="cj-row"><span>Tab Count</span><span class="cj-inwrap cj-tabwrap"><button type="button" class="cj-auto' + (S.autoTabs ? ' on' : '') + '" data-act="auto_tabs" title="Auto: odd tab count with balanced ~1.5-3 inch tabs, equally distributed. Type a count for manual.">Auto</button><input id="cj-tabs" class="cj-in cj-tabin" type="text" inputmode="decimal" min="1" max="24" step="1" value="' + effectiveTabs() + '"/></span></label>'
       + (S.type === 'tab_slot' && seamInfo() ? '<div class="cj-status">Tabs: ' + effectiveTabs() + ' × ' + fmtNum(seamInfo().seamLen / (2 * effectiveTabs() + 1)) + ' ' + unitLbl() + ' · seam ' + fmtNum(seamInfo().seamLen) + ' ' + unitLbl() + (S.autoTabs ? ' · Auto' : ' · Manual') + '</div>' : '')
       + status;
     placePanel();
@@ -310,7 +310,7 @@
     const el = e.target;
     if (el.id === 'cj-host') { S.host = el.value || null; if (S.host && S.host === S.mating) S.mating = null; S.axis = null; highlight(); return refreshPreview(); }
     if (el.id === 'cj-mate') { S.mating = el.value || null; if (S.mating && S.mating === S.host) S.host = null; S.axis = null; highlight(); return refreshPreview(); }
-    if (el.id === 'cj-tabs') { S.tabs = Math.max(1, Math.min(24, parseInt(el.value, 10) || 3)); S.autoTabs = false; saveParams(); return refreshPreview(); }
+    if (el.id === 'cj-tabs') { const n = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(el.value) : parseInt(el.value, 10); S.tabs = Math.max(1, Math.min(24, Math.round(n) || 3)); S.autoTabs = false; saveParams(); return refreshPreview(); }
     const v = parseLen(el.value);
     if (!Number.isFinite(v)) return syncUi();
     if (el.id === 'cj-clr') S.clearance = Math.max(0, v);
