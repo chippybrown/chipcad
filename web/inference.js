@@ -929,7 +929,9 @@
       const isPartVisible = (pid) => {
         if (!pm || !pid) return true;
         const entry = pm.get(pid);
-        return !!(entry && entry.mesh && entry.mesh.visible);
+        if (!(entry && entry.mesh && entry.mesh.visible)) return false;
+        if (window.ChipCAD && window.ChipCAD.partPickable && !window.ChipCAD.partPickable(pid)) return false;
+        return true;
       };
       const maxBehindFor = (pid) => {
         if (!Number.isFinite(faceDist)) return Infinity;
@@ -943,6 +945,7 @@
       // 1. Vertex (highest priority, visible)
       let bestV = null, bestVD = vTol;
       for (const ep of endpoints) {
+        if (ep.sketchId) continue; // sketch curves are selected as whole entities
         if (!isPartVisible(ep.partId)) continue;
         if (secClip && secClip(ep.pos)) continue;
         const sc = projectToScreen(ep.pos);
@@ -958,6 +961,7 @@
       // 2. Edge (visible)
       let bestE = null, bestED = eTol;
       for (const seg of segments) {
+        if (seg.sketchId) continue; // drawn curves are picked by sketch selection
         if (!isPartVisible(seg.partId)) continue;
         const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
         if (sd.dist < bestED) {
