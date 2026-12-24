@@ -736,6 +736,47 @@ impl Project {
     }
 }
 
+fn next_numbered_name(parts: &[Part], prefix: &str) -> String {
+    let mut max = 0usize;
+    let head = format!("{prefix} ");
+    for part in parts {
+        if let Some(rest) = part.name.strip_prefix(&head) {
+            if let Ok(n) = rest.parse::<usize>() {
+                max = max.max(n);
+            }
+        }
+    }
+    format!("{prefix} {}", max + 1)
+}
+
+fn unique_copy_name(parts: &[Part], source: &str) -> String {
+    let mut base = source.trim().to_string();
+    while let Some(stripped) = base.strip_suffix(" Copy") {
+        base = stripped.trim_end().to_string();
+    }
+    let taken = |name: &str| parts.iter().any(|p| p.name == name);
+    if let Some((stem, num)) = base.rsplit_once(' ') {
+        if let Ok(n) = num.parse::<usize>() {
+            let mut next = n + 1;
+            loop {
+                let candidate = format!("{stem} {next}");
+                if !taken(&candidate) {
+                    return candidate;
+                }
+                next += 1;
+            }
+        }
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base} {n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct FaceDto {
     pub index: usize,
@@ -1562,9 +1603,14 @@ impl AppState {
                             normal,
                             distance,
                         },
-                        format!("Part {n_parts}"),
+                        format!("Panel {n_parts}"),
                     )
                 });
+                let default_name = if default_name.starts_with("Cylinder ") {
+                    next_numbered_name(&self.project.parts, "Cylinder")
+                } else {
+                    next_numbered_name(&self.project.parts, "Panel")
+                };
 
                 self.project.parts.push(Part {
                     id: id.clone(),
@@ -1693,7 +1739,7 @@ impl AppState {
             let mut cloned = self.project.parts[orig_idx].clone();
             let new_id = self.project.alloc_id("part");
             cloned.id = new_id.clone();
-            cloned.name = format!("{} Copy", cloned.name);
+            cloned.name = unique_copy_name(&self.project.parts, &cloned.name);
             cloned.color = self.project.next_color();
             self.project.parts.push(cloned);
             (self.project.parts.len() - 1, new_id)
@@ -2221,7 +2267,7 @@ fn try_native_base_from_sketch(
             if w > 1e-3 && d > 1e-3 && h > 1e-3 {
                 Some((
                     PartBase::Box { width: w, depth: d, height: h, origin: min_p },
-                    format!("Box {n_parts}"),
+                    format!("Panel {n_parts}"),
                 ))
             } else {
                 None
@@ -3678,6 +3724,23 @@ mod tests {
             .unwrap();
         let cyl_dto = app.state_dto().parts.into_iter().find(|p| p.id == new_cyl_id).unwrap();
         assert!(approx(cyl_dto.volume, std::f64::consts::PI * 100.0 * 20.0));
+        assert_eq!(cyl_dto.name, "Cylinder 1");
+        let panel_id = app
+            .sketch_extrude(
+                SketchShape::Rect { u_min: 200.0, u_max: 240.0, v_min: 0.0, v_max: 18.0 },
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                20.0,
+                "new",
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        let panel = app.state_dto().parts.into_iter().find(|p| p.id == panel_id).unwrap();
+        assert_eq!(panel.name, "Panel 1");
 
         // 3. Add Rect boss on top face of Box 1 (z=20): 20x20x10 = +4,000 -> 124,000
         app.sketch_extrude(
@@ -3747,6 +3810,9 @@ mod tests {
         let copy_id = app.transform_part(&box_id, 100.0, 0.0, 0.0, None, true).unwrap();
         assert_ne!(copy_id, box_id);
         assert_eq!(app.project.parts.len(), 2);
+        assert_eq!(app.project.parts.iter().find(|p| p.id == copy_id).unwrap().name, "Box 2");
+        let copy2 = app.transform_part(&copy_id, 100.0, 0.0, 0.0, None, true).unwrap();
+        assert_eq!(app.project.parts.iter().find(|p| p.id == copy2).unwrap().name, "Box 3");
         let copy_dto = app.state_dto().parts.into_iter().find(|p| p.id == copy_id).unwrap();
         assert!(approx(copy_dto.volume, 120_000.0));
         assert!(approx(copy_dto.bbox_min[0], dto2.bbox_min[0] + 100.0));

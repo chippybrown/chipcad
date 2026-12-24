@@ -369,7 +369,7 @@
     if (suppressClick) { suppressClick = false; return true; }
     if (!C() || C().getActiveTool() !== 'select') return false;
     const handle = hitSelectedHandle(e);
-    const hit = pickAtEvent(e, { allowFace: true, preferVertex: false });
+    const hit = pickAtEvent(e, { allowFace: true, preferVertex: true });
     const mode = modifierMode(e);
     const additive = mode !== 'replace';
     const curveId = (hit && hit.curve && hit.curve.id) || (handle && handle.sk.id) || null;
@@ -422,6 +422,10 @@
     }
     if (hit.kind === 'face') {
       applySelection([{ id: hit.curve.id, mode: 'face' }], additive, { mode });
+      return true;
+    }
+    if (hit.kind === 'vertex') {
+      applySelection([{ id: hit.curve.id, mode: 'vertex', vertIndex: hit.index }], additive, { mode });
       return true;
     }
     applySelection([{ id: hit.curve.id, mode: 'segment', segIndex: hit.index }], additive, { mode });
@@ -502,26 +506,35 @@
     for (const sel of selected) {
       const rec = byId.get(sel.id);
       if (!rec) continue;
+      const whole = sel.mode === 'face' || sel.mode === 'curve';
       if (sel.mode === 'segment' && rec.world[sel.segIndex] && rec.world[sel.segIndex + 1]) {
         addLine([
           rec.world[sel.segIndex].clone().addScaledVector(rec.sk.normal, 0.2),
           rec.world[sel.segIndex + 1].clone().addScaledVector(rec.sk.normal, 0.2),
         ], 0xf97316, 945);
-      } else {
+      } else if (whole) {
         addLine(rec.world.map(p => p.clone().addScaledVector(rec.sk.normal, 0.2)), 0xf97316, 945);
       }
-      if (sel.mode === 'face' && rec.sk.closed && C().uvToWorld) {
-        // Face selection is shown by the orange outline plus control points.
+      const endpointIdx = new Set();
+      if (sel.mode === 'segment') {
+        endpointIdx.add(sel.segIndex);
+        endpointIdx.add(sel.segIndex + 1);
+        if (rec.sk.closed && sel.segIndex + 1 >= rec.verts.length) endpointIdx.add(0);
       }
       for (const v of rec.verts) {
         const tangent = v.kind === 'tanIn' || v.kind === 'tanOut';
-        if (tangent) {
+        const show = whole || tangent
+          || (sel.mode === 'vertex' && v.i === sel.vertIndex)
+          || (sel.mode === 'segment' && !tangent && endpointIdx.has(v.i));
+        if (!show) continue;
+        if (tangent && whole) {
           const fit = rec.verts.find(x => x.kind === 'fit' && x.i === v.i);
           if (fit) addLine([
             fit.pt.clone().addScaledVector(rec.sk.normal, 0.22),
             v.pt.clone().addScaledVector(rec.sk.normal, 0.22),
           ], 0x22d3ee, 948);
         }
+        if (tangent && !whole) continue;
         addDot(
           v.pt.clone().addScaledVector(rec.sk.normal, 0.22),
           sel.mode === 'vertex' && v.i === sel.vertIndex ? 0xfb7185 : (tangent ? 0x22d3ee : 0xf97316)
@@ -811,6 +824,126 @@
     refresh();
   }
 
+  function selectionStretches() {
+    return selected.length > 0 && selected.every(s => s.mode === 'segment' || s.mode === 'vertex');
+  }
+
+  function outlineCount(sk) {
+    const api = C();
+    if (sk && sk.closed && api.sampleSketchOutlineUV) return (api.sampleSketchOutlineUV(sk) || []).length;
+    return (sk && sk.worldPoints) ? sk.worldPoints.length : 0;
+  }
+
+  function movedVertexIndexes(sk) {
+    const n = outlineCount(sk);
+    const idx = new Set();
+    for (const sel of selected) {
+      if (sel.id !== sk.id) continue;
+      if (sel.mode === 'vertex' && Number.isFinite(sel.vertIndex)) idx.add(sel.vertIndex);
+      if (sel.mode === 'segment' && Number.isFinite(sel.segIndex)) {
+        idx.add(sel.segIndex);
+        const next = sel.segIndex + 1;
+        idx.add(sk.closed && n > 0 && next >= n ? 0 : next);
+      }
+    }
+    return idx;
+  }
+
+  function stillAxisRect(pts) {
+    if (!pts || pts.length !== 4) return false;
+    const us = pts.map(p => p[0]);
+    const vs = pts.map(p => p[1]);
+    const uMin = Math.min(...us), uMax = Math.max(...us);
+    const vMin = Math.min(...vs), vMax = Math.max(...vs);
+    if (uMax - uMin < 0.2 || vMax - vMin < 0.2) return false;
+    return pts.every(([u, v]) => (Math.abs(u - uMin) < 0.05 || Math.abs(u - uMax) < 0.05)
+      && (Math.abs(v - vMin) < 0.05 || Math.abs(v - vMax) < 0.05));
+  }
+
+  function applyWorldDeltaToSketch(sk, indexes, delta) {
+    const api = C();
+    if (!sk || sk.locked || !api.worldToUV || !api.uvToWorld) return { ok: false, reason: 'Sketch is locked' };
+    const n = sk.normal;
+    const planar = delta.clone();
+    if (n) planar.addScaledVector(n, -planar.dot(n));
+    if (sk.kind === 'rect') {
+      const corners = [[sk.uMin, sk.vMin], [sk.uMax, sk.vMin], [sk.uMax, sk.vMax], [sk.uMin, sk.vMax]];
+      for (const i of indexes) {
+        if (!corners[i]) continue;
+        const w = api.uvToWorld(sk, corners[i][0], corners[i][1], 0).add(planar);
+        corners[i] = api.worldToUV(sk, w);
+      }
+      if (stillAxisRect(corners)) {
+        sk.uMin = Math.min(...corners.map(p => p[0]));
+        sk.uMax = Math.max(...corners.map(p => p[0]));
+        sk.vMin = Math.min(...corners.map(p => p[1]));
+        sk.vMax = Math.max(...corners.map(p => p[1]));
+        return { ok: true };
+      }
+      if (corners.some((p, i) => {
+        const q = corners[(i + 1) % 4];
+        return Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.2;
+      })) return { ok: false, reason: 'That move would collapse the face' };
+      sk.kind = 'polygon';
+      sk.points = corners;
+      sk.closed = true;
+      return { ok: true, skewed: true };
+    }
+    if ((sk.kind === 'polygon' || sk.kind === 'split_ring') && sk.points) {
+      for (const i of indexes) {
+        if (!sk.points[i]) continue;
+        const w = api.uvToWorld(sk, sk.points[i][0], sk.points[i][1], 0).add(planar);
+        sk.points[i] = api.worldToUV(sk, w);
+      }
+      return { ok: true, skewed: true };
+    }
+    if (sk.kind === 'profile' && sk.segments) {
+      const verts = controlPoints(sk);
+      for (const i of indexes) {
+        const vert = verts.find(v => v.i === i && v.uv);
+        if (!vert) continue;
+        const w = vert.pt.clone().add(planar);
+        applyVertexDrag(sk, vert, w);
+      }
+      return { ok: true, skewed: true };
+    }
+    if (sk.worldPoints) {
+      for (const i of indexes) {
+        const p = sk.worldPoints[i];
+        if (!p) continue;
+        if (p.isVector3) p.add(planar);
+        else { p[0] += planar.x; p[1] += planar.y; p[2] += planar.z; }
+      }
+      return { ok: true, skewed: true };
+    }
+    return { ok: false, reason: 'That sketch cannot be stretched' };
+  }
+
+  function stretchSelected(delta) {
+    const api = C();
+    const d = delta && delta.isVector3 ? delta : new api.THREE.Vector3(delta.x || 0, delta.y || 0, delta.z || 0);
+    const ids = [...new Set(selected.map(s => s.id))];
+    let skewed = false;
+    for (const id of ids) {
+      const sk = findSketch(id);
+      const result = applyWorldDeltaToSketch(sk, movedVertexIndexes(sk), d);
+      if (!result.ok) return result;
+      if (result.skewed) skewed = true;
+    }
+    if (api.renderDrawnSketches) api.renderDrawnSketches();
+    if (api.rebuildSnapCache) api.rebuildSnapCache();
+    refresh();
+    return { ok: true, skewed };
+  }
+
+  function snapshotSelectionSketches() {
+    return snapshotSketches();
+  }
+
+  function restoreSelectionSketches(snap) {
+    restoreSketches(snap);
+  }
+
   function applyVertexDrag(sk, vert, worldPt) {
     const api = C();
     if (!sk || sk.locked || !api.worldToUV) return;
@@ -1020,6 +1153,10 @@
       bindInspector,
       deleteSelected,
       moveSelected,
+      selectionStretches,
+      stretchSelected,
+      snapshotSelectionSketches,
+      restoreSelectionSketches,
       sketchesInBox: (x0, y0, x1, y1) => {
         const box = Pick().normalizeBox(x0, y0, x1, y1);
         return Pick().curvesInBox(sketchRecords(), box, { isVisible: (c) => layerVisible(c.sk) }).map(c => c.id);

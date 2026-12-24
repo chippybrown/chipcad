@@ -1,5 +1,5 @@
 // ChipCAD — compact View panel under the ViewCube:
-// Labels / Measurements / Hide Back Labels / Grid / Axes toggles,
+// Labels / Measurements / Live Dims / Auto Dims / Hide Back Labels / Grid / Axes toggles,
 // solid-object raycast occlusion for back-side labels, camera presets, and Saved Views.
 
 const LS_KEY = 'chipcad.viewPanel';
@@ -49,6 +49,8 @@ function init(C) {
     '<div class="cvp-body" id="cvp-body">',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="labels" title="Labels: show or hide part labels, balloons, and leader text notes (click to toggle)"><span class="cvp-name">Labels</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="measurements" title="Measurements: show or hide dimension lines and measurement badges (click to toggle)"><span class="cvp-name">Measurements</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="liveDims" title="Live Dims: show live width, depth, and height dimensions (click to toggle)"><span class="cvp-name">Live Dims</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="autoDims" title="Auto Dims: keep driving dimensions on new sketches and extrudes (click to toggle)"><span class="cvp-name">Auto Dims</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="hideBack" title="Hide Back Labels: hide labels whose anchor is behind solid parts (click to toggle)"><span class="cvp-name">Hide Back Labels</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="grid" title="Grid: show or hide the grid (click to toggle)"><span class="cvp-name">Grid</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="axes" title="Origin Axes: show or hide the origin axes (click to toggle)"><span class="cvp-name">Origin Axes</span><span class="cvp-eye-wrap"></span></div>',
@@ -170,6 +172,8 @@ function init(C) {
   function gridOn() { return C.getPrefs ? C.getPrefs().showGrid !== false : true; }
   function axesOn() { return C.getPrefs ? C.getPrefs().showAxes !== false : true; }
   function edgesOn() { return C.getPrefs ? C.getPrefs().showEdges !== false : true; }
+  function liveDimsOn() { return !!(C.getPrefs && C.getPrefs().showLiveDims); }
+  function autoDimsOn() { return !!(C.getPrefs && C.getPrefs().autoDims); }
   function displayMode() { return C.getPrefs ? (C.getPrefs().displayMode || 'colors') : 'colors'; }
   function bgValue() { const v = Number(C.getPrefs ? C.getPrefs().bgBrightness : 65); return Number.isFinite(v) ? v : 65; }
   let displayOpen = false;
@@ -203,6 +207,8 @@ function init(C) {
     if (k === 'grid') return gridOn();
     if (k === 'axes') return axesOn();
     if (k === 'edges') return edgesOn();
+    if (k === 'liveDims') return liveDimsOn();
+    if (k === 'autoDims') return autoDimsOn();
     return true;
   }
 
@@ -233,6 +239,8 @@ function init(C) {
     else if (k === 'grid') document.getElementById('toggle-grid')?.click();
     else if (k === 'axes') document.getElementById('toggle-axes')?.click();
     else if (k === 'edges') document.getElementById('toggle-edges')?.click();
+    else if (k === 'liveDims') document.getElementById('toggle-livedims')?.click();
+    else if (k === 'autoDims') document.getElementById('toggle-autodims')?.click();
     persistLocal(); syncUi(); updateOcclusion(true);
   }
   panel.querySelectorAll('[data-cv-toggle]').forEach(rowEl => {
@@ -642,7 +650,10 @@ function init(C) {
     const gRow = panel.querySelector('[data-cv-toggle="grid"]'), aRow = panel.querySelector('[data-cv-toggle="axes"]');
     if (gRow && gRow.classList.contains('off') === gridOn()) syncUi();
     else if (aRow && aRow.classList.contains('off') === axesOn()) syncUi();
-    else { const eRow = panel.querySelector('[data-cv-toggle="edges"]'); if (eRow && eRow.classList.contains('off') === edgesOn()) syncUi(); else syncDisplayUi(); }
+    else if (panel.querySelector('[data-cv-toggle="edges"]')?.classList.contains('off') === edgesOn()) syncUi();
+    else if (panel.querySelector('[data-cv-toggle="liveDims"]')?.classList.contains('off') === liveDimsOn()) syncUi();
+    else if (panel.querySelector('[data-cv-toggle="autoDims"]')?.classList.contains('off') === autoDimsOn()) syncUi();
+    else syncDisplayUi();
     renderSavedViews(false);
     syncIsolateUi();
     requestAnimationFrame(frame);

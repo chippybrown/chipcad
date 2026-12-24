@@ -19,14 +19,14 @@
       try { if (new URLSearchParams(location.search).get('view') === 'live') document.documentElement.setAttribute('data-live-view', 'true'); } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=0.1.44-hw-ppmulti-layers-rect-dovetail-pslider" />
+  <link rel="stylesheet" href="/style.css?v=0.1.45-edge-move" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=3" />
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=3" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3" />
 </head>
 <body>
   <header class="toolbar">
-    <div class="brand" title="ChipCAD v0.1.44">
+    <div class="brand" title="ChipCAD v0.1.45">
       <img class="brand-icon" src="/apple-touch-icon.png?v=3" width="22" height="22" alt="" aria-hidden="true" draggable="false" />
       <span>ChipCAD</span>
     </div>
@@ -327,6 +327,14 @@
               </div>
               <div class="sp-help">Slide or pick a swatch to make the 3D background darker or lighter.</div>
             </div>
+            <div class="sp-item" data-sp-item data-sp-kw="dimension color contrast driving reference arrow">
+              <div class="sp-row">
+                <span class="sp-label">Dimension Color</span>
+                <input id="dim-color-override" type="color" value="#0b1220" aria-label="Dimension color override">
+                <button type="button" id="dim-color-auto" class="tb-btn chip-btn">Auto contrast</button>
+              </div>
+              <div class="sp-help">Auto contrast draws driving dimensions dark on light and gray backgrounds, and white on dark backgrounds. Pick a color to override.</div>
+            </div>
           </div>
               </section>
               <section class="sp-tabpane hidden" data-sp-pane="files">
@@ -374,7 +382,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
         </svg>
-        <span id="ver-btn-label">v0.1.44</span>
+        <span id="ver-btn-label">v0.1.45</span>
       </button>
     </div>
   </header>
@@ -503,8 +511,7 @@
           <button class="seg-btn" data-arcmode="center">Center</button>
         </div>
         <div class="hud-row">
-          <label class="hud-label">Segments</label>
-          <input id="arc-segs" type="text" inputmode="decimal" min="4" max="128" step="1" value="24" class="hud-input" />
+          <span class="hud-label">True CAD arc</span>
         </div>
       </div>
 
@@ -593,40 +600,42 @@
     <span id="status-mouse">SketchUp mouse: Middle/Right-drag Orbit · Shift+Middle Pan · Scroll Zoom</span>
     <span class="status-spacer"></span>
     <span id="status-face"></span>
+    <button type="button" id="status-livedims" class="tb-btn chip-btn" title="Live Dims: show live width, depth, and height dimensions">Live Dims</button>
+    <button type="button" id="status-autodims" class="tb-btn chip-btn" title="Auto Dims: keep driving dimensions on new sketches and extrudes">Auto Dims</button>
     <span id="vcb-pill" class="vcb-pill hidden"></span>
   </footer>
 
   <script src="/pick-geom.js?v=0.1.41-pick"></script>
-  <script src="/cad-ops.js?v=0.1.44-ops"></script>
-  <script src="/paver-layout.js?v=0.1.44-paver"></script>
+  <script src="/cad-ops.js?v=0.1.45-ops"></script>
+  <script src="/paver-layout.js?v=0.1.45-paver"></script>
   <script src="/curve-edit.js?v=0.1.41-pick"></script>
-  <script src="/inference.js?v=0.1.44-infer"></script>
-  <script src="/history.js?v=0.1.44-hw"></script>
-  <script src="/history-ops.js?v=0.1.44-hist"></script>
-  <script src="/history-highlight.js?v=0.1.44-cc142"></script>
+  <script src="/inference.js?v=0.1.45-infer"></script>
+  <script src="/history.js?v=0.1.45-hw"></script>
+  <script src="/history-ops.js?v=0.1.45-hist"></script>
+  <script src="/history-highlight.js?v=0.1.45-cc142"></script>
   <script src="/history-params.js?v=0.1.38"></script>
   <script src="/hotkeys.js?v=0.1.38"></script>
   <script src="/interact.js?v=0.1.38"></script>
   <script src="/shapes-library.js?v=0.1.38-cc110"></script>
-  <script src="/catalog.js?v=0.1.44-layers"></script>
+  <script src="/catalog.js?v=0.1.45-layers"></script>
   <script src="/tangent-chain.js?v=0.1.38-cc115"></script>
-  <script type="module" src="/app.js?v=0.1.44-hw-layers-rect-pick2"></script>
-  <script defer src="/sketch-select.js?v=0.1.44-pick4"></script>
-  <script type="module" src="/parametric.js?v=0.1.44-pslider"></script>
-  <script defer src="/text-labels.js?v=0.1.44-text"></script>
-  <script type="module" src="/views.js?v=0.1.44-layers"></script>
-  <script src="/layers.js?v=0.1.44-layers3"></script>
+  <script type="module" src="/app.js?v=0.1.45-edge-move3"></script>
+  <script defer src="/sketch-select.js?v=0.1.45-edge"></script>
+  <script type="module" src="/parametric.js?v=0.1.45-pslider"></script>
+  <script defer src="/text-labels.js?v=0.1.45-text"></script>
+  <script type="module" src="/views.js?v=0.1.45-layers"></script>
+  <script src="/layers.js?v=0.1.45-layers3"></script>
   <script type="module" src="/adaptive-grid.js?v=0.1.38-cc98"></script>
   <script defer src="/section.js?v=0.1.38"></script>
   <script src="/visual-styles.js?v=0.1.38"></script>
   <script defer src="/explode.js?v=0.1.38"></script>
-  <script defer src="/tabs.js?v=0.1.44-cc131"></script>
-  <script defer src="/polypipe.js?v=0.1.44-ppmulti"></script>
-  <script defer src="/joinery.js?v=0.1.44-dovetail"></script>
-  <script defer src="/boolean-ux.js?v=0.1.44-cc129"></script>
-  <script defer src="/samples.js?v=0.1.44-cc99"></script>
-  <script defer src="/build-walkthrough.js?v=0.1.44-hw"></script>
-  <script defer src="/feedback.js?v=0.1.44-cc172"></script>
+  <script defer src="/tabs.js?v=0.1.45-cc131"></script>
+  <script defer src="/polypipe.js?v=0.1.45-ppmulti"></script>
+  <script defer src="/joinery.js?v=0.1.45-dovetail"></script>
+  <script defer src="/boolean-ux.js?v=0.1.45-cc129"></script>
+  <script defer src="/samples.js?v=0.1.45-cc99"></script>
+  <script defer src="/build-walkthrough.js?v=0.1.45-hw"></script>
+  <script defer src="/feedback.js?v=0.1.45-cc172"></script>
   <script defer src="/sketch-heal.js?v=0.1.41-heal"></script>
   <script defer src="/ref-images.js"></script>
 

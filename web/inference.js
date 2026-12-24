@@ -491,8 +491,22 @@
       return lineOrigin.clone().addScaledVector(lineDir, t);
     }
 
+    function ensureOriginAcquired() {
+      const key = 'origin:0,0,0';
+      if (wokenPoints.some((w) => w.key === key || w.label === 'Origin')) return;
+      wokenPoints.unshift({
+        key,
+        pos: new THREE.Vector3(0, 0, 0),
+        kind: 'origin',
+        label: 'Origin',
+        wokenAt: performance.now(),
+      });
+      if (wokenPoints.length > 4) wokenPoints.pop();
+    }
+
     function snap(e, opts) {
       opts = opts || {};
+      ensureOriginAcquired();
       const rect = renderer.domElement.getBoundingClientRect();
       if (!rect.width || !rect.height) return null;
       const mx = e.clientX - rect.left;
@@ -520,11 +534,11 @@
 
       let rawSnap = null;
 
-      // 1a. Origin (0,0,0) — highest priority magnetic snap
+      // 1a. Origin (0,0,0) — highest priority magnetic snap, always available
       const originPt = new THREE.Vector3(0, 0, 0);
       if (onPlane(originPt)) {
         const sc = projectToScreen(originPt);
-        if (sc && Math.hypot(sc.x - mx, sc.y - my) <= 16) {
+        if (sc && Math.hypot(sc.x - mx, sc.y - my) <= 12) {
           const fh0 = (!planeOrigin) ? pickFaceAtEvent(e) : null;
           rawSnap = {
             pos: originPt,
@@ -715,33 +729,34 @@
           }
         }
 
-        // 2c. Ground X/Y axes when on Z=0 without anchor
-        if (!rawSnap && surfacePt && !anchorPt && (!hitFace || Math.abs(surfacePt.z) < 0.05)) {
-          const gp = rayIntersectPlane(e, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
-          if (gp) {
-            const axCands = [
-              { pos: new THREE.Vector3(gp.x, 0, 0), axis: 'x', label: 'On Red Axis', color: AXIS_META.x.color },
-              { pos: new THREE.Vector3(0, gp.y, 0), axis: 'y', label: 'On Green Axis', color: AXIS_META.y.color },
-            ];
-            let bestA = null, bestAD = 10;
-            for (const c of axCands) {
-              const sc = projectToScreen(c.pos);
-              if (!sc) continue;
-              const d = Math.hypot(sc.x - mx, sc.y - my);
-              if (d < bestAD) { bestAD = d; bestA = c; }
+        // 2c. World axes through the origin, on the active drawing plane
+        if (!rawSnap && surfacePt) {
+          let bestA = null, bestAD = 11;
+          for (const key of ['x', 'y', 'z']) {
+            const meta = AXIS_META[key];
+            const dir = new THREE.Vector3(...meta.vec);
+            if (planeNormal && Math.abs(dir.dot(planeNormal.clone().normalize())) > 0.98) continue;
+            const cp = projectOntoLine(surfacePt, originPt, dir);
+            if (!onPlane(cp)) continue;
+            const sc = projectToScreen(cp);
+            if (!sc) continue;
+            const d = Math.hypot(sc.x - mx, sc.y - my);
+            if (d < bestAD) {
+              bestAD = d;
+              bestA = { pos: cp, axis: key, label: meta.label, color: meta.color };
             }
-            if (bestA) {
-              rawSnap = {
-                pos: bestA.pos,
-                kind: 'axis',
-                axis: bestA.axis,
-                axisOrigin: originPt.clone(),
-                label: bestA.label,
-                color: bestA.color,
-                partId: null,
-                faceHit: hitFace,
-              };
-            }
+          }
+          if (bestA) {
+            rawSnap = {
+              pos: bestA.pos,
+              kind: 'axis',
+              axis: bestA.axis,
+              axisOrigin: originPt.clone(),
+              label: bestA.label,
+              color: bestA.color,
+              partId: null,
+              faceHit: hitFace,
+            };
           }
         }
 
