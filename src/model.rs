@@ -4060,4 +4060,26 @@ mod tests {
         let again: Project = serde_json::from_str(&saved).unwrap();
         assert_eq!(again.scene_meta.unwrap()["layers"]["items"][1]["name"], "Casework");
     }
+
+    #[test]
+    fn pick_geometry_node_tests() {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest.join("tests/pick.test.js");
+        assert!(script.exists(), "tests/pick.test.js should exist");
+        let node = std::process::Command::new("node")
+            .args(["--test", "tests/pick.test.js", "tests/curve-edit.test.js"])
+            .current_dir(&manifest)
+            .output();
+        match node {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success(),
+                    "pick tests failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                );
+            }
+            Err(err) => panic!("node is required to run pick tests: {err}"),
+        }
+    }
 }
