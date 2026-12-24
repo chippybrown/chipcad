@@ -4605,6 +4605,8 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
     else if (mode === 'cut' || mode === 'auto') verb = through ? 'Cut through' : 'Cut';
     else verb = 'Joined';
     showToast(bi ? `${verb} symmetric (±${fmtLenUnit(Math.abs(deltaMm))})` : `${verb} (${deltaMm >= 0 ? '+' : ''}${fmtLenUnit(deltaMm)})`);
+    if (ppDistInput) ppDistInput.blur();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     await commitClientScene('push_pull', `Push/Pull ${fmtLenUnit(deltaMm)}`);
   }
   return ok;
@@ -5511,8 +5513,41 @@ function pointInSketchFace(sk, uv) {
   return inside && !inHole(sk.holes);
 }
 
-function pickSketchFaceAtEvent(e) {
+function sketchFaceScreenDistance(e, sk) {
+  const uv = sampleSketchOutlineUV(sk) || [];
+  if (uv.length < 3) return Infinity;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const pts = [];
+  for (const [u, v] of uv) {
+    const sc = projectToScreen(uvToWorld(sk, u, v, 0));
+    if (!sc) return Infinity;
+    pts.push(sc);
+  }
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const yi = pts[i].y, yj = pts[j].y;
+    const hit = ((yi > my) !== (yj > my)) && (mx < (pts[j].x - pts[i].x) * (my - yi) / ((yj - yi) || 1e-12) + pts[i].x);
+    if (hit) inside = !inside;
+  }
+  if (inside) return 0;
+  let best = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 > 1e-6 ? ((mx - a.x) * dx + (my - a.y) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    best = Math.min(best, Math.hypot(mx - (a.x + dx * t), my - (a.y + dy * t)));
+  }
+  return best;
+}
+
+function pickSketchFaceAtEvent(e, tolPx = 0) {
   const sketches = allPickableSketches();
+  let near = null;
+  let nearD = tolPx > 0 ? tolPx : -1;
   for (let i = sketches.length - 1; i >= 0; i--) {
     const sk = sketches[i];
     if (!sk || !sk.closed || !sk.planeOrigin || !sk.normal) continue;
@@ -5522,8 +5557,12 @@ function pickSketchFaceAtEvent(e) {
     if (!hit) continue;
     const uv = worldToUV({ ...sk, planeOrigin: origin, uAxis: asVec3(sk.uAxis), vAxis: asVec3(sk.vAxis) }, hit);
     if (pointInSketchFace(sk, uv)) return { sketch: sk, point: hit };
+    if (tolPx > 0) {
+      const d = sketchFaceScreenDistance(e, sk);
+      if (d <= nearD) { nearD = d; near = { sketch: sk, point: hit }; }
+    }
   }
-  return null;
+  return near;
 }
 
 function selectSketchFace(sk) {
@@ -6046,12 +6085,24 @@ async function commitHudDims() {
   }
   if (kind === 'circle' && drawState) {
     applyHudLocksToLive();
-    const rText = hudDims.lockedText('radius') || hudDims.typedText('radius');
-    const dText = hudDims.lockedText('diameter');
-    let r = Math.abs(hudParseLen(rText));
+    const rText = String(hudDims.lockedText('radius') || hudDims.typedText('radius') || '').trim();
+    const dField = hudDims.fields().find((f) => f.id === 'diameter');
+    const dText = (dField && (dField.locked || dField.dirty)) ? String(dField.text || '').trim() : '';
+    if (/[sS]$/.test(rText) || /[sS]$/.test(dText)) {
+      vcbPillEl.classList.remove('hidden');
+      vcbPillEl.classList.add('expr-invalid');
+      vcbPillEl.textContent = 'Invalid: ' + (rText || dText);
+      showToast('Circle size is a radius, or a diameter with d', true);
+      return true;
+    }
+    let r = NaN;
     if (dText) r = Math.abs(hudParseLen(dText)) / 2;
+    else if (/[dD]$/.test(rText)) r = Math.abs(hudParseLen(rText.replace(/[dD]$/, ''))) / 2;
+    else r = Math.abs(hudParseLen(rText));
     if (!(r > 0.05)) { showToast('Invalid expression', true); return true; }
     drawState.radius = r;
+    vcbBuffer = '';
+    updateVcbPill();
     hudDims.hide();
     if (circleSizingActive()) circleConfirmSizing();
     else finalizeSketch({
@@ -6079,7 +6130,12 @@ function applyAutoSketchConstraints(sk) {
   if (!sk.id) sk.id = 'sk_' + (nextLocalId++);
   const others = drawnSketches.filter((s) => s && s.id !== sk.id);
   const added = inferSketchConstraints(sk, others, sketchConstraints);
-  for (const c of added) sketchConstraints.push(c);
+  for (const c of added) {
+    const dup = sketchConstraints.some((x) => x.type === c.type && x.sketchId === c.sketchId && x.edge === c.edge && x.otherSketchId === c.otherSketchId);
+    if (!dup) sketchConstraints.push(c);
+  }
+  const live = new Set(drawnSketches.map((s) => s.id));
+  sketchConstraints = sketchConstraints.filter((c) => live.has(c.sketchId));
   refreshConstraintGlyphs();
 }
 
@@ -6101,8 +6157,14 @@ function refreshConstraintGlyphs() {
     },
     onSelect: (id) => {
       selectedConstraintId = id;
+      if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.clear();
+      selectedSketch = null;
       refreshConstraintGlyphs();
       showToast('Constraint selected. Delete removes it.');
+    },
+    onDelete: (id) => {
+      selectedConstraintId = id;
+      deleteSelectedConstraint();
     },
   });
 }
@@ -8540,7 +8602,9 @@ function pickFaceAtEvent(e) {
   const hits = raycaster.intersectObjects(meshes, false);
   if (!hits.length) return null;
   const secClip = window.ChipCADSection && window.ChipCADSection.isClipped;
-  const hit = secClip ? hits.find(h => !secClip(h.point)) : hits[0];
+  const visibleHits = secClip ? hits.filter(h => !secClip(h.point)) : hits;
+  const selectedHit = selectedPartId ? visibleHits.find(h => h.object.userData.partId === selectedPartId) : null;
+  const hit = selectedHit || visibleHits[0];
   if (!hit) return null;
   const partId = hit.object.userData.partId;
   const entry = partMeshes.get(partId);
@@ -9581,6 +9645,15 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
 
   if (isRectDrawTool() || activeTool === 'circle') {
     if (!drawState) {
+      // A just-placed face is often only a few pixels wide after Zoom Extents.
+      // Clicking it starts Push/Pull, matching the placement hint.
+      if (isRectDrawTool()) {
+        const faceHit = pickSketchFaceAtEvent(e, 12);
+        if (faceHit && faceHit.sketch) {
+          startPushPullOnSketch(faceHit.sketch);
+          return;
+        }
+      }
       clearActiveSketch();
       hideHuds();
       const snap = findSnap(e, sketchPlaneSnapOpts());
@@ -9671,7 +9744,10 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
         return;
       }
       const snap = findSnap(e);
-      const pid = snap?.partId || pickFaceAtEvent(e)?.partId || null;
+      const picked = pickFaceAtEvent(e);
+      const pid = (selectedPartId && picked && picked.partId === selectedPartId)
+        ? selectedPartId
+        : (snap?.partId || picked?.partId || null);
       if (!pid || !snap) {
         showToast(selectedPartId ? 'Move failed: click the selected Part to start.' : 'Move failed: nothing selected.', true);
         return;
@@ -11995,7 +12071,8 @@ function renderPartsList() {
       cc124TreeAnchor = part.id;
       hierGroupSel = new Set();
       selectedPartId = part.id;
-      renderPartsList();
+      // Keep the row node alive so a double-click can open rename.
+      partsListEl.querySelectorAll('.part-row').forEach((r) => r.classList.toggle('selected', r.dataset.partId === part.id));
       renderInspector();
       rebuildScene();
     };
@@ -13516,6 +13593,11 @@ async function commitVcbBuffer() {
 }
 
 window.addEventListener('keydown', (e) => {
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selectedConstraintId && deleteSelectedConstraint()) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
   if (!hudDims.isActive()) return;
   if (e.key === 'Tab') {
     e.preventDefault();
@@ -15817,6 +15899,7 @@ function finishOpenLineChain() {
   renderDrawnSketches();
   renderer.render(scene, camera);
   maybeAutoDimensionSketch(lineSk);
+  applyAutoSketchConstraints(lineSk);
   showToast('Saved Line path');
   commitClientScene('line', 'Line chain');
 }
@@ -17491,6 +17574,7 @@ window.ChipCAD = {
   getActiveSketch: () => activeSketch,
   getDrawnSketches: () => drawnSketches,
   getSketchConstraints: () => sketchConstraints.map((c) => ({ id: c.id, type: c.type, sketchId: c.sketchId })),
+  getSelectedConstraintId: () => selectedConstraintId,
   getSketchPlaneMode: () => sketchPlaneMode,
   hydrateDrawnSketches: (records) => hydrateDrawnSketches(records),
   hydrateGuides: (records) => hydrateGuides(records),

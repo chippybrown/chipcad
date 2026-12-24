@@ -1128,6 +1128,7 @@
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (C().getSelectedConstraintId && C().getSelectedConstraintId()) return;
       if (!selected.length) return;
       e.preventDefault();
       e.stopImmediatePropagation();

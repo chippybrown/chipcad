@@ -213,6 +213,13 @@ export function renderConstraintGlyphs(opts) {
       e.stopPropagation();
       if (opts.interactive === false) return;
       if (opts.onSelect) opts.onSelect(c.id);
+      btn.focus({ preventScroll: true });
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (opts.onDelete) opts.onDelete(c.id);
     });
     layer.appendChild(btn);
   }

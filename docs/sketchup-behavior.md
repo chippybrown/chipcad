@@ -18,7 +18,7 @@ Status before this branch is ChipCAD at PR #19 head `5b7019e` (0.1.43). After st
 | | works | partial | missing |
 | --- | ---: | ---: | ---: |
 | Before (0.1.43) | 23 | 22 | 15 |
-| After (0.1.45) | 44 | 12 | 4 |
+| After (0.1.45) | 46 | 12 | 6 |
 
 ## Drawing and faces
 
@@ -29,7 +29,7 @@ Status before this branch is ChipCAD at PR #19 head `5b7019e` (0.1.43). After st
 | Joining lines into a closed loop creates a face | partial | done — triangle closed loop becomes a face |
 | A line or curve drawn on an existing face splits that face | missing | done — line on a face splits it into faces |
 | Rectangle, circle, and polygon tools create faces | works | done — rectangle creates a face |
-| Rectangle can be drawn on the ground, on a face, and inferred from existing geometry | partial | done — Ground, Front, Side, and Face plane buttons; UI test in `tests/ui-cabinet-carcass-0145.mjs` |
+| Rectangle can be drawn on the ground, on a face, and inferred from existing geometry | partial | done — Ground, Front, Side, and Face plane buttons; UI tests in `tests/ui-cabinet-carcass-0145.mjs` and `tests/ui-followups-0145.mjs` |
 | Rectangle Measurements box: type `length,width` and Enter | works | done — rectangle typed length,width, including `18",6mm` after a solid exists |
 | Rectangle: one value and a comma changes only that side (`3,` or `,3`) | missing | partial — the rectangle handler accepts one side; no dedicated UI test |
 | Rectangle: negative typed size flips direction | missing | missing |

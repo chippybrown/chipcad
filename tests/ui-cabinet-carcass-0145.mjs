@@ -36,6 +36,34 @@ async function worldToScreen(page, x, y, z = 0) {
 
 async function clickWorld(page, x, y, z = 0) {
   const p = await worldToScreen(page, x, y, z);
+  const hit = await page.evaluate(([x, y]) => {
+    const el = document.elementFromPoint(x, y);
+    return el ? (el.id || el.tagName) : '';
+  }, [p.x, p.y]);
+  if (hit !== 'CANVAS') {
+    await page.keyboard.press('Shift+Z');
+    await page.waitForTimeout(350);
+    const again = await worldToScreen(page, x, y, z);
+    p.x = again.x;
+    p.y = again.y;
+  }
+  for (let i = 0; i < 4; i++) {
+    const tag = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName || '', [p.x, p.y]);
+    if (tag === 'CANVAS' && p.x > 280 && p.x < 1120 && p.y > 80 && p.y < 820) break;
+    await page.keyboard.press('Shift+Z');
+    await page.waitForTimeout(250);
+    let again = await worldToScreen(page, x, y, z);
+    if (again.x < 280 || again.x > 1120 || again.y < 80 || again.y > 820) {
+      await page.mouse.move(700, 450);
+      await page.mouse.down({ button: 'middle' });
+      await page.mouse.move(700 - (again.x - 700), 450 - (again.y - 450), { steps: 10 });
+      await page.mouse.up({ button: 'middle' });
+      await page.waitForTimeout(150);
+      again = await worldToScreen(page, x, y, z);
+    }
+    p.x = again.x;
+    p.y = again.y;
+  }
   await page.mouse.move(p.x, p.y, { steps: 8 });
   await page.waitForTimeout(80);
   await page.mouse.click(p.x, p.y);
@@ -89,7 +117,8 @@ async function drawTypedRect(page, x, y, z, size) {
 
 async function extrudeSketch(page, x, y, z, dist) {
   await clickWorld(page, x, y, z);
-  await page.keyboard.press('p');
+  const tool = await page.evaluate(() => window.ChipCAD.getActiveTool());
+  if (tool !== 'push_pull') await page.keyboard.press('p');
   await page.waitForTimeout(100);
   await page.keyboard.type(dist, { delay: 12 });
   await page.keyboard.press('Enter');
@@ -172,8 +201,8 @@ async function main() {
   await extrudeSketch(page, thick + inner / 2, depth / 2, 0, '18mm');
   st = await state(page);
   const top = st.parts[st.parts.length - 1];
-  await page.keyboard.press(' ');
-  await clickWorld(page, thick + inner / 2, depth / 2, 9);
+  await page.keyboard.press('Escape');
+  await page.locator('.part-row[data-part-id="' + top.id + '"]').click();
   await page.keyboard.press('m');
   await clickWorld(page, thick + inner / 2, depth / 2, 9);
   await page.keyboard.press('ArrowUp');
@@ -192,8 +221,8 @@ async function main() {
     await extrudeSketch(page, thick + inner / 2, depth / 2, 0, '18mm');
     st = await state(page);
     const shelf = st.parts[st.parts.length - 1];
-    await page.keyboard.press(' ');
-    await clickWorld(page, thick + inner / 2, depth / 2, 9);
+    await page.keyboard.press('Escape');
+    await page.locator('.part-row[data-part-id="' + shelf.id + '"]').click();
     await page.keyboard.press('m');
     await clickWorld(page, thick + inner / 2, depth / 2, 9);
     await page.keyboard.press('ArrowUp');
@@ -217,8 +246,8 @@ async function main() {
   st = await state(page);
   const back = st.parts[st.parts.length - 1];
   record('back becomes a Part', (st.parts || []).length === 8, 'parts=' + st.parts.length + ' ' + (back && back.name));
-  await page.keyboard.press(' ');
-  await clickWorld(page, inner / 2, 0, height / 2);
+  await page.keyboard.press('Escape');
+  await page.locator('.part-row[data-part-id="' + back.id + '"]').click();
   await page.keyboard.press('m');
   await clickWorld(page, inner / 2, 0, height / 2);
   await page.keyboard.press('ArrowLeft');
@@ -291,11 +320,16 @@ async function main() {
   record('move copy adds a Part without a Copy suffix', st.parts.length === beforeCopy + 1 && copyNames.every((n) => !/Copy/.test(n)), copyNames.join(','));
 
   // Move with nothing under the cursor reports failure.
+  await page.keyboard.press('Escape');
   await page.evaluate(() => window.ChipCAD.clearSelection());
   await page.keyboard.press('m');
   await clickWorld(page, -8 * inch, -8 * inch, 0);
   const toast = await page.locator('#toast').textContent();
   record('move reports failure when nothing is selected', /Move failed/.test(toast || ''), toast || '');
+
+  await fit(page);
+  await shot(page, 'cabinet-carcass-0145.png');
+  await page.screenshot({ path: path.join(ART, 'cabinet-carcass-0145', 'finished.png') });
 
   // Constraint glyphs on the last drawn rectangle, before it is extruded.
   await fit(page);
@@ -305,18 +339,19 @@ async function main() {
   const glyphs = await page.locator('.constraint-glyph').count();
   record('axis rectangle gets H/V constraint glyphs', cons.some((c) => c.type === 'horizontal' || c.type === 'vertical') && glyphs > 0, 'constraints=' + cons.length + ' glyphs=' + glyphs);
   if (glyphs > 0) {
-    await page.locator('.constraint-glyph').first().click({ force: true });
+    await page.keyboard.press('Escape');
+    await page.keyboard.press(' ');
+    await page.waitForTimeout(80);
+    await page.locator('.constraint-glyph').first().click();
+    await page.waitForTimeout(80);
+    const selected = await page.evaluate(() => window.ChipCAD.getSelectedConstraintId && window.ChipCAD.getSelectedConstraintId());
     await page.keyboard.press('Delete');
     await page.waitForTimeout(150);
     const after = await page.evaluate(() => window.ChipCAD.getSketchConstraints().length);
-    record('selected constraint glyph can be deleted', after < cons.length, 'before=' + cons.length + ' after=' + after);
+    record('selected constraint glyph can be deleted', !!selected && after < cons.length, 'before=' + cons.length + ' after=' + after + ' selected=' + selected);
   } else {
     record('selected constraint glyph can be deleted', false, 'no glyph');
   }
-
-  await fit(page);
-  await shot(page, 'cabinet-carcass-0145.png');
-  await page.screenshot({ path: path.join(ART, 'cabinet-carcass-0145', 'finished.png') });
 
   const failed = results.filter((r) => !r.ok);
   console.log(JSON.stringify({ passed: results.length - failed.length, failed: failed.length, results }, null, 2));
