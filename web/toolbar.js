@@ -52,6 +52,7 @@ export const TOOL_GROUPS = [
       { id: 'construction_toggle', name: 'Construction Guide', key: '', desc: 'Toggle sketch between solid profile and dashed guide' },
       { id: 'constraints', name: 'Constraints', key: '', desc: 'Horizontal, Vertical, Equal, Parallel, Perpendicular, Concentric, Fix' },
       { id: 'project_intersect', name: 'Project Edge', key: '', desc: 'Project a part face boundary onto the active sketch plane' },
+      { id: 'sketch_heal', name: 'Heal & Check', key: '', desc: 'Find open ends, hairline gaps, duplicates, and zero-length edges; heal gaps under a tolerance' },
     ],
   },
   {

@@ -259,7 +259,7 @@ function handleSetTool(tool) {
     'boolean_combine', 'split_body', 'rib_emboss', 'draft', 'thread',
     'mirror_3d', 'pattern_3d', 'direct_face', 'align', 'assemblies',
     'protractor', 'text_tool', 'artwork_vcarve', 'construction_geom', 'mass_props',
-    'dxf_svg', 'mesh_slicer', 'parameters', 'drawings',
+    'dxf_svg', 'mesh_slicer', 'parameters', 'drawings', 'sketch_heal',
   ]);
   if (!V014_TOOLS.has(tool)) return false;
 
@@ -294,6 +294,7 @@ function handleSetTool(tool) {
     case 'construction_geom': openConstructionGeomHud(); break;
     case 'mass_props': openMassPropsHud(); break;
     case 'dxf_svg': openDxfSvgHud(); break;
+    case 'sketch_heal': window.ChipCADSketchHeal?.open?.(); break;
     case 'mesh_slicer': openMeshSlicerHud(); break;
     case 'parameters': openParametersHud(); break;
     case 'drawings': openDrawingsModal(); break;
@@ -2259,7 +2260,9 @@ function openDxfSvgHud() {
             ? (window.ChipCADLayers.getState().items.find(l => String(l.name).toLowerCase() === String(sk.layer).toLowerCase()) || {}).id
             : null;
           const ctx = layerId ? { layerId } : null;
-          if (sk.kind === 'circle' && sk.center && sk.radius) {
+          if (window.ChipCADSketchHeal?.addImportedSketch) {
+            window.ChipCADSketchHeal.addImportedSketch(sk, ctx);
+          } else if (sk.kind === 'circle' && sk.center && sk.radius) {
             const pts = [];
             for (let i = 0; i < 36; i++) {
               const a = (i / 36) * Math.PI * 2;
@@ -2271,6 +2274,7 @@ function openDxfSvgHud() {
           }
         }
         bridge.showToast(`Imported ${res.sketches.length} 2D sketch shape(s) from ${f.name}`);
+        window.ChipCADSketchHeal?.afterImport?.();
       }
     };
     document.getElementById('v-exp-dxf').onclick = () => {

@@ -79,9 +79,8 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         }
                         idx += 1;
                     }
-                    if ((x2 - x1).hypot(y2 - y1)) > 1e-5 {
-                        loose_lines.push((layer, [x1, y1], [x2, y2]));
-                    }
+                    // Keep zero-length edges so Sketch Check can flag them.
+                    loose_lines.push((layer, [x1, y1], [x2, y2]));
                 }
                 "CIRCLE" => {
                     let (mut cx, mut cy, mut r) = (0.0, 0.0, 0.0);
@@ -154,8 +153,11 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         }
                         idx += 1;
                     }
-                    if pts.len() >= 3 {
-                        shapes.push(sketch2d("polygon", pts, None, None, closed || true, layer));
+                    if pts.len() >= 2 {
+                        let start = pts[0];
+                        let end = pts[pts.len() - 1];
+                        let meets = (start[0] - end[0]).hypot(start[1] - end[1]) <= 1e-4;
+                        shapes.push(sketch2d("polygon", pts, None, None, closed || meets, layer));
                     }
                 }
                 _ => {}
@@ -171,9 +173,9 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
         by_layer.entry(layer).or_default().push((a, b));
     }
     for (layer, segs) in by_layer {
-        for chain in chain_segments(segs) {
+        for (chain, closed) in chain_segments(segs) {
             if chain.len() >= 2 {
-                shapes.push(sketch2d("polygon", chain, None, None, true, layer.clone()));
+                shapes.push(sketch2d("polygon", chain, None, None, closed, layer.clone()));
             }
         }
     }
@@ -184,11 +186,17 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
     Ok(shapes)
 }
 
-fn chain_segments(mut segs: Vec<([f64; 2], [f64; 2])>) -> Vec<Vec<[f64; 2]>> {
-    let eps = 0.05;
+fn chain_segments(mut segs: Vec<([f64; 2], [f64; 2])>) -> Vec<(Vec<[f64; 2]>, bool)> {
+    // Only join vertices that already coincide. Hairline gaps stay open for Check/Heal.
+    let eps = 1e-4;
     let mut chains = Vec::new();
     while let Some((a, b)) = segs.pop() {
         let mut chain = vec![a, b];
+        let mut closed = false;
+        if (a[0] - b[0]).hypot(a[1] - b[1]) <= eps {
+            chains.push((chain, false));
+            continue;
+        }
         loop {
             let tail = *chain.last().unwrap();
             let mut found = None;
@@ -205,6 +213,7 @@ fn chain_segments(mut segs: Vec<([f64; 2], [f64; 2])>) -> Vec<Vec<[f64; 2]>> {
             if let Some((i, next_pt)) = found {
                 segs.remove(i);
                 if (next_pt[0] - chain[0][0]).hypot(next_pt[1] - chain[0][1]) <= eps {
+                    closed = chain.len() >= 3;
                     break;
                 }
                 chain.push(next_pt);
@@ -212,7 +221,7 @@ fn chain_segments(mut segs: Vec<([f64; 2], [f64; 2])>) -> Vec<Vec<[f64; 2]>> {
                 break;
             }
         }
-        chains.push(chain);
+        chains.push((chain, closed));
     }
     chains
 }
@@ -284,16 +293,23 @@ pub fn parse_svg(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                             for pair in nums.chunks_exact(2) {
                                 pts.push([pair[0], -pair[1]]);
                             }
-                            if pts.len() >= 3 {
-                                shapes.push(sketch2d("polygon", pts, None, None, tag_name == "polygon", None));
+                            if pts.len() >= 2 {
+                                let start = pts[0];
+                                let end = pts[pts.len() - 1];
+                                let meets = (start[0] - end[0]).hypot(start[1] - end[1]) <= 1e-4;
+                                shapes.push(sketch2d("polygon", pts, None, None, tag_name == "polygon" || meets, None));
                             }
                         }
                     }
                     "path" => {
                         if let Some(d) = svg_attr_str(tag_body, "d") {
                             for pts in parse_svg_path(&d) {
-                                if pts.len() >= 3 {
-                                    shapes.push(sketch2d("polygon", pts, None, None, true, None));
+                                if pts.len() >= 2 {
+                                    let start = pts[0];
+                                    let end = pts[pts.len() - 1];
+                                    let meets = (start[0] - end[0]).hypot(start[1] - end[1]) <= 1e-4;
+                                    let closed = meets && pts.len() >= 3;
+                                    shapes.push(sketch2d("polygon", pts, None, None, closed, None));
                                 }
                             }
                         }
@@ -385,6 +401,12 @@ fn parse_svg_path(d: &str) -> Vec<Vec<[f64; 2]>> {
             ti += 1;
             if cmd == 'Z' || cmd == 'z' {
                 if !cur.is_empty() {
+                    if let Some(first) = cur.first().copied() {
+                        let last = *cur.last().unwrap();
+                        if (first[0] - last[0]).hypot(first[1] - last[1]) > 1e-9 {
+                            cur.push(first);
+                        }
+                    }
                     subpaths.push(std::mem::take(&mut cur));
                 }
                 cx = sx; cy = sy;

@@ -29,6 +29,7 @@ export const ICONS = {
   construction_toggle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="4" y1="18" x2="20" y2="6" stroke-dasharray="3.5 3"/><circle cx="4" cy="18" r="1.8" fill="currentColor"/><circle cx="20" cy="6" r="1.8" fill="currentColor"/></svg>',
   constraints: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="17" x2="20" y2="17"/><line x1="12" y1="5" x2="12" y2="17"/><rect x="12" y="13" width="4" height="4" fill="currentColor" fill-opacity="0.2"/></svg>',
   project_intersect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><polygon points="5,5 19,5 15,10 9,10" fill="currentColor" fill-opacity="0.12"/><polygon points="4,19 20,19 16,14 8,14" fill="currentColor" fill-opacity="0.22"/><line x1="9" y1="10" x2="8" y2="14" stroke-dasharray="2 2"/><line x1="15" y1="10" x2="16" y2="14" stroke-dasharray="2 2"/></svg>',
+  sketch_heal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l5-9 4 6 3-4 4 7"/><circle cx="9" cy="7" r="1.6" fill="currentColor"/><circle cx="18.5" cy="16.5" r="1.7" fill="#ef4444"/><path d="M14 18.5c1.4 1.6 3.8 1.6 5.2 0"/></svg>',
 
   // Create 3D
   polypipe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18c4 0 4-12 9-12s4 8 9 8" stroke-width="4.2" opacity="0.35"/><path d="M3 18c4 0 4-12 9-12s4 8 9 8"/><ellipse cx="3" cy="18" rx="1.4" ry="2.4" fill="currentColor" fill-opacity="0.2"/><ellipse cx="21" cy="14" rx="1.4" ry="2.4"/></svg>',
@@ -110,7 +111,7 @@ export const ICON_CATEGORY = {
   line: 'draw', rect: 'draw', center_rect: 'draw', rot_rect: 'draw', circle: 'draw', circle_2pt: 'draw', circle_3pt: 'draw', polygon: 'draw', arc: 'draw',
   spline: 'draw', slot: 'draw', ellipse: 'draw', rounded_rect: 'draw',
   sketch_fillet: 'draw', mirror_2d: 'draw', sketch_pattern: 'draw', construction_toggle: 'draw',
-  constraints: 'draw', project_intersect: 'draw', text_tool: 'draw',
+  constraints: 'draw', project_intersect: 'draw', sketch_heal: 'draw', text_tool: 'draw',
   offset: 'create', push_pull: 'create', follow_me: 'create', revolve: 'create', loft: 'create',
   fillet: 'create', chamfer: 'create', shell: 'create', rib_emboss: 'create', draft: 'create',
   thread: 'create', direct_face: 'create',

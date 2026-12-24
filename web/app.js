@@ -3477,7 +3477,7 @@ function sampleSketchOutlineUV(sk) {
   if (sk.kind === 'split_ring') {
     return (sk.outerPoints || []).slice();
   }
-  if (sk.kind === 'polygon') {
+  if (sk.kind === 'polygon' || sk.kind === 'polyline') {
     return (sk.points || []).slice();
   }
   if (sk.kind === 'profile') {
@@ -11263,8 +11263,10 @@ function applyState(state, focusPartId = null) {
   // CC-89: Undo/Redo moved from the top toolbar into the File menu
   const fmUndo = document.getElementById('fm-undo');
   const fmRedo = document.getElementById('fm-redo');
-  if (fmUndo) { fmUndo.disabled = !appState.can_undo; fmUndo.classList.toggle('fm-disabled', !appState.can_undo); }
-  if (fmRedo) { fmRedo.disabled = !appState.can_redo; fmRedo.classList.toggle('fm-disabled', !appState.can_redo); }
+  const healUndo = !!window.ChipCADSketchHeal?.canUndo?.();
+  const healRedo = !!window.ChipCADSketchHeal?.canRedo?.();
+  if (fmUndo) { fmUndo.disabled = !(appState.can_undo || healUndo); fmUndo.classList.toggle('fm-disabled', !(appState.can_undo || healUndo)); }
+  if (fmRedo) { fmRedo.disabled = !(appState.can_redo || healRedo); fmRedo.classList.toggle('fm-disabled', !(appState.can_redo || healRedo)); }
   renderPartsList();
   renderInspector();
   rebuildScene();
@@ -11392,8 +11394,14 @@ document.getElementById('btn-add-cyl') && (document.getElementById('btn-add-cyl'
 });
 
 // CC-89: Undo/Redo live in the File menu (toolbar buttons removed); Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z unchanged
-function doUndo() { return apiCall('/api/undo', { method: 'POST' }); }
-function doRedo() { return apiCall('/api/redo', { method: 'POST' }); }
+function doUndo() {
+  if (window.ChipCADSketchHeal?.undo?.()) return Promise.resolve();
+  return apiCall('/api/undo', { method: 'POST' });
+}
+function doRedo() {
+  if (window.ChipCADSketchHeal?.redo?.()) return Promise.resolve();
+  return apiCall('/api/redo', { method: 'POST' });
+}
 
 document.querySelectorAll('[data-dmode]').forEach(btn => {
   btn.onclick = () => { prefs.displayMode = btn.dataset.dmode; savePrefs(); syncPrefsUi(); };
@@ -15529,6 +15537,62 @@ window.ChipCAD = {
   },
   getToolPreviewChildren: () => toolPreviewGroup.children,
   getLatestDrawnSketch: () => drawnSketches.length ? drawnSketches[drawnSketches.length - 1] : null,
+  getDrawnSketches: () => drawnSketches,
+  replaceDrawnSketches: (list) => {
+    drawnSketches.splice(0, drawnSketches.length);
+    for (const sk of list || []) drawnSketches.push(sk);
+    renderDrawnSketches();
+    if (activeSketch) renderSketchShape(activeSketch);
+  },
+  addClosedPolygonSketch: (pts, faceCtx) => {
+    const pArr = faceCtx?.point ? [...faceCtx.point] : [0, 0, 0];
+    const nArr = faceCtx?.normal ? [...faceCtx.normal] : [0, 0, 1];
+    const basis = makePlaneBasis(nArr);
+    const planeOrigin = new THREE.Vector3(pArr[0], pArr[1], pArr[2]);
+    const uAxis = faceCtx?.uAxis ? new THREE.Vector3(...faceCtx.uAxis) : basis.u.clone();
+    const vAxis = faceCtx?.vAxis ? new THREE.Vector3(...faceCtx.vAxis) : basis.v.clone();
+    const normal = basis.n.clone();
+    const sk = {
+      id: 'sk_' + (nextLocalId++),
+      kind: 'polygon',
+      closed: true,
+      planeOrigin, uAxis, vAxis, normal,
+      targetPartId: faceCtx?.partId || null,
+      points: (pts || []).map((p) => [p[0], p[1]]),
+      layerId: faceCtx?.layerId || null,
+    };
+    drawnSketches.push(sk);
+    renderDrawnSketches();
+    return sk;
+  },
+  addOpenPolylineSketch: (pts, faceCtx) => {
+    const pArr = faceCtx?.point ? [...faceCtx.point] : [0, 0, 0];
+    const nArr = faceCtx?.normal ? [...faceCtx.normal] : [0, 0, 1];
+    const basis = makePlaneBasis(nArr);
+    const planeOrigin = new THREE.Vector3(pArr[0], pArr[1], pArr[2]);
+    const uAxis = faceCtx?.uAxis ? new THREE.Vector3(...faceCtx.uAxis) : basis.u.clone();
+    const vAxis = faceCtx?.vAxis ? new THREE.Vector3(...faceCtx.vAxis) : basis.v.clone();
+    const normal = basis.n.clone();
+    const worldPoints = (pts || []).map(([u, v]) => uvToWorld({ planeOrigin, uAxis, vAxis, normal }, u, v, 0));
+    const pathSegs = [];
+    for (let i = 0; i < worldPoints.length - 1; i++) {
+      const a = worldPoints[i], b = worldPoints[i + 1];
+      pathSegs.push({ kind: 'line', a: [a.x, a.y, a.z], b: [b.x, b.y, b.z] });
+    }
+    const sk = {
+      id: 'sk_' + (nextLocalId++),
+      kind: 'polyline',
+      closed: false,
+      planeOrigin, uAxis, vAxis, normal,
+      points: (pts || []).map((p) => [p[0], p[1]]),
+      worldPoints,
+      pathSegs,
+      layerId: faceCtx?.layerId || null,
+    };
+    drawnSketches.push(sk);
+    renderDrawnSketches();
+    return sk;
+  },
   getLastFacePick: () => lastFacePickV014,
   getUnits: () => prefs.units,
   setTool: (t) => setTool(t),
