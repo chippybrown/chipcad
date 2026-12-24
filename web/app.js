@@ -8537,6 +8537,7 @@ function normalLabel(n) {
 // ---- Floating HUDs ----
 function hideHuds() {
   hudPushPull.classList.add('hidden');
+  if (activeTool !== 'picture_relief') window.ChipCADRelief?.hide?.();
   if (activeTool !== 'paint') hudPaint.classList.add('hidden');
   document.getElementById('hud-arc')?.classList.toggle('hidden', activeTool !== 'arc');
   document.getElementById('hud-fillet')?.classList.toggle('hidden', activeTool !== 'fillet' && activeTool !== 'chamfer');
@@ -10819,6 +10820,17 @@ function renderInspector() {
         <div class="insp-title"><span>Extruded Sketch</span></div>
         <div class="stat-row"><span>Extrude</span><span>${fmtLenUnit(part.base.distance)}</span></div>
       </div>`;
+  } else if (part.base.kind === 'relief') {
+    const modeLbl = part.base.mode === 'recessed' ? 'Recessed' : 'Raised';
+    baseHtml = `
+      <div class="insp-section">
+        <div class="insp-title"><span>3D Relief</span></div>
+        <div class="stat-row"><span>Picture</span><span>${escapeHtml(part.base.source_name || 'Relief')}</span></div>
+        <div class="stat-row"><span>Size</span><span>${fmtLenUnit(part.base.width_mm)} × ${fmtLenUnit(part.base.height_mm)}</span></div>
+        <div class="stat-row"><span>Depth / Base</span><span>${fmtLenUnit(part.base.max_depth_mm)} / ${fmtLenUnit(part.base.base_thickness_mm)}</span></div>
+        <div class="stat-row"><span>Style</span><span>${modeLbl}</span></div>
+        <button type="button" class="tb-btn" id="insp-edit-relief" style="width:100%;margin-top:6px">Edit Relief…</button>
+      </div>`;
   } else {
     baseHtml = `
       <div class="insp-section">
@@ -10949,6 +10961,8 @@ function renderInspector() {
 
   const muBtn = document.getElementById('insp-make-unique');
   if (muBtn) muBtn.onclick = () => makePartUnique(part.id);
+  const editRelief = document.getElementById('insp-edit-relief');
+  if (editRelief) editRelief.onclick = () => { setTool('picture_relief'); window.ChipCADRelief?.open({ edit: true }); };
   const nameInput = document.getElementById('insp-name');
   const commitName = () => {
     const v = nameInput.value.trim();
@@ -11335,6 +11349,11 @@ function setTool(tool) {
   hideHuds();
   syncRectHintBar();
   syncActiveToolInToolbar(tool);
+  if (tool === 'picture_relief' && window.ChipCADRelief) {
+    window.ChipCADRelief.open();
+    statusHintEl.textContent = 'Picture to Relief: choose a height map or photo, adjust depth, then Add Relief.';
+    return;
+  }
   if (v014Ctrl && v014Ctrl.onSetTool(tool)) {
     return;
   }

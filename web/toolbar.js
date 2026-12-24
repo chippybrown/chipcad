@@ -66,6 +66,7 @@ export const TOOL_GROUPS = [
       { id: 'loft', name: 'Loft', key: '', desc: 'Blend smoothly between 2 or more sketch profiles' },
       { id: 'text_tool', name: 'Text', key: '', desc: 'Place callout labels or extruded solid text' },
       { id: 'artwork_vcarve', name: 'Artwork & V-Carve', key: '', desc: 'Add TTF Text & Vector linework with 3D V-Carve simulation on a face' },
+      { id: 'picture_relief', name: 'Picture to Relief', key: '', desc: 'Turn a height map or photo into a raised or recessed 3D relief for CNC carving' },
     ],
   },
   {

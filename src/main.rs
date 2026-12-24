@@ -11,6 +11,7 @@ mod projects;
 mod skp;
 mod polypipe;
 mod joinery;
+mod relief;
 mod dovetail;
 mod updater;
 
@@ -34,6 +35,7 @@ const EMBED_V014: &str = include_str!("../web/v014.js");
 const EMBED_INFERENCE: &str = include_str!("../web/inference.js");
 const EMBED_THREEMF: &str = include_str!("../web/threemf.js");
 const EMBED_CATALOG: &str = include_str!("../web/catalog.js");
+const EMBED_RELIEF: &str = include_str!("../web/relief.js");
 const EMBED_LEN_PARSE: &str = include_str!("../web/len-parse.js");
 const EMBED_RECT_GEOM: &str = include_str!("../web/rect-geom.js");
 const EMBED_WHEEL_STEP: &str = include_str!("../web/wheel-step.js");
@@ -188,6 +190,7 @@ fn serve_static(path: &str, web_dir: &Option<PathBuf>) -> Option<Response<std::i
         "/inference.js" => Some(("inference.js", "application/javascript; charset=utf-8", EMBED_INFERENCE)),
         "/threemf.js" => Some(("threemf.js", "application/javascript; charset=utf-8", EMBED_THREEMF)),
         "/catalog.js" => Some(("catalog.js", "application/javascript; charset=utf-8", EMBED_CATALOG)),
+        "/relief.js" => Some(("relief.js", "application/javascript; charset=utf-8", EMBED_RELIEF)),
         "/len-parse.js" => Some(("len-parse.js", "application/javascript; charset=utf-8", EMBED_LEN_PARSE)),
         "/rect-geom.js" => Some(("rect-geom.js", "application/javascript; charset=utf-8", EMBED_RECT_GEOM)),
         "/wheel-step.js" => Some(("wheel-step.js", "application/javascript; charset=utf-8", EMBED_WHEEL_STEP)),
@@ -799,6 +802,9 @@ fn handle_request(
     if let Some(resp) = catalog::handle(req, &method, path, state) {
         return resp;
     }
+    if let Some(resp) = relief::handle(req, &method, path, query, state) {
+        return resp;
+    }
 
     match (method, path) {
         (Method::Get, "/api/health") => {
@@ -1056,13 +1062,12 @@ fn handle_request(
         (Method::Get, "/api/export/stl") => {
             let part_id = query_param(query, "part_id");
             let st = state.lock().unwrap();
-            let items = match st.export_bodies(part_id.as_deref()) {
+            let items = match st.export_mesh_parts(part_id.as_deref()) {
                 Ok(v) => v,
                 Err(e) => return json_err(400, e),
             };
-            let refs: Vec<&_> = items.iter().map(|(_, b)| *b).collect();
             let label = if items.len() == 1 { items[0].0.clone() } else { st.project.name.clone() };
-            match io::export_stl(&refs, &label) {
+            match io::export_stl_meshes(&items, &label) {
                 Ok(stl) => Response::from_data(stl)
                     .with_status_code(StatusCode(200))
                     .with_header(header("Content-Type", "application/octet-stream"))
@@ -1074,13 +1079,12 @@ fn handle_request(
         (Method::Get, "/api/export/3mf") => {
             let part_id = query_param(query, "part_id");
             let st = state.lock().unwrap();
-            let items = match st.export_bodies(part_id.as_deref()) {
+            let items = match st.export_mesh_parts(part_id.as_deref()) {
                 Ok(v) => v,
                 Err(e) => return json_err(400, e),
             };
-            let refs: Vec<(&str, &_)> = items.iter().map(|(n, b)| (n.as_str(), *b)).collect();
             let label = if items.len() == 1 { items[0].0.clone() } else { st.project.name.clone() };
-            match io::export_3mf(&refs) {
+            match io::export_3mf_meshes(&items) {
                 Ok(bytes) => Response::from_data(bytes)
                     .with_status_code(StatusCode(200))
                     .with_header(header("Content-Type", "model/3mf"))
