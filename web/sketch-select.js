@@ -278,9 +278,42 @@
     const selectedIds = new Set(selected.map(s => s.id));
     return Pick().pickClosestCurve(x, y, sketchRecords(), {
       allowFace: opts.allowFace !== false,
+      tol: opts.tol,
       preferVertex: opts.preferVertex === true || (opts.preferVertex !== false && selectedIds.size > 0 && opts.handlesOnly),
       isVisible: (c) => layerVisible(c.sk),
     });
+  }
+
+  function segmentCount(sk) {
+    if (!sk) return 0;
+    if (Array.isArray(sk.worldPoints) && sk.worldPoints.length >= 2 && !sk.closed) return sk.worldPoints.length - 1;
+    if (sk.kind === 'rect') return 4;
+    if (Array.isArray(sk.points) && sk.points.length >= 2) return sk.closed ? sk.points.length : sk.points.length - 1;
+    return 0;
+  }
+
+  function pruneToLive() {
+    const sketches = (C().getDrawnSketches && C().getDrawnSketches()) || [];
+    const byId = new Map(sketches.map(sk => [sk.id, sk]));
+    selected = selected.filter((sel) => {
+      const sk = byId.get(sel.id);
+      if (!sk) return false;
+      if (sel.mode === 'segment') {
+        const n = segmentCount(sk);
+        return sel.segIndex == null || (sel.segIndex >= 0 && sel.segIndex < Math.max(n, 1));
+      }
+      return true;
+    });
+    if (hover && !byId.has(hover.id)) hover = null;
+    refresh();
+  }
+
+  function clearSelectionVisuals() {
+    selected = [];
+    hover = null;
+    undoStack = [];
+    redoStack = [];
+    clearHandles();
   }
 
   function hitSelectedHandle(e) {
@@ -594,6 +627,8 @@
         if (h && (h.kind === 'fit' || h.kind === 'ctrl') && deleteFitPoint(sk, h.i)) return true;
       }
     }
+    const segSel = selected.length === 1 && selected[0].mode === 'segment' ? selected[0] : null;
+    if (segSel && deleteOneSegment(segSel)) return true;
     pushUndo();
     const ids = new Set(selected.map(s => s.id));
     if (C().deleteSketchesById) C().deleteSketchesById([...ids]);
@@ -603,6 +638,64 @@
     if (C().renderInspector) C().renderInspector();
     if (C().commitSketchHistory) C().commitSketchHistory('eraser', 'Delete sketch');
     if (C().showToast) C().showToast('Deleted sketch');
+    return true;
+  }
+
+  function worldOutline(sk) {
+    const api = C();
+    if (!sk || !api) return [];
+    if (Array.isArray(sk.worldPoints) && sk.worldPoints.length >= 2 && sk.kind !== 'rect') {
+      return sk.worldPoints.map(p => api.asVec3 ? api.asVec3(p) : p);
+    }
+    if (typeof api.sampleSketchOutlineUV === 'function' && typeof api.uvToWorld === 'function') {
+      const uv = api.sampleSketchOutlineUV(sk) || [];
+      return uv.map(([u, v]) => api.uvToWorld(sk, u, v, 0));
+    }
+    return [];
+  }
+
+  function deleteOneSegment(sel) {
+    const sk = findSketch(sel.id);
+    if (!sk || sel.segIndex == null) return false;
+    const pts = worldOutline(sk);
+    const closed = !!(sk.closed || sk.kind === 'rect' || sk.kind === 'circle');
+    const count = closed ? pts.length : Math.max(0, pts.length - 1);
+    if (count < 2 || sel.segIndex < 0 || sel.segIndex >= count) return false;
+    pushUndo();
+    const pieces = [];
+    if (closed) {
+      const ordered = [];
+      for (let i = 1; i <= pts.length; i++) ordered.push(pts[(sel.segIndex + i) % pts.length]);
+      pieces.push(ordered);
+    } else {
+      const left = pts.slice(0, sel.segIndex + 1);
+      const right = pts.slice(sel.segIndex + 1);
+      if (left.length >= 2) pieces.push(left);
+      if (right.length >= 2) pieces.push(right);
+    }
+    if (C().deleteSketchesById) C().deleteSketchesById([sk.id]);
+    const sketches = C().getDrawnSketches ? C().getDrawnSketches() : null;
+    for (const piece of pieces) {
+      if (!sketches) break;
+      sketches.push({
+        id: 'sk_' + Date.now().toString(16) + '_' + Math.random().toString(16).slice(2, 6),
+        kind: 'polyline',
+        closed: false,
+        planeOrigin: piece[0],
+        uAxis: sk.uAxis,
+        vAxis: sk.vAxis,
+        normal: sk.normal,
+        worldPoints: piece,
+        pathSegs: piece.slice(0, -1).map((p, i) => ({ kind: 'line', a: [p.x, p.y, p.z], b: [piece[i + 1].x, piece[i + 1].y, piece[i + 1].z] })),
+      });
+    }
+    selected = [];
+    hover = null;
+    if (C().renderDrawnSketches) C().renderDrawnSketches();
+    if (C().rebuildSnapCache) C().rebuildSnapCache();
+    refresh();
+    if (C().commitSketchHistory) C().commitSketchHistory('eraser', 'Delete sketch edge');
+    if (C().showToast) C().showToast('Deleted edge');
     return true;
   }
 
@@ -1114,8 +1207,7 @@
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
         // Server undo restores sketches and their dimensions together. A local
         // sketch-only undo would bring the rectangle back and leave the dims gone.
-        undoStack = [];
-        redoStack = [];
+        clearSelectionVisuals();
         return;
       }
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
@@ -1160,6 +1252,8 @@
         applySelection((ids || []).map(id => ({ id, mode: 'curve' })), additive, { keepParts: true });
       },
       refresh,
+      pruneToLive,
+      clearSelectionVisuals,
       layerVisible,
       isDragging: () => !!drag,
       canUndo: () => undoStack.length > 0,

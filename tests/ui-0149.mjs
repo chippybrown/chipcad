@@ -123,14 +123,14 @@ async function main() {
   const weld = await boot(browser);
   await drawRect(weld, '40,20');
   await weld.keyboard.press('l');
-  await clickWorld(weld, 40, 0, 0);
   await clickWorld(weld, 40, 20, 0);
+  await clickWorld(weld, 40, 36, 0);
   await weld.waitForTimeout(200);
   const gap = await weld.evaluate(() => {
     const sk = window.ChipCAD.getDrawnSketches().find((s) => s.kind === 'polyline' && (s.worldPoints || []).length >= 2);
     if (!sk) return null;
-    const end = sk.worldPoints[sk.worldPoints.length - 1];
-    return Math.hypot(end.x - 40, end.y - 20, end.z - 0);
+    const start = sk.worldPoints[0];
+    return Math.hypot(start.x - 40, start.y - 20, start.z - 0);
   });
   record('snapped line end uses the exact corner', gap != null && gap < 1e-4, 'gap=' + gap);
   await weld.context().close();

@@ -212,9 +212,10 @@ async function main() {
   record('click commits the blue-axis line at the live height', dz > 1 && dz < 500, JSON.stringify({ dz, clicked }));
 
   await page.keyboard.press('l');
-  await clickWorld(page, corner.x, corner.y, corner.z);
+  await clickWorld(page, 0, corner.y, 0);
   await page.keyboard.press('ArrowUp');
-  await page.mouse.move(up.x, up.y, { steps: 8 });
+  const up18 = await worldToScreen(page, 0, corner.y, 18);
+  await page.mouse.move(up18.x, up18.y, { steps: 8 });
   await page.waitForTimeout(80);
   await page.keyboard.type('18', { delay: 10 });
   await page.keyboard.press('Enter');

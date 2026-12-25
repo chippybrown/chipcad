@@ -3738,6 +3738,8 @@ function applyPpDistPill() {
 }
 
 function updatePpDistPill() {
+  hidePpDistPill();
+  return;
   const tgt = getActivePpTarget();
   const show = !!(tgt && (activeTool === 'push_pull' || activeSketch || ppDrag || ppGizmoGroup.visible));
   if (!show) { hidePpDistPill(); return; }
@@ -5249,6 +5251,7 @@ window.addEventListener('pointermove', (e) => {
   } else if (ppDrag.sticky) {
     ppUpdateFromHover(e);
   }
+  syncHudDimsFromLive();
 });
 
 window.addEventListener('pointerup', async (e) => {
@@ -6091,14 +6094,21 @@ function syncHudDimsFromLive() {
     const r = drawState.radius || 0;
     const c = uvToWorld(drawState, drawState.u0, drawState.v0, 0);
     const edge = uvToWorld(drawState, drawState.u0 + r, drawState.v0, 0);
-    const rOff = drawState.vAxis.clone().multiplyScalar(Math.max(10, r * 0.15));
+    const rOff = drawState.vAxis.clone().multiplyScalar(Math.max(16, r * 0.2));
     if (r > 0.2) drawLiveDim(c, edge, rOff);
     const rAt = liveDimAnchor(c, edge, rOff);
-    const dAt = { x: rAt.x, y: rAt.y + 18 };
+    const cAt = projectToScreen(c);
+    const wrap = (document.getElementById('viewport-wrap') || document.body).getBoundingClientRect();
+    const canvas = renderer.domElement.getBoundingClientRect();
+    const cx = cAt ? canvas.left - wrap.left + cAt.x : rAt.x;
+    const cy = cAt ? canvas.top - wrap.top + cAt.y : rAt.y;
+    let rx = rAt.x, ry = rAt.y;
+    if (Math.hypot(rx - cx, ry - cy) < 28) { rx = cx + 36; ry = cy - 28; }
+    const dAt = { x: rx + 52, y: ry + 28 };
     hudDims.show('circle', [
-      { id: 'radius', label: 'Radius', text: hudDims.lockedText('radius') || fmtLen(r), value: r, x: rAt.x, y: rAt.y },
-      { id: 'diameter', label: 'Diameter', text: hudDims.lockedText('diameter') || fmtLen(r * 2), value: r * 2, x: dAt.x, y: dAt.y },
-    ], rAt.x, rAt.y);
+      { id: 'radius', label: 'R', text: hudDims.lockedText('radius') || fmtLen(r), value: r, x: rx, y: ry },
+      { id: 'diameter', label: 'Ø', text: hudDims.lockedText('diameter') || fmtLen(r * 2), value: r * 2, x: dAt.x, y: dAt.y },
+    ], rx, ry);
     renderer.render(scene, camera);
     return;
   }
@@ -6477,8 +6487,11 @@ function hydrateSketchRecord(rec) {
 function hydrateDrawnSketches(records) {
   drawnSketches.splice(0, drawnSketches.length);
   for (const rec of records || []) drawnSketches.push(hydrateSketchRecord(rec));
+  try { window.ChipCADSketchSelect?.clearSelectionVisuals?.(); } catch (_) {}
+  try { ensureInferenceEngine()?.clearWoken?.(); } catch (_) {}
   try { renderDrawnSketches(); } catch (_) {}
   try { rebuildSnapCache(); } catch (_) {}
+  try { window.ChipCADSketchSelect?.pruneToLive?.(); } catch (_) {}
 }
 
 function sketchPayloadLocal(sk, tool) {
@@ -7180,6 +7193,8 @@ function deleteSketchesById(ids) {
   if (activeSketch && gone.has(activeSketch.id)) clearActiveSketch();
   renderDrawnSketches();
   rebuildSnapCache();
+  try { window.ChipCADSketchSelect?.pruneToLive?.(); } catch (_) {}
+  try { ensureInferenceEngine()?.clearWoken?.(); } catch (_) {}
 }
 
 function finalizeSketch(sk) {
@@ -7327,7 +7342,11 @@ function updateMoveFromEvent(e) {
   const axisColor = axisKey ? MOVE_AXIS_INFO[axisKey].color : 0x94a3b8;
   renderMovePreview(moveState.basePt, delta, axisColor, axisKey);
   const copyTag = moveState.copy ? ' · + Copy / Replica' : '';
-  setDragReadout(`${fmtLenUnit(delta.length())}${axisTag}${copyTag}`, e);
+  setDragReadout(null);
+  const moveOff = new THREE.Vector3(0, 0, 12);
+  if (delta.length() > 0.2) drawLiveDim(moveState.basePt, moveState.basePt.clone().add(delta), moveOff);
+  const mAt = liveDimAnchor(moveState.basePt, moveState.basePt.clone().add(delta), moveOff);
+  if (typeof hudDims !== 'undefined' && hudDims) hudDims.show('move', [{ id: 'distance', label: 'Distance', text: fmtLen(delta.length()), value: delta.length(), x: mAt.x, y: mAt.y }], mAt.x, mAt.y);
 }
 
 let moveState = null;
@@ -9422,6 +9441,12 @@ function circleRenderSizing() {
     planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
     u: drawState.u0, v: drawState.v0, radius: drawState.radius,
   });
+  const c = uvToWorld(drawState, drawState.u0, drawState.v0, 0.16);
+  const edge = uvToWorld(drawState, drawState.u0 + drawState.radius, drawState.v0, 0.16);
+  toolPreviewGroup.add(new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([c, edge]),
+    new THREE.LineBasicMaterial({ color: 0x0ea5e9, depthTest: false }),
+  ));
 }
 function circleSetRadius(r) {
   drawState.radius = Math.max(circleMinRadiusMm(), Math.round(r * 1e6) / 1e6);
@@ -9437,7 +9462,11 @@ function circleTypedRadiusMm(rawText) {
     const d = parseLenMm(dia[1]);
     return Number.isFinite(d) && d > 0 ? d / 2 : null;
   }
-  if (/[sS]$/.test(raw)) return null;
+  const sides = raw.match(/^(\d+)\s*[sS]$/);
+  if (sides) {
+    if (drawState) drawState.sides = Math.max(3, parseInt(sides[1], 10));
+    return drawState && drawState.radius ? drawState.radius : null;
+  }
   const r = parseLenMm(raw);
   return Number.isFinite(r) && r > 0 ? r : null;
 }
@@ -9464,10 +9493,13 @@ function circleConfirmSizing() {
   if (!(r >= circleMinRadiusMm() - 1e-9)) { showToast('Circle too small', true); return; }
   finalizeSketch({
     kind: 'circle',
+    closed: true,
+    sides: drawState.sides || null,
     planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
     targetPartId: drawState.targetPartId,
     u: drawState.u0, v: drawState.v0, radius: r,
   });
+  if (typeof hudDims !== 'undefined' && hudDims) hudDims.hide();
 }
 // One step per wheel notch: a discrete notch (|delta| >= 40 px) is exactly one step;
 // small trackpad deltas accumulate to 40 px per step.
@@ -9526,9 +9558,25 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   const drawingLive = !!(drawState || lineState || (typeof rotRectState !== 'undefined' && rotRectState));
   if ((e.buttons !== 0 && !drawingLive) || ppDrag) return;
 
-  if (circleSizingActive()) {
-    // CC-76: mouse movement never resizes the circle; only the readout follows the cursor.
+  if (activeTool === 'eraser') {
     showSnapVisual(null);
+    return;
+  }
+
+  if (circleSizingActive()) {
+    const snap = findSnap(e, { planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal });
+    if (snap) {
+      const rel = snap.pos.clone().sub(drawState.planeOrigin);
+      const u1 = rel.dot(drawState.uAxis);
+      const v1 = rel.dot(drawState.vAxis);
+      const r = Math.hypot(u1 - drawState.u0, v1 - drawState.v0);
+      if (r >= circleMinRadiusMm()) {
+        drawState.radius = r;
+        drawState.wheelRadius = r;
+      }
+      showSnapVisual(snap, e);
+    }
+    circleRenderSizing();
     circleShowReadout(e);
     return;
   }
@@ -9633,7 +9681,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     const rad = Math.max(camera.position.distanceTo(rotState.pivot) * 0.09, 14);
     if (rotState.phase === 'arm') {
       buildProtractorVisual(rotState.pivot, rotState.axis, rad, arm, 0);
-      setDragReadout('Click reference direction', e);
+      setDragReadout(null);
     } else {
       const cross = new THREE.Vector3().crossVectors(rotState.refArm, arm);
       const sin = cross.dot(rotState.axis);
@@ -9643,7 +9691,9 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       rotState.angleDeg = deg;
       buildProtractorVisual(rotState.pivot, rotState.axis, rad, rotState.refArm, deg);
       applyLiveRotatePreview(rotState.partId, rotState.pivot, rotState.axis, deg);
-      setDragReadout(`${deg.toFixed(1)}°`, e);
+      setDragReadout(null);
+      const rAt = projectToScreen(rotState.pivot);
+      if (rAt && typeof hudDims !== 'undefined' && hudDims) hudDims.show('rotate', [{ id: 'angle', label: 'Angle', text: deg.toFixed(1) + '°', value: deg, x: rAt.x + 28, y: rAt.y - 28 }], rAt.x + 28, rAt.y - 28);
     }
     return;
   }
@@ -9676,7 +9726,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       mline.renderOrder = 965;
       toolPreviewGroup.add(mline);
       showTapePreviewLabel(tapeState.startPt.clone().add(gOrigin).multiplyScalar(0.5), dist);
-      setDragReadout(`Guide: ${fmtLenUnit(Math.abs(dist))}`, e);
+      setDragReadout(null);
     } else {
       const snap = findSnap(e);
       showSnapVisual(snap, e);
@@ -9689,7 +9739,11 @@ renderer.domElement.addEventListener('pointermove', (e) => {
         new THREE.LineBasicMaterial({ color: ac.axis ? MOVE_AXIS_INFO[ac.axis].color : 0xd946ef, depthTest: false })
       );
       toolPreviewGroup.add(ln);
-      setDragReadout(`Measure: ${fmtLenUnit(d)}${ac.axis ? ' · ' + MOVE_AXIS_INFO[ac.axis].label : ''}`, e);
+      setDragReadout(null);
+      const tOff = new THREE.Vector3(0, 0, 10);
+      if (d > 0.2) drawLiveDim(tapeState.startPt, ac.pt, tOff);
+      const tAt = liveDimAnchor(tapeState.startPt, ac.pt, tOff);
+      if (typeof hudDims !== 'undefined' && hudDims) hudDims.show('tape', [{ id: 'distance', label: 'Distance', text: fmtLen(d), value: d, x: tAt.x, y: tAt.y }], tAt.x, tAt.y);
     }
     return;
   }
@@ -10443,8 +10497,9 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
         : 'Click edge for radius (or type radius + Enter, e.g. 15, or diameter 30d).';
       if (activeTool === 'circle') {
         // CC-76: start at a clean default radius (0.25" / 5 mm); wheel sizes it.
-        drawState.radius = circleDefaultRadiusMm();
+        drawState.radius = circleMinRadiusMm();
         drawState.wheelRadius = drawState.radius;
+        drawState.sides = 24;
         circleWheelAccum = 0;
         circleReadoutXY = null;
         vcbBuffer = '';
@@ -10800,6 +10855,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     openPushPullHud(selectedFace);
     const tgt = getActivePpTarget();
     if (tgt) ppStartWheelMode(tgt, e);
+    syncHudDimsFromLive();
   }
 });
 
@@ -13760,6 +13816,7 @@ window.addEventListener('keyup', (e) => {
 
 function cancelActiveToolOp() {
   if (inferenceEngine) inferenceEngine.unlockAll();
+  try { ensureInferenceEngine()?.clearWoken?.(); } catch (_) {}
   drawState = null;
   if (typeof cancelV013ToolState === 'function') cancelV013ToolState();
   if (typeof ppCancelDrag === 'function' && ppDrag) ppCancelDrag(false);
@@ -13781,6 +13838,7 @@ function cancelActiveToolOp() {
 }
 
 function setTool(tool) {
+  try { ensureInferenceEngine()?.clearWoken?.(); } catch (_) {}
   if (tool !== 'fillet' && tool !== 'chamfer' && typeof clearFcBrepPreview === 'function') clearFcBrepPreview();
   if (tool !== 'fillet' && tool !== 'chamfer' && typeof highlightGroup !== 'undefined' && fcBrep.hidHighlights) { highlightGroup.visible = true; fcBrep.hidHighlights = false; }
   cancelActiveToolOp();
@@ -13810,6 +13868,7 @@ function setTool(tool) {
   }
   if (tool === 'paint') {
     hudPaint.classList.remove('hidden');
+    window.paintHudVisible = true;
     statusHintEl.textContent = 'Paint Bucket: Pick a Color or Material, then click any part in 3D.';
   } else if (tool === 'rect' || tool === 'center_rect') {
     statusHintEl.textContent = rectHintText();
@@ -15059,6 +15118,7 @@ function catmullRomToCubics(pts, closed) {
 
 // ---- Persistent Drawn Sketches Rendering & Persistence ----
 function renderDrawnSketches() {
+  try { window.ChipCADSketchSelect?.pruneToLive?.(); } catch (_) {}
   clearGroup(drawnSketchGroup);
   for (const sk of drawnSketches) {
     if (!sk.id) sk.id = 'sk_' + (nextLocalId++);
@@ -15294,8 +15354,14 @@ function extractFaceBoundarySketch(hit) {
 }
 
 // ---- Pick Closest 2D Drawn Sketch Near Cursor ----
-function pickDrawnSketchAtEvent(e) {
+function pickDrawnSketchAtEvent(e, opts) {
   if (window.ChipCADSketchSelect && window.ChipCADSketchSelect.pickAtEvent) {
+    const preferEdge = !!(opts && opts.preferEdge);
+    if (preferEdge) {
+      const edgeHit = window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: false, tol: 10 });
+      if (edgeHit) return edgeHit.curve.sk;
+    }
+    if (preferEdge) return null;
     const hit = window.ChipCADSketchSelect.pickAtEvent(e, { allowFace: true });
     return hit ? hit.curve.sk : null;
   }
@@ -16951,14 +17017,12 @@ function handleV013PointerDown(e) {
 }
 
 async function eraseAtEvent(e) {
-  const sk = pickDrawnSketchAtEvent(e);
-  if (sk) {
+  const sk = pickDrawnSketchAtEvent(e, { preferEdge: true });
+  if (sk && !sk.closed) {
     if (sk === activeSketch) clearActiveSketch();
-    const idx = drawnSketches.indexOf(sk);
-    if (idx !== -1) drawnSketches.splice(idx, 1);
-    dropDimsAttachedTo(sk.id ? [sk.id] : [], [], sketchWorldSegments(sk));
-    dropOrphanDims();
-    renderDrawnSketches();
+    deleteSketchesById([sk.id]);
+    try { window.ChipCADSketchSelect?.pruneToLive?.(); } catch (_) {}
+    try { ensureInferenceEngine()?.clearWoken?.(); } catch (_) {}
     showToast('Erased sketch');
     commitClientScene('eraser', 'Erase sketch');
     return true;
@@ -17163,6 +17227,18 @@ function handleV013PointerMove(e) {
         }
         toolPreviewGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts3), new THREE.LineBasicMaterial({ color: 0x06b6d4, depthTest: false })));
         setDragReadout(null);
+        const chord = arcState.p0 && arcState.p1 ? Math.hypot(arcState.p1[0] - arcState.p0[0], arcState.p1[1] - arcState.p0[1]) : 0;
+        const a0 = uvToWorld(arcState, arcState.p0[0], arcState.p0[1], 0);
+        const a1 = uvToWorld(arcState, (arcState.p1 || uv)[0], (arcState.p1 || uv)[1], 0);
+        const aOff = arcState.vAxis ? asVec3(arcState.vAxis).multiplyScalar(12) : new THREE.Vector3(0, 12, 0);
+        if (chord > 0.2) drawLiveDim(a0, a1, aOff);
+        const aAt = liveDimAnchor(a0, a1, aOff);
+        if (typeof hudDims !== 'undefined' && hudDims) {
+          hudDims.show('arc', [
+            { id: 'chord', label: 'Chord', text: fmtLen(chord), value: chord, x: aAt.x, y: aAt.y },
+            { id: 'radius', label: 'R', text: fmtLen(circ.radius), value: circ.radius, x: aAt.x + 48, y: aAt.y + 26 },
+          ], aAt.x, aAt.y);
+        }
       }
     }
     return true;
@@ -17297,7 +17373,9 @@ function handleV013PointerMove(e) {
         points: newPts,
       };
       renderSketchShape(offsetState.previewSketch, 0x10b981);
-      setDragReadout('Offset: ' + (dist >= 0 ? '+' : '') + fmtLenUnit(dist), e);
+      setDragReadout(null);
+      const oAt = projectToScreen(snap.pos);
+      if (oAt && typeof hudDims !== 'undefined' && hudDims) hudDims.show('offset', [{ id: 'distance', label: 'Offset', text: fmtLen(dist), value: dist, x: oAt.x + 28, y: oAt.y - 24 }], oAt.x + 28, oAt.y - 24);
     } else {
       offsetState.previewSketch = null;
       setDragReadout('Offset too large inward', e);
@@ -17485,7 +17563,7 @@ async function handleV013PointerUp(e) {
       if (prevWorld && prevWorld.distanceTo(worldNow) < 0.2) return true;
       let welded = exactSketchPoint(mergeCommittedPoint(weldPointToExisting(worldNow)));
       const clickAxis = lineState.axisLock || lineState.curAxis;
-      if (clickAxis && lineAxisDir(clickAxis) && welded.distanceTo(worldNow) <= 1e-6) {
+      if (clickAxis && lineAxisDir(clickAxis)) {
         welded = axisClickEndpoint(prevWorld, clickAxis, welded);
       }
       if (welded.distanceTo(worldNow) > 1e-6) {
@@ -18519,6 +18597,7 @@ window.ChipCAD = {
   makePartMaterial: (part) => makePartMaterial(part),
   getActiveSketch: () => activeSketch,
   getDrawnSketches: () => drawnSketches,
+  acquiredDots: () => (ensureInferenceEngine()?.getLockState?.()?.wokenPoints || []).length,
   getSketchConstraints: () => sketchConstraints.map((c) => ({ id: c.id, type: c.type, sketchId: c.sketchId })),
   getSelectedConstraintId: () => selectedConstraintId,
   getSketchPlaneMode: () => sketchPlaneMode,
