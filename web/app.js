@@ -6245,11 +6245,12 @@ async function commitHudDims() {
       if (mm > 0.05) len = mm;
     }
     let dir = curW && prevW ? curW.clone().sub(prevW) : new THREE.Vector3(1, 0, 0);
-    const lockedDir = lineAxisDir(lineState.axisLock || lineState.curAxis);
+    const lockedAxis = lineState.axisLock || lineState.curAxis;
+    const lockedDir = lineAxisDir(lockedAxis);
     if (lockedDir) dir = lockedDir;
     else if (dir.lengthSq() < 1e-8) dir = new THREE.Vector3(1, 0, 0);
     dir.normalize();
-    if (prevW) prevW = mergeCommittedPoint(weldPointToExisting(prevW.clone()));
+    if (prevW) prevW = exactSketchPoint(mergeCommittedPoint(weldPointToExisting(prevW.clone())));
     if (angText && hudDims.fields().find((f) => f.id === 'angle' && (f.locked || f.dirty)) && !lineState.axisLock) {
       const deg = hudParseAngle(angText);
       if (Number.isFinite(deg)) {
@@ -6258,7 +6259,9 @@ async function commitHudDims() {
       }
     }
     if (!(len >= 0.2) || !prevW) return true;
-    const next = prevW.clone().addScaledVector(dir, len);
+    const next = lockedAxis && typedLen
+      ? axisTypedEndpoint(prevW, lockedAxis, len, curW)
+      : exactSketchPoint(prevW.clone().addScaledVector(dir, len));
     hudDims.hide();
     vcbBuffer = '';
     updateVcbPill();
@@ -6857,7 +6860,9 @@ async function maybeSolidifyClosedShell() {
     if (faceIds.has(sk.id)) { drawnSketches.splice(i, 1); continue; }
     if (sk.closed) continue;
     const pts = (sk.worldPoints || []).map(asVec3);
-    if (pts.length >= 2 && onShell(pts[0], pts[pts.length - 1])) drawnSketches.splice(i, 1);
+    const shellPts = loops.flatMap((loop) => loop.pts);
+    const onVertex = (p) => shellPts.some((q) => p.distanceTo(q) < 1e-4);
+    if (pts.length >= 2 && ((onShell(pts[0], pts[pts.length - 1])) || (onVertex(pts[0]) && onVertex(pts[pts.length - 1])))) drawnSketches.splice(i, 1);
   }
   renderDrawnSketches();
   await commitClientScene('solid', 'Closed shell', true);
@@ -6873,6 +6878,90 @@ function loopAlreadyFacedFor(sk, points) {
   if (uv.length !== points.length) return false;
   const world = uv.map(([u, v]) => uvToWorld(sk, u, v, 0));
   return points.every(p => world.some(w => Ops.nearlyEqual(p, [w.x, w.y, w.z])));
+}
+
+function dedupeCollinearEdges() {
+  const open = () => drawnSketches.filter((sk) => sk && !sk.closed && Array.isArray(sk.worldPoints) && sk.worldPoints.length >= 2);
+  let changed = true;
+  let guard = 0;
+  while (changed && guard++ < 32) {
+    changed = false;
+    const edges = open();
+    outer:
+    for (let i = 0; i < edges.length; i++) {
+      for (let j = i + 1; j < edges.length; j++) {
+        const a0 = exactSketchPoint(edges[i].worldPoints[0]);
+        const a1 = exactSketchPoint(edges[i].worldPoints[edges[i].worldPoints.length - 1]);
+        const b0 = exactSketchPoint(edges[j].worldPoints[0]);
+        const b1 = exactSketchPoint(edges[j].worldPoints[edges[j].worldPoints.length - 1]);
+        const da = a1.clone().sub(a0);
+        const db = b1.clone().sub(b0);
+        if (da.lengthSq() < 1e-12 || db.lengthSq() < 1e-12) continue;
+        const cross = da.clone().cross(db);
+        if (cross.length() > 1e-6 * da.length() * db.length()) continue;
+        const off = b0.clone().sub(a0).cross(da);
+        if (off.length() > 1e-5 * da.length()) continue;
+        const axis = Math.abs(da.x) >= Math.abs(da.y) && Math.abs(da.x) >= Math.abs(da.z) ? 'x' : (Math.abs(da.y) >= Math.abs(da.z) ? 'y' : 'z');
+        const aMin = Math.min(a0[axis], a1[axis]);
+        const aMax = Math.max(a0[axis], a1[axis]);
+        const bMin = Math.min(b0[axis], b1[axis]);
+        const bMax = Math.max(b0[axis], b1[axis]);
+        if (bMax < aMin - 1e-6 || aMax < bMin - 1e-6) continue;
+        const lo = Math.min(aMin, bMin);
+        const hi = Math.max(aMax, bMax);
+        const pLo = a0[axis] <= a1[axis] ? a0.clone() : a1.clone();
+        const dir = da.clone().normalize();
+        const start = pLo.clone();
+        start[axis] = lo;
+        const end = start.clone();
+        end[axis] = hi;
+        edges[i].worldPoints = [exactSketchPoint(start), exactSketchPoint(end)];
+        edges[i].pathSegs = [{ kind: 'line', a: [edges[i].worldPoints[0].x, edges[i].worldPoints[0].y, edges[i].worldPoints[0].z], b: [edges[i].worldPoints[1].x, edges[i].worldPoints[1].y, edges[i].worldPoints[1].z] }];
+        const idx = drawnSketches.indexOf(edges[j]);
+        if (idx >= 0) drawnSketches.splice(idx, 1);
+        changed = true;
+        break outer;
+      }
+    }
+  }
+}
+
+function exactMm(n) {
+  return Math.round(Number(n) * 1e9) / 1e9;
+}
+
+function exactSketchPoint(pt) {
+  const p = asVec3(pt);
+  return new THREE.Vector3(exactMm(p.x), exactMm(p.y), exactMm(p.z));
+}
+
+function snapAxisValue(value, axis) {
+  let best = value;
+  let bestD = 0.6;
+  for (const sk of drawnSketches) {
+    for (const seg of sketchWorldSegments(sk)) {
+      for (const q of [seg.a, seg.b]) {
+        const v = asVec3(q)[axis];
+        const d = Math.abs(v - value);
+        if (d < bestD) { bestD = d; best = v; }
+      }
+    }
+  }
+  return exactMm(best);
+}
+
+function axisClickEndpoint(start, axis, click) {
+  const p = exactSketchPoint(start);
+  const c = exactSketchPoint(click);
+  p[axis] = snapAxisValue(c[axis], axis);
+  return p;
+}
+
+function axisTypedEndpoint(start, axis, length, toward) {
+  const p = exactSketchPoint(start);
+  const sign = toward && toward[axis] < p[axis] ? -1 : 1;
+  p[axis] = exactMm(p[axis] + sign * Math.abs(length));
+  return p;
 }
 
 function weldPointToExisting(pt) {
@@ -16593,13 +16682,14 @@ let ignoreLineCommitsUntilEscape = false;
 
 async function persistLineEdgeNow(a, b) {
   if (ignoreLineCommitsUntilEscape) return;
-  let start = mergeCommittedPoint(weldPointToExisting(asVec3(a)));
-  let end = mergeCommittedPoint(weldPointToExisting(asVec3(b)));
+  let start = exactSketchPoint(mergeCommittedPoint(weldPointToExisting(asVec3(a))));
+  let end = exactSketchPoint(mergeCommittedPoint(weldPointToExisting(asVec3(b))));
   // Split only when the committed point lies on an edge, not near an endpoint.
   splitEdgesAtPoint(start);
   splitEdgesAtPoint(end);
-  start = mergeCommittedPoint(start);
-  end = mergeCommittedPoint(end);
+  start = exactSketchPoint(mergeCommittedPoint(start));
+  end = exactSketchPoint(mergeCommittedPoint(end));
+  dedupeCollinearEdges();
   if (start.distanceTo(end) < 0.2) return;
   const already = drawnSketches.some((sk) => {
     const pts = (sk.worldPoints || []).map(asVec3);
@@ -16629,6 +16719,7 @@ async function persistLineEdgeNow(a, b) {
     pathSegs: [{ kind: 'line', a: [start.x, start.y, start.z], b: [end.x, end.y, end.z] }],
   };
   drawnSketches.push(sk);
+  dedupeCollinearEdges();
   healWeldedFaces();
   renderDrawnSketches();
   rebuildSnapCache();
@@ -17290,7 +17381,7 @@ async function handleV013PointerUp(e) {
         uAxis: basis.u, vAxis: basis.v, normal: basis.n,
         targetPartId: sketchDrawPlane ? (sketchDrawPlane.targetPartId || null) : (fh?.partId || null),
         ptsUV: [startUV],
-        ptsWorld: [snap.pos.clone()],
+        ptsWorld: [exactSketchPoint(snap.pos)],
         curUV: startUV.slice(),
         curWorld: snap.pos.clone(),
         axisLock: null,
@@ -17306,7 +17397,11 @@ async function handleV013PointerUp(e) {
       const prevWorld = lineWorldPts(lineState).slice(-1)[0];
       const worldNow = lineCurWorld(lineState) || uvToWorld(lineState, uv[0], uv[1], 0);
       if (prevWorld && prevWorld.distanceTo(worldNow) < 0.2) return true;
-      const welded = weldPointToExisting(worldNow);
+      let welded = exactSketchPoint(mergeCommittedPoint(weldPointToExisting(worldNow)));
+      const clickAxis = lineState.axisLock || lineState.curAxis;
+      if (clickAxis && lineAxisDir(clickAxis) && welded.distanceTo(worldNow) <= 1e-6) {
+        welded = axisClickEndpoint(prevWorld, clickAxis, welded);
+      }
       if (welded.distanceTo(worldNow) > 1e-6) {
         const wuv = worldToUV(lineState, welded);
         uv[0] = wuv[0]; uv[1] = wuv[1];
@@ -17661,15 +17756,20 @@ async function handleV013Vcb(raw) {
       const prevW = lineAnchorWorld(lineState);
       const curW = lineCurWorld(lineState) || prevW;
       let dir = prevW && curW ? curW.clone().sub(prevW) : new THREE.Vector3(1, 0, 0);
-      if (dir.lengthSq() < 1e-8) dir = lineAxisDir(lineState.axisLock || lineState.curAxis) || new THREE.Vector3(1, 0, 0);
+      const typedAxis = lineState.axisLock || lineState.curAxis;
+      if (typedAxis && lineAxisDir(typedAxis)) dir = lineAxisDir(typedAxis);
+      else if (dir.lengthSq() < 1e-8) dir = lineAxisDir(lineState.axisLock || lineState.curAxis) || new THREE.Vector3(1, 0, 0);
       dir.normalize();
-      const nextWorld = prevW.clone().addScaledVector(dir, d);
+      const startExact = exactSketchPoint(mergeCommittedPoint(weldPointToExisting(prevW.clone())));
+      const nextWorld = typedAxis && lineAxisDir(typedAxis)
+        ? axisTypedEndpoint(startExact, typedAxis, d, curW)
+        : exactSketchPoint(startExact.clone().addScaledVector(dir, d));
       const next = worldToUV(lineState, nextWorld);
       const committedAxis = lineState.curAxis || lineState.axisLock || null;
       if (lineState.ptsUV.length >= 3 && nextWorld.distanceTo(lineWorldPts(lineState)[0]) < 1.0) {
         finishClosedLineLoop();
       } else {
-        await persistLineEdge(prevW, nextWorld);
+        await persistLineEdge(startExact, nextWorld);
         lineState.axisLock = null;
         lineState.curAxis = null;
         const eng = ensureInferenceEngine();
