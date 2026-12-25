@@ -6547,6 +6547,14 @@ function commitClientScene(tool, label, collapsePrevious = false) {
 }
 
 async function commitClientSceneNow(tool, label, collapsePrevious = false) {
+  if (appState && appState.parts && appState.parts.length) {
+    for (let i = drawnSketches.length - 1; i >= 0; i--) {
+      const sk = drawnSketches[i];
+      if (!sk || sk.closed) continue;
+      const pts = (sk.worldPoints || []).map(asVec3);
+      if (pts.length >= 2 && !subtractExistingEdges(pts[0], pts[pts.length - 1], false).length) drawnSketches.splice(i, 1);
+    }
+  }
   const sketches = drawnSketches.map(sk => sketchPayloadLocal(sk, sk.tool || sk.kind || tool));
   const snap = currentSnapRecord();
   const snapLabel = snap && snap.label ? snap.label : '';
@@ -6811,6 +6819,31 @@ function keepAutoDimsOnLatestPart(distMm) {
   updateDimensionOverlays();
 }
 
+function closedShellReady() {
+  const faces = drawnSketches.filter((sk) => sk && sk.closed);
+  if (faces.length < 4 || (appState && appState.parts && appState.parts.length)) return false;
+  const edgeCount = new Map();
+  const edgeKey = (a, b) => {
+    const fmt = (v) => (Math.abs(v) < 5e-4 ? 0 : v).toFixed(3);
+    const ka = [a.x, a.y, a.z].map(fmt).join(',');
+    const kb = [b.x, b.y, b.z].map(fmt).join(',');
+    return ka < kb ? ka + '|' + kb : kb + '|' + ka;
+  };
+  for (const sk of faces) {
+    const uv = sampleSketchOutlineUV(sk) || [];
+    if (uv.length < 3) return false;
+    let pts = uv.map(([u, v]) => uvToWorld(sk, u, v, 0));
+    pts = pts.filter((p, i) => i === 0 || p.distanceTo(pts[i - 1]) > 1e-4);
+    if (pts.length > 2 && pts[0].distanceTo(pts[pts.length - 1]) <= 1e-4) pts.pop();
+    if (pts.length < 3) return false;
+    for (let i = 0; i < pts.length; i++) {
+      const k = edgeKey(pts[i], pts[(i + 1) % pts.length]);
+      edgeCount.set(k, (edgeCount.get(k) || 0) + 1);
+    }
+  }
+  return [...edgeCount.values()].every((n) => n === 2);
+}
+
 async function maybeSolidifyClosedShell() {
   const faces = drawnSketches.filter((sk) => sk && sk.closed);
   if (faces.length < 4 || (appState && appState.parts && appState.parts.length)) return;
@@ -6878,6 +6911,58 @@ function loopAlreadyFacedFor(sk, points) {
   if (uv.length !== points.length) return false;
   const world = uv.map(([u, v]) => uvToWorld(sk, u, v, 0));
   return points.every(p => world.some(w => Ops.nearlyEqual(p, [w.x, w.y, w.z])));
+}
+
+function existingEdgeSegments(includeSketches = true) {
+  const segs = [];
+  if (includeSketches) {
+    for (const sk of drawnSketches) {
+      for (const seg of sketchWorldSegments(sk)) segs.push([exactSketchPoint(seg.a), exactSketchPoint(seg.b)]);
+    }
+  }
+  for (const part of appState?.parts || []) {
+    const edges = part.mesh && part.mesh.edges;
+    if (!edges) continue;
+    for (let i = 0; i + 5 < edges.length; i += 6) {
+      segs.push([
+        exactSketchPoint(new THREE.Vector3(edges[i], edges[i + 1], edges[i + 2])),
+        exactSketchPoint(new THREE.Vector3(edges[i + 3], edges[i + 4], edges[i + 5])),
+      ]);
+    }
+  }
+  return segs;
+}
+
+function subtractExistingEdges(start, end, includeSketches = true) {
+  const a = exactSketchPoint(start);
+  const b = exactSketchPoint(end);
+  const dir = b.clone().sub(a);
+  const len = dir.length();
+  if (len < 1e-6) return [];
+  dir.multiplyScalar(1 / len);
+  const axis = Math.abs(dir.x) >= Math.abs(dir.y) && Math.abs(dir.x) >= Math.abs(dir.z) ? 'x' : (Math.abs(dir.y) >= Math.abs(dir.z) ? 'y' : 'z');
+  let spans = [[0, len]];
+  for (const [p, q] of existingEdgeSegments(includeSketches)) {
+    const dp = q.clone().sub(p);
+    if (dp.lengthSq() < 1e-12) continue;
+    if (dir.clone().cross(dp).length() > 1e-5 * dp.length()) continue;
+    if (p.clone().sub(a).cross(dir).length() > 1e-4) continue;
+    let t0 = p.clone().sub(a).dot(dir);
+    let t1 = q.clone().sub(a).dot(dir);
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    const next = [];
+    for (const [s0, s1] of spans) {
+      if (t1 <= s0 + 1e-6 || t0 >= s1 - 1e-6) { next.push([s0, s1]); continue; }
+      if (t0 > s0 + 1e-6) next.push([s0, Math.min(t0, s1)]);
+      if (t1 < s1 - 1e-6) next.push([Math.max(t1, s0), s1]);
+    }
+    spans = next;
+  }
+  void axis;
+  return spans.filter(([s0, s1]) => s1 - s0 > 0.2).map(([s0, s1]) => [
+    exactSketchPoint(a.clone().addScaledVector(dir, s0)),
+    exactSketchPoint(a.clone().addScaledVector(dir, s1)),
+  ]);
 }
 
 function dedupeCollinearEdges() {
@@ -16691,40 +16776,41 @@ async function persistLineEdgeNow(a, b) {
   end = exactSketchPoint(mergeCommittedPoint(end));
   dedupeCollinearEdges();
   if (start.distanceTo(end) < 0.2) return;
-  const already = drawnSketches.some((sk) => {
-    const pts = (sk.worldPoints || []).map(asVec3);
-    if (pts.length < 2) return false;
-    const a0 = pts[0], a1 = pts[pts.length - 1];
-    return (a0.distanceTo(start) < 0.4 && a1.distanceTo(end) < 0.4)
-      || (a0.distanceTo(end) < 0.4 && a1.distanceTo(start) < 0.4);
-  });
-  if (already) {
+  const remainders = subtractExistingEdges(start, end);
+  if (!remainders.length) {
     const eng = ensureInferenceEngine();
     if (eng && typeof eng.unlockAll === 'function') eng.unlockAll();
+    healWeldedFaces();
+    if (closedShellReady()) await maybeSolidifyClosedShell();
     continueLineFrom(end, lineState);
     renderLinePreview(lineState);
     syncHudDimsFromLive();
     return;
   }
-  const basis = linePlaneBasis(start, end);
-  const sk = {
-    id: 'sk_' + (nextLocalId++),
-    kind: 'polyline',
-    closed: false,
-    planeOrigin: start.clone(),
-    uAxis: basis.uAxis,
-    vAxis: basis.vAxis,
-    normal: basis.normal,
-    worldPoints: [start, end],
-    pathSegs: [{ kind: 'line', a: [start.x, start.y, start.z], b: [end.x, end.y, end.z] }],
-  };
-  drawnSketches.push(sk);
+  let sk = null;
+  for (const piece of remainders) {
+    const basis = linePlaneBasis(piece[0], piece[1]);
+    sk = {
+      id: 'sk_' + (nextLocalId++),
+      kind: 'polyline',
+      closed: false,
+      planeOrigin: piece[0].clone(),
+      uAxis: basis.uAxis,
+      vAxis: basis.vAxis,
+      normal: basis.normal,
+      worldPoints: [piece[0], piece[1]],
+      pathSegs: [{ kind: 'line', a: [piece[0].x, piece[0].y, piece[0].z], b: [piece[1].x, piece[1].y, piece[1].z] }],
+    };
+    drawnSketches.push(sk);
+  }
   dedupeCollinearEdges();
   healWeldedFaces();
   renderDrawnSketches();
   rebuildSnapCache();
+  const closing = closedShellReady();
   await commitClientScene('line', 'Line');
-  await maybeSolidifyClosedShell();
+  if (closing) await maybeSolidifyClosedShell();
+  else await maybeSolidifyClosedShell();
   const eng = ensureInferenceEngine();
   if (eng && typeof eng.unlockAll === 'function') eng.unlockAll();
   continueLineFrom(end, sk);

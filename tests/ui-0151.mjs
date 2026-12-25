@@ -120,6 +120,66 @@ async function main() {
   }
   record('one-side box leaves 0 loose sketches in 10 runs', looseRuns === 0, JSON.stringify(looseDetail));
 
+  let escLoose = 0;
+  const escDetail = [];
+  for (let run = 0; run < 10; run++) {
+    const p = await boot(browser);
+    await p.keyboard.press('r');
+    await clickWorld(p, 0, 0, 0);
+    await p.keyboard.type('40,30');
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(200);
+    const corners = [[0, 0], [40, 0], [40, 30], [0, 30]];
+    for (let i = 0; i < 4; i++) {
+      const a = corners[i];
+      const b = corners[(i + 1) % 4];
+      await p.keyboard.press('l');
+      await clickWorld(p, a[0], a[1], 0);
+      await p.keyboard.press('ArrowUp');
+      const up = await worldToScreen(p, a[0], a[1], 14);
+      await p.mouse.move(up.x, up.y, { steps: 4 });
+      await p.keyboard.type('25');
+      await p.keyboard.press('Enter');
+      await p.waitForTimeout(220);
+      await clickWorld(p, b[0], b[1], 25);
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(80);
+      await p.keyboard.press('l');
+      await clickWorld(p, b[0], b[1], 25);
+      await clickWorld(p, b[0], b[1], 0);
+      await p.waitForTimeout(180);
+    }
+    await p.waitForTimeout(400);
+    const loose = await p.evaluate(() => window.ChipCAD.getDrawnSketches().filter((s) => !s.closed).length);
+    const parts = await p.evaluate(async () => (await (await fetch('/api/state')).json()).parts.length);
+    if (loose !== 0 || parts !== 1) {
+      escLoose++;
+      escDetail.push({ run, loose, parts });
+    }
+    await p.context().close();
+  }
+  record('one-side box with Esc before each down-line leaves 0 loose sketches (10 runs)', escLoose === 0, JSON.stringify(escDetail));
+
+  const solid = await boot(browser);
+  await solid.keyboard.press('r');
+  await clickWorld(solid, 0, 0, 0);
+  await solid.keyboard.type('40,30');
+  await solid.keyboard.press('Enter');
+  await solid.waitForTimeout(180);
+  await clickWorld(solid, 20, 15, 0);
+  await solid.keyboard.press('p');
+  await solid.keyboard.type('25');
+  await solid.keyboard.press('Enter');
+  await solid.waitForTimeout(400);
+  const before = await solid.evaluate(() => window.ChipCAD.getDrawnSketches().length);
+  await solid.keyboard.press('l');
+  await clickWorld(solid, 0, 0, 25);
+  await clickWorld(solid, 40, 0, 25);
+  await solid.waitForTimeout(300);
+  const after = await solid.evaluate(() => window.ChipCAD.getDrawnSketches().filter((s) => !s.closed).length);
+  record('line on an existing solid edge creates no new sketch', after === 0 && before === 0, JSON.stringify({ before, after }));
+  await solid.context().close();
+
   const failed = results.filter((r) => !r.ok);
   console.log(JSON.stringify({ passed: results.length - failed.length, failed: failed.length, results }, null, 2));
   await browser.close();
