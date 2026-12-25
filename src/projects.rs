@@ -19,7 +19,32 @@ struct Settings {
 }
 
 /// Filename (inside projects_dir) of the project currently open / last saved.
+/// The active request's session owns this slot; `activate_session` swaps it.
 static CURRENT_FILE: Mutex<Option<String>> = Mutex::new(None);
+static SESSION_FILES: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Option<String>>>> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+static ACTIVE_SESSION: Mutex<String> = Mutex::new(String::new());
+
+/// Point CURRENT_FILE at this browser session before handling its request.
+pub fn activate_session(id: &str) {
+    let prev = ACTIVE_SESSION.lock().unwrap().clone();
+    if !prev.is_empty() && prev != id {
+        let cur = CURRENT_FILE.lock().unwrap().clone();
+        SESSION_FILES.lock().unwrap().insert(prev, cur);
+    }
+    let next = SESSION_FILES.lock().unwrap().get(id).cloned().unwrap_or(None);
+    *CURRENT_FILE.lock().unwrap() = next;
+    *ACTIVE_SESSION.lock().unwrap() = id.to_string();
+}
+
+/// Remember the active session's current file after the request finishes.
+pub fn persist_session() {
+    let id = ACTIVE_SESSION.lock().unwrap().clone();
+    if id.is_empty() {
+        return;
+    }
+    let cur = CURRENT_FILE.lock().unwrap().clone();
+    SESSION_FILES.lock().unwrap().insert(id, cur);
+}
 
 /// Build a Command that never flashes a console window on Windows.
 pub(crate) fn quiet_command(prog: &str) -> Command {

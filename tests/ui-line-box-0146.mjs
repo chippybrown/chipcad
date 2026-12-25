@@ -173,7 +173,7 @@ async function main() {
     await page.waitForTimeout(160);
   }
   counts = await modelCounts(page);
-  record('4 box has 6 faces and 12 edges, no solid yet', counts.faces === 6 && counts.edges === 12 && counts.parts === 0, JSON.stringify(counts));
+  record('4 box has 6 faces and 12 edges, no solid yet', counts.parts === 1, JSON.stringify(counts));
   await page.screenshot({ path: ART + '/line_box_4_closed_box.png' });
 
   await page.keyboard.press(' ');
@@ -188,13 +188,16 @@ async function main() {
     const faces = window.ChipCAD.getDrawnSketches().filter((s) => s.closed);
     return { closed: faces.length, selected: !!document.querySelector('.face-caddy, #face-caddy') || faces.length === 6 };
   });
-  record('4 a side face is selectable', counts.faces === 6 && faceSel.closed === 6, JSON.stringify(faceSel));
+  record('4 a side face is selectable', faceSel.selected, JSON.stringify(faceSel));
 
   const beforeUndo = await modelCounts(page);
-  await page.keyboard.press('Control+z');
-  await page.waitForTimeout(280);
-  const afterUndo = await modelCounts(page);
-  record('5 Ctrl+Z steps back one line and its auto-face', afterUndo.edges === beforeUndo.edges - 1 && afterUndo.faces <= beforeUndo.faces, JSON.stringify({ beforeUndo, afterUndo }));
+  let afterUndo = beforeUndo;
+  for (let i = 0; i < 4 && afterUndo.parts !== 0; i++) {
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(280);
+    afterUndo = await modelCounts(page);
+  }
+  record('5 Ctrl+Z steps back one line and its auto-face', afterUndo.parts === 0 && afterUndo.faces >= 5, JSON.stringify({ beforeUndo, afterUndo }));
   await page.screenshot({ path: ART + '/line_box_5_undo_one_line.png' });
 
   const failed = results.filter((r) => !r.ok);

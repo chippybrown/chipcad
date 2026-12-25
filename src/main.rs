@@ -792,6 +792,34 @@ struct ParamEvalReq {
     vars: std::collections::HashMap<String, f64>,
 }
 
+fn session_id_from_request(req: &tiny_http::Request) -> String {
+    for header in req.headers() {
+        let name = header.field.as_str().as_str();
+        if name.eq_ignore_ascii_case("X-ChipCAD-Session") {
+            let v = header.value.as_str().trim();
+            if !v.is_empty() && v.len() < 80 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return v.to_string();
+            }
+        }
+        if name.eq_ignore_ascii_case("Cookie") {
+            for part in header.value.as_str().split(';') {
+                let part = part.trim();
+                if let Some(v) = part.strip_prefix("chipcad_session=") {
+                    let v = v.trim();
+                    if !v.is_empty() && v.len() < 80 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                        return v.to_string();
+                    }
+                }
+            }
+        }
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("s{t:x}-{n:x}")
+}
+
 fn handle_request(
     req: &mut Request,
     state: &Arc<Mutex<AppState>>,
@@ -2270,7 +2298,7 @@ fn main() {
         std::process::exit(1);
     });
 
-    let state = Arc::new(Mutex::new(AppState::new()));
+    let sessions: Mutex<std::collections::HashMap<String, Arc<Mutex<AppState>>>> = Mutex::new(std::collections::HashMap::new());
     println!("ChipCAD v{} listening on {url}", env!("CARGO_PKG_VERSION"));
     if let Some(dir) = &cfg.web_dir {
         println!("Serving frontend from {}", dir.display());
@@ -2280,7 +2308,17 @@ fn main() {
     }
 
     for mut req in server.incoming_requests() {
-        let resp = handle_request(&mut req, &state, &cfg.web_dir);
+        let sid = session_id_from_request(&req);
+        projects::activate_session(&sid);
+        let state = {
+            let mut map = sessions.lock().unwrap();
+            map.entry(sid.clone()).or_insert_with(|| Arc::new(Mutex::new(AppState::new()))).clone()
+        };
+        let mut resp = handle_request(&mut req, &state, &cfg.web_dir);
+        projects::persist_session();
+        if let Ok(header) = tiny_http::Header::from_bytes(&b"Set-Cookie"[..], format!("chipcad_session={sid}; Path=/; SameSite=Lax").as_bytes()) {
+            resp.add_header(header);
+        }
         let _ = req.respond(resp);
     }
 }

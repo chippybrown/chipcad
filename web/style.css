@@ -558,6 +558,7 @@ body.vc-orbiting { user-select: none; }
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
 }
 
+.face-caddy-tip { font-size: 11px; color: #64748b; padding: 0 10px 6px; }
 .drag-readout {
   position: absolute;
   pointer-events: none;

@@ -26,7 +26,7 @@
 </head>
 <body>
   <header class="toolbar">
-    <div class="brand" title="ChipCAD v0.1.48">
+    <div class="brand" title="ChipCAD v0.1.49">
       <img class="brand-icon" src="/apple-touch-icon.png?v=3" width="22" height="22" alt="" aria-hidden="true" draggable="false" />
       <span>ChipCAD</span>
     </div>
@@ -257,6 +257,13 @@
               <section class="sp-tabpane hidden" data-sp-pane="display">
           <div class="sp-cat-group" data-sp-cat="display">
             <div class="sp-cat-head">Display &amp; Viewport</div>
+            <div class="sp-item" data-sp-item data-sp-kw="tips try this selection helper face edge vertex">
+              <div class="sp-row">
+                <span class="sp-label">Selection tips</span>
+                <label class="sp-check"><input type="checkbox" id="pref-selection-tips" checked /> Show “try this” tips</label>
+              </div>
+              <div class="sp-help">When on, selecting a face, edge, or corner shows a short tip under the action list.</div>
+            </div>
             <div class="sp-item" data-sp-item data-sp-kw="theme light dark slate blue system appearance color mode">
               <div class="sp-row"><span class="sp-label">Theme</span></div>
               <div class="sp-theme-grid" id="theme-picker" role="radiogroup" aria-label="Theme">
@@ -382,7 +389,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
         </svg>
-        <span id="ver-btn-label">v0.1.48</span>
+        <span id="ver-btn-label">v0.1.49</span>
       </button>
     </div>
   </header>
@@ -605,6 +612,25 @@
     <span id="vcb-pill" class="vcb-pill hidden"></span>
   </footer>
 
+  <script>
+    (function () {
+      var id = '';
+      try { id = sessionStorage.getItem('chipcad.session') || ''; } catch (e) {}
+      if (!id) {
+        id = 't' + Date.now().toString(16) + '-' + Math.random().toString(16).slice(2);
+        try { sessionStorage.setItem('chipcad.session', id); } catch (e) {}
+      }
+      window.ChipCADSession = id;
+      var orig = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        init = init ? Object.assign({}, init) : {};
+        var headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+        headers.set('X-ChipCAD-Session', id);
+        init.headers = headers;
+        return orig(input, init);
+      };
+    })();
+  </script>
   <script src="/pick-geom.js?v=0.1.41-pick"></script>
   <script src="/cad-ops.js?v=0.1.46-basis"></script>
   <script src="/paver-layout.js?v=0.1.46-paver"></script>
@@ -619,7 +645,7 @@
   <script src="/shapes-library.js?v=0.1.38-cc110"></script>
   <script src="/catalog.js?v=0.1.46-layers"></script>
   <script src="/tangent-chain.js?v=0.1.38-cc115"></script>
-  <script type="module" src="/app.js?v=0.1.48-reopen"></script>
+  <script type="module" src="/app.js?v=0.1.49-shell4"></script>
   <script defer src="/sketch-select.js?v=0.1.46-dims"></script>
   <script type="module" src="/parametric.js?v=0.1.46-pslider"></script>
   <script defer src="/text-labels.js?v=0.1.46-text"></script>

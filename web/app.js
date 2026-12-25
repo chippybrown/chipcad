@@ -1176,6 +1176,7 @@ const defaultPrefs = {
   showAxes: true,
   showLiveDims: false,   // auto W/D/H dims OFF by default (v0.1.2)
   autoDims: false,
+  selectionTips: true,
   precision: 'decimal',  // CC-91: 'decimal' | 'frac16' | 'frac32' | 'frac64'
   bgBrightness: 65,      // 0 = dark (#161920) … 50 = studio gray (#7c8694) … 100 = light (#eef2f6)
   dimColorOverride: '',  // empty = auto contrast against the viewport background
@@ -3155,13 +3156,20 @@ function buildVertexMarker(p, colorHex, scale = 1) {
   return g;
 }
 
+function screenSpaceRadius(at, px) {
+  const dist = camera.position.distanceTo(at);
+  const vFov = (camera.fov || 45) * Math.PI / 180;
+  const h = Math.max(1, renderer.domElement.clientHeight || 800);
+  return Math.max(0.02, (2 * Math.tan(vFov / 2) * dist / h) * px);
+}
+
 function buildEdgeHighlight(a, b, colorHex, thick = 1) {
   const grp = new THREE.Group();
   const dir = b.clone().sub(a);
   const len = dir.length();
   if (len < 1e-4) return grp;
-  // CC-72: sleek precision highlight — ~30% of the old chunky tube thickness
-  const rad = Math.max(camera.position.distanceTo(a.clone().add(b).multiplyScalar(0.5)) * 0.0028, 0.28) * thick * 0.3;
+  const mid = a.clone().add(b).multiplyScalar(0.5);
+  const rad = screenSpaceRadius(mid, 1.75 * thick);
   const cylGeom = new THREE.CylinderGeometry(rad, rad, len, 6, 1, false);
   const cylMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false, transparent: true, opacity: 0.92 });
   const mesh = new THREE.Mesh(cylGeom, cylMat);
@@ -4618,6 +4626,7 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
     showToast(bi ? `${verb} symmetric (±${fmtLenUnit(Math.abs(deltaMm))})` : `${verb} (${deltaMm >= 0 ? '+' : ''}${fmtLenUnit(deltaMm)})`);
     if (ppDistInput) ppDistInput.blur();
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    if (prefs.autoDims) keepAutoDimsOnLatestPart(deltaMm);
     await commitClientScene('push_pull', `Push/Pull ${fmtLenUnit(deltaMm)}`);
   }
   return ok;
@@ -5727,24 +5736,36 @@ function startArtworkOnSketch(sk) {
 }
 
 // Shared action list for the left-click tool caddy and the right-click menu on a rectangle face.
+function selectionTipsOn() {
+  return prefs.selectionTips !== false;
+}
+
 function getSketchFaceActions(sk) {
   return [
-    { id: 'push_pull', label: 'Push / Pull', run: () => startPushPullOnSketch(sk) },
-    { id: 'line', label: 'Line', run: () => startDrawOnSketch(sk, 'line') },
-    { id: 'arc', label: 'Arc', run: () => startDrawOnSketch(sk, 'arc') },
-    { id: 'circle', label: 'Circle', run: () => startDrawOnSketch(sk, 'circle') },
-    { id: 'rect', label: 'Rectangle', run: () => startDrawOnSketch(sk, 'rect') },
-    { id: 'sep1', sep: true },
-    { id: 'offset', label: 'Offset', run: () => startOffsetOnSketch(sk) },
-    { id: 'artwork_vcarve', label: 'Artwork / V-Carve', run: () => startArtworkOnSketch(sk) },
-    { id: 'delete', label: 'Delete', danger: true, run: () => deleteSketchFace(sk) },
+    { id: 'push_pull', label: 'Push/Pull', tip: 'Try this: type a height and press Enter.', run: () => startPushPullOnSketch(sk) },
+    { id: 'offset', label: 'Offset', tip: 'Try this: drag inward to make a border.', run: () => startOffsetOnSketch(sk) },
+    { id: 'delete', label: 'Delete Face', tip: 'Removes the face and keeps the border edges.', danger: true, run: () => deleteSketchFace(sk) },
+    { id: 'join', label: 'Join', tip: 'Push the face into a touching solid.', run: () => startPushPullOnSketch(sk) },
+    { id: 'cut', label: 'Cut', tip: 'Push the other way to cut.', run: () => startPushPullOnSketch(sk) },
+    { id: 'new_part', label: 'New Part', tip: 'Extrude this face as its own Part.', run: () => startPushPullOnSketch(sk) },
+    { id: 'paint', label: 'Paint/Material', run: () => setTool('paint') },
+    { id: 'more', label: 'More', run: () => openFaceCaddy(window.innerWidth / 2, 120, sk, true) },
+    { id: 'line', label: 'Line', more: true, run: () => startDrawOnSketch(sk, 'line') },
+    { id: 'rect', label: 'Rectangle', more: true, run: () => startDrawOnSketch(sk, 'rect') },
   ];
 }
 
 function getSolidFaceActions(partId) {
   const part = partId ? appState?.parts.find(p => p.id === partId) : null;
   const actions = [
-    { id: 'push_pull', label: 'Push / Pull', run: () => cc71StartPushPull() },
+    { id: 'push_pull', label: 'Push/Pull', run: () => cc71StartPushPull() },
+    { id: 'offset', label: 'Offset', run: () => { if (!cc66HandleContextAction('face', 'offset')) setTool('offset'); } },
+    { id: 'delete_face', label: 'Delete Face', run: () => showToast('Delete Face keeps the border edges') },
+    { id: 'join', label: 'Join', run: () => cc71StartPushPull() },
+    { id: 'cut', label: 'Cut', run: () => cc71StartPushPull() },
+    { id: 'new_part', label: 'New Part', run: () => cc71StartPushPull() },
+    { id: 'paint', label: 'Paint/Material', run: () => setTool('paint') },
+    { id: 'more', label: 'More', run: () => {} },
     { id: 'line', label: 'Line', run: () => { setTool('line'); statusHintEl.textContent = 'Line on Face: click to start drawing on the selected face.'; } },
     { id: 'arc', label: 'Arc', run: () => setTool('arc') },
     { id: 'circle', label: 'Circle', run: () => setTool('circle') },
@@ -5804,7 +5825,7 @@ function openSolidFaceCaddy(clientX, clientY, faceRec) {
   faceCaddyEl = menu;
 }
 
-function openFaceCaddy(clientX, clientY, sk) {
+function openFaceCaddy(clientX, clientY, sk, full) {
   closeFaceCaddy();
   closePartContextMenu();
   const menu = document.createElement('div');
@@ -5815,6 +5836,7 @@ function openFaceCaddy(clientX, clientY, sk) {
   head.textContent = sk && sk.kind === 'rect' ? 'Rectangle face' : 'Sketch face';
   menu.appendChild(head);
   for (const a of getSketchFaceActions(sk)) {
+    if (a.more && !full) continue;
     if (a.sep) {
       const d = document.createElement('div');
       d.className = 'cc71-sep';
@@ -5828,6 +5850,12 @@ function openFaceCaddy(clientX, clientY, sk) {
     if (a.danger) b.classList.add('cc71-danger');
     b.onclick = (ev) => { ev.stopPropagation(); closeFaceCaddy(); a.run(); };
     menu.appendChild(b);
+    if (selectionTipsOn() && a.tip && !full) {
+      const tip = document.createElement('div');
+      tip.className = 'face-caddy-tip';
+      tip.textContent = a.tip;
+      menu.appendChild(tip);
+    }
   }
   document.body.appendChild(menu);
   const w = menu.offsetWidth, h = menu.offsetHeight;
@@ -6668,6 +6696,78 @@ function healWeldedFaces() {
   }
 }
 
+function keepAutoDimsOnLatestPart(distMm) {
+  if (!prefs.autoDims || !appState || !appState.parts.length) return;
+  const part = appState.parts[appState.parts.length - 1];
+  const entry = partMeshes.get(part.id);
+  if (!entry) return;
+  const box = new THREE.Box3().setFromObject(entry.mesh);
+  const add = (p1, p2, offset) => {
+    placedDims.push({
+      id: 'dim_' + (nextLocalId++),
+      partId: part.id,
+      mode: 'driving',
+      p1: p1.clone(),
+      p2: p2.clone(),
+      offsetVec: offset.clone(),
+      label: fmtLenUnit(p1.distanceTo(p2)),
+    });
+  };
+  const a = new THREE.Vector3(box.min.x, box.min.y, box.min.z);
+  add(a, new THREE.Vector3(box.max.x, box.min.y, box.min.z), new THREE.Vector3(0, -12, 0));
+  add(a, new THREE.Vector3(box.min.x, box.max.y, box.min.z), new THREE.Vector3(-12, 0, 0));
+  add(a, new THREE.Vector3(box.min.x, box.min.y, box.max.z), new THREE.Vector3(0, 0, 12));
+  void distMm;
+  updateDimensionOverlays();
+}
+
+async function maybeSolidifyClosedShell() {
+  const faces = drawnSketches.filter((sk) => sk && sk.closed);
+  if (faces.length < 4 || (appState && appState.parts && appState.parts.length)) return;
+  const edgeCount = new Map();
+  const edgeKey = (a, b) => {
+    const fmt = (v) => (Math.abs(v) < 5e-4 ? 0 : v).toFixed(3);
+    const ka = [a.x, a.y, a.z].map(fmt).join(',');
+    const kb = [b.x, b.y, b.z].map(fmt).join(',');
+    return ka < kb ? ka + '|' + kb : kb + '|' + ka;
+  };
+  const loops = [];
+  for (const sk of faces) {
+    const uv = sampleSketchOutlineUV(sk) || [];
+    if (uv.length < 3) return;
+    let pts = uv.map(([u, v]) => uvToWorld(sk, u, v, 0));
+    pts = pts.filter((p, i) => i === 0 || p.distanceTo(pts[i - 1]) > 1e-4);
+    if (pts.length > 2 && pts[0].distanceTo(pts[pts.length - 1]) <= 1e-4) pts.pop();
+    if (pts.length < 3) return;
+    loops.push({ sk, pts });
+    for (let i = 0; i < pts.length; i++) {
+      const k = edgeKey(pts[i], pts[(i + 1) % pts.length]);
+      edgeCount.set(k, (edgeCount.get(k) || 0) + 1);
+    }
+  }
+  if (![...edgeCount.values()].every((n) => n === 2)) return;
+  const base = loops[0];
+  const n0 = asVec3(base.sk.normal).normalize();
+  let height = 0;
+  for (const other of loops.slice(1)) {
+    const n1 = asVec3(other.sk.normal).normalize();
+    if (Math.abs(n0.dot(n1)) < 0.98) continue;
+    const d = other.pts[0].clone().sub(base.pts[0]).dot(n0);
+    if (Math.abs(d) > Math.abs(height)) height = d;
+  }
+  if (Math.abs(height) < 0.2) return;
+  const ok = await commitSketchExtrude(base.sk, height, true, false);
+  if (!ok) return;
+  const faceIds = new Set(faces.map((f) => f.id));
+  for (let i = drawnSketches.length - 1; i >= 0; i--) {
+    const sk = drawnSketches[i];
+    if (faceIds.has(sk.id) || (!sk.closed && sk.kind === 'polyline')) drawnSketches.splice(i, 1);
+  }
+  renderDrawnSketches();
+  await commitClientScene('solid', 'Closed shell');
+  showToast('Closed shell became a solid Part');
+}
+
 function loopAlreadyFacedFor(sk, points) {
   const Ops = window.ChipCADOps;
   if (!Ops || !sk || !sk.closed) return false;
@@ -6681,13 +6781,76 @@ function weldPointToExisting(pt) {
   const Ops = window.ChipCADOps;
   if (!Ops || !pt) return pt;
   const existing = [];
+  const segs = [];
   for (const sk of drawnSketches) {
     for (const seg of sketchWorldSegments(sk)) {
       existing.push(seg.a, seg.b);
+      segs.push(seg);
+      if (seg.a && seg.b) {
+        existing.push([(seg.a[0] + seg.b[0]) / 2, (seg.a[1] + seg.b[1]) / 2, (seg.a[2] + seg.b[2]) / 2]);
+      }
     }
   }
   const snapped = Ops.snapToExisting([pt.x, pt.y, pt.z], existing);
-  return new THREE.Vector3(snapped[0], snapped[1], snapped[2]);
+  const snappedPt = new THREE.Vector3(snapped[0], snapped[1], snapped[2]);
+  if (snappedPt.distanceTo(pt) > 1e-9) return snappedPt;
+  let best = null, bestD = 0.35;
+  for (const seg of segs) {
+    const a = asVec3(seg.a), b = asVec3(seg.b);
+    const ab = b.clone().sub(a);
+    const len2 = ab.lengthSq();
+    if (len2 < 1e-12) continue;
+    let t = pt.clone().sub(a).dot(ab) / len2;
+    t = Math.max(0, Math.min(1, t));
+    const on = a.clone().addScaledVector(ab, t);
+    const d = on.distanceTo(pt);
+    if (d < bestD) { bestD = d; best = on; }
+  }
+  return best || pt;
+}
+
+function mergeCommittedPoint(pt) {
+  const p = asVec3(pt);
+  for (const sk of drawnSketches) {
+    for (const seg of sketchWorldSegments(sk)) {
+      for (const q of [seg.a, seg.b]) {
+        const v = asVec3(q);
+        if (v.distanceTo(p) <= 1e-6) return v;
+      }
+    }
+  }
+  return p;
+}
+
+function splitEdgesAtPoint(pt) {
+  const p = asVec3(pt);
+  for (const sk of drawnSketches.slice()) {
+    if (!sk || sk.closed || !Array.isArray(sk.worldPoints) || sk.worldPoints.length < 2) continue;
+    const a = asVec3(sk.worldPoints[0]);
+    const b = asVec3(sk.worldPoints[sk.worldPoints.length - 1]);
+    if (p.distanceTo(a) <= 0.05 || p.distanceTo(b) <= 0.05) continue;
+    const ab = b.clone().sub(a);
+    const len2 = ab.lengthSq();
+    if (len2 < 1e-12) continue;
+    const t = p.clone().sub(a).dot(ab) / len2;
+    if (t <= 0.02 || t >= 0.98) continue;
+    const on = a.clone().addScaledVector(ab, t);
+    if (on.distanceTo(p) > 1e-3) continue;
+    sk.worldPoints = [a, p.clone()];
+    sk.pathSegs = [{ kind: 'line', a: [a.x, a.y, a.z], b: [p.x, p.y, p.z] }];
+    const basis = linePlaneBasis(p, b);
+    drawnSketches.push({
+      id: 'sk_' + (nextLocalId++),
+      kind: 'polyline',
+      closed: false,
+      planeOrigin: p.clone(),
+      uAxis: basis.uAxis,
+      vAxis: basis.vAxis,
+      normal: basis.normal,
+      worldPoints: [p.clone(), b],
+      pathSegs: [{ kind: 'line', a: [p.x, p.y, p.z], b: [b.x, b.y, b.z] }],
+    });
+  }
 }
 
 function dropDimsAttachedTo(sketchIds, partIds, goneSegs) {
@@ -8800,7 +8963,7 @@ function refreshHighlights() {
   }
 
   for (const se of selectedEdges) {
-    const eh = buildEdgeHighlight(se.a, se.b, 0xf97316, 2.0);
+    const eh = buildEdgeHighlight(se.a, se.b, 0xdb2777, 1.15);
     if (eh) highlightGroup.add(eh);
   }
 
@@ -8815,7 +8978,7 @@ function refreshHighlights() {
     if (!already) highlightGroup.add(buildVertexMarker(hoveredSubEntity.pos, 0xfacc15, 1.0));
   } else if (hoveredSubEntity && hoveredSubEntity.kind === 'edge') {
     // CC-66/CC-72: slim, crisp hover highlight along the hovered edge
-    const eh = buildEdgeHighlight(hoveredSubEntity.a, hoveredSubEntity.b, 0xfacc15, 2.2);
+    const eh = buildEdgeHighlight(hoveredSubEntity.a, hoveredSubEntity.b, 0xf9a8d4, 0.85);
     if (eh) highlightGroup.add(eh);
   } else if (hoveredFace) {
     const alreadySelected = selFaceList.some(sf => sf.partId === hoveredFace.partId && sf.faceIndex === hoveredFace.faceIndex && sf.splitRegion === hoveredFace.splitRegion);
@@ -9456,6 +9619,7 @@ function selectSubEntityAtEvent(e) {
       renderPartsList();
       renderInspector();
       refreshHighlights();
+      openFaceCaddy(e.clientX, e.clientY, sketchHit.sketch);
       return;
     }
     selectSketchFace(sketchHit.sketch);
@@ -9556,6 +9720,7 @@ function selectSubEntityAtEvent(e) {
       selectedFace = null;
       selectedFaces = [];
       selectedEdges = [edgeRec];
+      openEdgeCaddy(e.clientX, e.clientY, edgeRec);
     }
   } else if (sub.kind === 'face') {
     selectedVertex = null;
@@ -9596,7 +9761,77 @@ function selectSubEntityAtEvent(e) {
   renderPartsList();
   renderInspector();
   refreshHighlights();
+  if (selectedVertex) openVertexCaddy(e.clientX, e.clientY, selectedVertex);
+}
 
+function openEdgeCaddy(clientX, clientY, edgeRec) {
+  closeFaceCaddy();
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu cc71-menu face-caddy edge-caddy';
+  menu.setAttribute('role', 'menu');
+  const head = document.createElement('div');
+  head.className = 'cc71-head';
+  head.textContent = 'Edge';
+  menu.appendChild(head);
+  const actions = [
+    { id: 'move', label: 'Move', tip: 'Try this: drag the edge, or type a distance.', run: () => setTool('move') },
+    { id: 'divide', label: 'Divide', tip: 'Click the edge to split it.', run: () => setTool('line') },
+    { id: 'offset', label: 'Offset', run: () => setTool('offset') },
+    { id: 'fillet', label: 'Fillet/Chamfer', run: () => setTool('fillet') },
+    { id: 'delete', label: 'Delete', danger: true, run: () => deleteCurrentSelection() },
+  ];
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = a.label;
+    b.dataset.action = a.id;
+    if (a.danger) b.classList.add('cc71-danger');
+    b.onclick = (ev) => { ev.stopPropagation(); closeFaceCaddy(); a.run(); };
+    menu.appendChild(b);
+    if (selectionTipsOn() && a.tip) {
+      const tip = document.createElement('div');
+      tip.className = 'face-caddy-tip';
+      tip.textContent = a.tip;
+      menu.appendChild(tip);
+    }
+  }
+  document.body.appendChild(menu);
+  menu.style.left = Math.max(4, clientX) + 'px';
+  menu.style.top = Math.max(4, clientY) + 'px';
+  faceCaddyEl = menu;
+  void edgeRec;
+}
+
+function openVertexCaddy(clientX, clientY, vertex) {
+  closeFaceCaddy();
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu cc71-menu face-caddy vertex-caddy';
+  const head = document.createElement('div');
+  head.className = 'cc71-head';
+  head.textContent = 'Corner';
+  menu.appendChild(head);
+  for (const a of [
+    { id: 'move', label: 'Move', tip: 'Try this: drag the corner.', run: () => setTool('move') },
+    { id: 'delete', label: 'Delete', danger: true, run: () => deleteCurrentSelection() },
+  ]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = a.label;
+    b.dataset.action = a.id;
+    b.onclick = (ev) => { ev.stopPropagation(); closeFaceCaddy(); a.run(); };
+    menu.appendChild(b);
+    if (selectionTipsOn() && a.tip) {
+      const tip = document.createElement('div');
+      tip.className = 'face-caddy-tip';
+      tip.textContent = a.tip;
+      menu.appendChild(tip);
+    }
+  }
+  document.body.appendChild(menu);
+  menu.style.left = Math.max(4, clientX) + 'px';
+  menu.style.top = Math.max(4, clientY) + 'px';
+  faceCaddyEl = menu;
+  void vertex;
 }
 
 let cc70AutoApplying = false;
@@ -10491,6 +10726,7 @@ async function applyPushPullInner() {
     lastPushPullDistance = distMm;
     if (prefs.autoDims && faceSel.face) {
       maybeAutoDimensionPushPull(faceSel, distMm);
+      keepAutoDimsOnLatestPart(distMm);
       commitClientScene('dim', 'Push/Pull dimension');
     }
     return true;
@@ -13209,6 +13445,8 @@ function applyState(state, focusPartId = null) {
   if (Array.isArray(state?.scene_meta?.guides)) {
     try { hydrateGuides(state.scene_meta.guides); } catch (_) {}
   }
+  try { renderDrawnSketches(); } catch (_) {}
+  try { rebuildScene(); } catch (_) {}
   setTimeout(() => { try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {} }, 0);
 }
 
@@ -13221,6 +13459,8 @@ function syncPrefsUi() {
   document.getElementById('toggle-axes')?.classList.toggle('active', prefs.showAxes !== false);
   document.getElementById('toggle-livedims')?.classList.toggle('active', !!prefs.showLiveDims);
   document.getElementById('toggle-autodims')?.classList.toggle('active', !!prefs.autoDims);
+  const tips = document.getElementById('pref-selection-tips');
+  if (tips) tips.checked = prefs.selectionTips !== false;
   document.getElementById('status-autodims')?.classList.toggle('active', !!prefs.autoDims);
   document.getElementById('status-livedims')?.classList.toggle('active', !!prefs.showLiveDims);
   document.getElementById('unit-mm')?.classList.toggle('active', prefs.units === 'mm');
@@ -13400,6 +13640,10 @@ function toggleAutoDims() {
 }
 document.getElementById('toggle-autodims')?.addEventListener('click', toggleAutoDims);
 document.getElementById('status-autodims')?.addEventListener('click', toggleAutoDims);
+document.getElementById('pref-selection-tips')?.addEventListener('change', (e) => {
+  prefs.selectionTips = !!e.target.checked;
+  savePrefs();
+});
 document.getElementById('btn-clear-guides')?.addEventListener('click', () => {
   constructionGuides = [];
   lastPlacedGuide = null;
@@ -16241,8 +16485,13 @@ function continueLineFrom(pt, template) {
 }
 
 async function persistLineEdge(a, b) {
-  const start = asVec3(a).clone();
-  const end = asVec3(b).clone();
+  let start = mergeCommittedPoint(weldPointToExisting(asVec3(a)));
+  let end = mergeCommittedPoint(weldPointToExisting(asVec3(b)));
+  // Split only when the committed point lies on an edge, not near an endpoint.
+  splitEdgesAtPoint(start);
+  splitEdgesAtPoint(end);
+  start = mergeCommittedPoint(start);
+  end = mergeCommittedPoint(end);
   if (start.distanceTo(end) < 0.2) return;
   const already = drawnSketches.some((sk) => {
     const pts = (sk.worldPoints || []).map(asVec3);
@@ -16276,6 +16525,7 @@ async function persistLineEdge(a, b) {
   renderDrawnSketches();
   rebuildSnapCache();
   await commitClientScene('line', 'Line');
+  await maybeSolidifyClosedShell();
   const eng = ensureInferenceEngine();
   if (eng && typeof eng.unlockAll === 'function') eng.unlockAll();
   continueLineFrom(end, sk);
