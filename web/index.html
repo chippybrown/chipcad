@@ -26,7 +26,7 @@
 </head>
 <body>
   <header class="toolbar">
-    <div class="brand" title="ChipCAD v0.1.53">
+    <div class="brand" title="ChipCAD v0.1.54">
       <img class="brand-icon" src="/apple-touch-icon.png?v=3" width="22" height="22" alt="" aria-hidden="true" draggable="false" />
       <span>ChipCAD</span>
     </div>
@@ -389,7 +389,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
         </svg>
-        <span id="ver-btn-label">v0.1.53</span>
+        <span id="ver-btn-label">v0.1.54</span>
       </button>
     </div>
   </header>
@@ -470,7 +470,7 @@
           <button id="pp-mode-cut" class="seg-btn" data-ppmode="cut" title="Cut the extrusion out of the overlapped part(s)">Cut</button>
           <button id="pp-mode-new" class="seg-btn" data-ppmode="new" title="Always create a separate new part">New Part</button>
         </div>
-        <div class="hud-row">
+        <div class="hud-row hidden" id="pp-dist-row">
           <label class="hud-label">Dist (<span class="u-lbl">mm</span>)</label>
           <input id="pp-dist" type="text" inputmode="decimal" step="any" value="0" class="hud-input" />
           <button id="pp-apply" class="btn-primary">Apply</button>
@@ -478,7 +478,7 @@
         <div id="pp-through-row" class="hud-row hidden">
           <label class="check-label"><input id="pp-through" type="checkbox" /> Through all (cut)</label>
         </div>
-        <div class="hud-row" style="font-size:11px;opacity:.75;margin-top:2px;">Drag the arrows, or type a distance in the pill • Enter to apply · Esc cancels</div>
+        <div class="hud-row" style="font-size:11px;opacity:.75;margin-top:2px;">Drag or move the mouse, then click or type a distance · Enter to apply · Esc cancels</div>
       </div>
 
       <!-- Floating Paint Bucket Swatch Popover -->
@@ -507,7 +507,7 @@
       </div>
 
       <!-- Floating Arc Sub-Mode HUD -->
-      <div id="hud-arc" class="float-hud hidden">
+      <div id="hud-arc" class="float-hud hidden" hidden>
         <div class="hud-title">
           <span>Arc Tool</span>
           <button class="hud-close" id="arc-close" title="Close (Esc)">×</button>
@@ -645,8 +645,8 @@
   <script src="/shapes-library.js?v=0.1.38-cc110"></script>
   <script src="/catalog.js?v=0.1.46-layers"></script>
   <script src="/tangent-chain.js?v=0.1.38-cc115"></script>
-  <script type="module" src="/app.js?v=0.1.53-tools2"></script>
-  <script defer src="/sketch-select.js?v=0.1.53-prune"></script>
+  <script type="module" src="/app.js?v=0.1.54-fix"></script>
+  <script defer src="/sketch-select.js?v=0.1.54-merge"></script>
   <script type="module" src="/parametric.js?v=0.1.46-pslider"></script>
   <script defer src="/text-labels.js?v=0.1.46-text"></script>
   <script type="module" src="/views.js?v=0.1.46-layers"></script>

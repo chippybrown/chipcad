@@ -631,7 +631,16 @@
     if (segSel && deleteOneSegment(segSel)) return true;
     pushUndo();
     const ids = new Set(selected.map(s => s.id));
+    const sketches = C().getDrawnSketches ? C().getDrawnSketches() : [];
+    const openSegs = [];
+    for (const id of ids) {
+      const sk = sketches.find((s) => s && s.id === id);
+      if (sk && !sk.closed && C().sketchWorldSegments) openSegs.push(...C().sketchWorldSegments(sk));
+    }
     if (C().deleteSketchesById) C().deleteSketchesById([...ids]);
+    if (openSegs.length && C().removeSketchEdgeAndMerge) {
+      for (const seg of openSegs) C().removeSketchEdgeAndMerge(seg);
+    }
     selected = [];
     hover = null;
     refresh();
@@ -662,6 +671,17 @@
     const count = closed ? pts.length : Math.max(0, pts.length - 1);
     if (count < 2 || sel.segIndex < 0 || sel.segIndex >= count) return false;
     pushUndo();
+    const a = pts[sel.segIndex];
+    const b = closed ? pts[(sel.segIndex + 1) % pts.length] : pts[sel.segIndex + 1];
+    if (a && b && C().removeSketchEdgeAndMerge) {
+      C().removeSketchEdgeAndMerge({ a: [a.x, a.y, a.z], b: [b.x, b.y, b.z], src: sk.id });
+      selected = [];
+      hover = null;
+      refresh();
+      if (C().commitSketchHistory) C().commitSketchHistory('eraser', 'Delete sketch edge');
+      if (C().showToast) C().showToast('Deleted edge');
+      return true;
+    }
     const pieces = [];
     if (closed) {
       const ordered = [];

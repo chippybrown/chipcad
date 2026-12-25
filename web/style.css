@@ -3996,11 +3996,13 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-sort-btn.desc { co
 .hud-dim-field {
   position: absolute; transform: translate(-50%, -50%);
   pointer-events: none;
-  background: transparent; padding: 0;
+  background: rgba(248, 250, 252, 0.94); padding: 1px 4px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.12);
 }
 .hud-dim-field:focus-within { pointer-events: auto; }
 .hud-dim-field input {
-  width: 64px; border: 0; border-radius: 3px;
+  width: 72px; border: 0; border-radius: 3px;
   background: transparent; color: inherit; padding: 0 2px;
   font-size: 12px; font-weight: 700; text-align: center;
 }
