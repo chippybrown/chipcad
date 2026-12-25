@@ -173,7 +173,7 @@ async function main() {
     await page.waitForTimeout(160);
   }
   counts = await modelCounts(page);
-  record('4 box has 6 faces and 12 edges, no solid yet', counts.parts === 1, JSON.stringify(counts));
+  record('4 closed shell becomes 1 Part', counts.parts === 1, JSON.stringify(counts));
   await page.screenshot({ path: ART + '/line_box_4_closed_box.png' });
 
   await page.keyboard.press(' ');

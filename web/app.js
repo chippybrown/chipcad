@@ -4536,7 +4536,7 @@ function resolveSketchExtrudeMode(sk, deltaMm, forceNew) {
   return 'auto';
 }
 
-async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough = false) {
+async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough = false, skipSceneCommit = false) {
   if (sk && sk.kind === 'split_ring') {
     const mode = resolveSketchExtrudeMode(sk, deltaMm, forceNew);
     const outer = sk.outerPoints;
@@ -4627,7 +4627,7 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
     if (ppDistInput) ppDistInput.blur();
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     if (prefs.autoDims) keepAutoDimsOnLatestPart(deltaMm);
-    await commitClientScene('push_pull', `Push/Pull ${fmtLenUnit(deltaMm)}`);
+    if (!skipSceneCommit) await commitClientScene('push_pull', `Push/Pull ${fmtLenUnit(deltaMm)}`);
   }
   return ok;
 }
@@ -5655,18 +5655,94 @@ function startDrawOnSketch(sk, tool) {
   if (statusHintEl) statusHintEl.textContent = 'Drawing on the rectangle face — click to start.';
 }
 
+function addLooseEdge(a, b) {
+  const start = asVec3(a);
+  const end = asVec3(b);
+  if (start.distanceTo(end) < 0.05) return;
+  const exists = drawnSketches.some((sk) => {
+    if (!sk || sk.closed) return false;
+    const pts = (sk.worldPoints || []).map(asVec3);
+    if (pts.length < 2) return false;
+    const p0 = pts[0], p1 = pts[pts.length - 1];
+    return (p0.distanceTo(start) < 1e-4 && p1.distanceTo(end) < 1e-4)
+      || (p0.distanceTo(end) < 1e-4 && p1.distanceTo(start) < 1e-4);
+  });
+  if (exists) return;
+  const basis = linePlaneBasis(start, end);
+  drawnSketches.push({
+    id: 'sk_' + (nextLocalId++),
+    kind: 'polyline',
+    closed: false,
+    planeOrigin: start.clone(),
+    uAxis: basis.uAxis,
+    vAxis: basis.vAxis,
+    normal: basis.normal,
+    worldPoints: [start.clone(), end.clone()],
+    pathSegs: [{ kind: 'line', a: [start.x, start.y, start.z], b: [end.x, end.y, end.z] }],
+  });
+}
+
 function deleteSketchFace(sk) {
   if (!sk) return;
+  const border = sketchWorldSegments(sk);
   const idx = drawnSketches.indexOf(sk);
   if (idx !== -1) drawnSketches.splice(idx, 1);
-  dropDimsAttachedTo(sk && sk.id ? [sk.id] : [], [], sk ? sketchWorldSegments(sk) : []);
+  for (const seg of border) addLooseEdge(seg.a, seg.b);
+  dropDimsAttachedTo(sk && sk.id ? [sk.id] : [], [], border);
   dropOrphanDims();
   if (selectedSketch === sk) selectedSketch = null;
   if (activeSketch === sk) clearActiveSketch();
   renderDrawnSketches();
   closeFaceCaddy();
-  showToast('Deleted rectangle');
+  showToast('Deleted face, kept edges');
   commitClientScene('eraser', 'Delete sketch face');
+}
+
+async function deleteSolidFace(faceRec) {
+  if (!faceRec || !faceRec.partId) return;
+  const eng = ensureInferenceEngine();
+  const part = appState?.parts.find((p) => p.id === faceRec.partId);
+  if (!part || !eng) return;
+  const remaining = [];
+  for (const face of part.faces || []) {
+    if (face.index === faceRec.faceIndex) continue;
+    const edges = eng.getFaceEdges(faceRec.partId, face.index) || [];
+    if (edges.length < 3) continue;
+    remaining.push(edges);
+  }
+  const border = eng.getFaceEdges(faceRec.partId, faceRec.faceIndex) || [];
+  await apiCall('/api/parts/' + faceRec.partId, { method: 'DELETE' });
+  for (const edges of remaining) {
+    const pts = chainEdgePoints(edges);
+    if (pts.length >= 3) {
+      const made = faceFromWorldLoop(pts.map((p) => [p.x, p.y, p.z]));
+      if (made) drawnSketches.push(made);
+    }
+  }
+  for (const edge of border) addLooseEdge(edge.a, edge.b);
+  selectedFace = null;
+  selectedFaces = [];
+  renderDrawnSketches();
+  closeFaceCaddy();
+  showToast('Deleted face, kept edges');
+  await commitClientScene('eraser', 'Delete face', true);
+}
+
+function chainEdgePoints(edges) {
+  if (!edges.length) return [];
+  const unused = edges.map((e) => ({ a: asVec3(e.a), b: asVec3(e.b) }));
+  const pts = [unused[0].a.clone(), unused[0].b.clone()];
+  unused.splice(0, 1);
+  let guard = 0;
+  while (unused.length && guard++ < 64) {
+    const tip = pts[pts.length - 1];
+    const idx = unused.findIndex((e) => e.a.distanceTo(tip) < 1e-3 || e.b.distanceTo(tip) < 1e-3);
+    if (idx < 0) break;
+    const e = unused.splice(idx, 1)[0];
+    pts.push(e.a.distanceTo(tip) < 1e-3 ? e.b.clone() : e.a.clone());
+  }
+  if (pts.length > 2 && pts[0].distanceTo(pts[pts.length - 1]) < 1e-3) pts.pop();
+  return pts;
 }
 
 async function deleteCurrentSelection() {
@@ -5760,7 +5836,7 @@ function getSolidFaceActions(partId) {
   const actions = [
     { id: 'push_pull', label: 'Push/Pull', run: () => cc71StartPushPull() },
     { id: 'offset', label: 'Offset', run: () => { if (!cc66HandleContextAction('face', 'offset')) setTool('offset'); } },
-    { id: 'delete_face', label: 'Delete Face', run: () => showToast('Delete Face keeps the border edges') },
+    { id: 'delete_face', label: 'Delete Face', run: () => deleteSolidFace(selectedFace) },
     { id: 'join', label: 'Join', run: () => cc71StartPushPull() },
     { id: 'cut', label: 'Cut', run: () => cc71StartPushPull() },
     { id: 'new_part', label: 'New Part', run: () => cc71StartPushPull() },
@@ -6158,7 +6234,7 @@ async function commitHudDims() {
     return true;
   }
   if (kind === 'line' && lineState) {
-    const prevW = lineAnchorWorld(lineState);
+    let prevW = lineAnchorWorld(lineState);
     const curW = lineCurWorld(lineState) || prevW;
     let len = prevW && curW ? prevW.distanceTo(curW) : 0;
     const lenText = hudDims.lockedText('length') || hudDims.typedText('length');
@@ -6169,8 +6245,11 @@ async function commitHudDims() {
       if (mm > 0.05) len = mm;
     }
     let dir = curW && prevW ? curW.clone().sub(prevW) : new THREE.Vector3(1, 0, 0);
-    if (dir.lengthSq() < 1e-8) dir = lineAxisDir(lineState.axisLock || lineState.curAxis) || new THREE.Vector3(1, 0, 0);
+    const lockedDir = lineAxisDir(lineState.axisLock || lineState.curAxis);
+    if (lockedDir) dir = lockedDir;
+    else if (dir.lengthSq() < 1e-8) dir = new THREE.Vector3(1, 0, 0);
     dir.normalize();
+    if (prevW) prevW = mergeCommittedPoint(weldPointToExisting(prevW.clone()));
     if (angText && hudDims.fields().find((f) => f.id === 'angle' && (f.locked || f.dirty)) && !lineState.axisLock) {
       const deg = hudParseAngle(angText);
       if (Number.isFinite(deg)) {
@@ -6457,7 +6536,14 @@ function hydrateGuides(records) {
   try { renderGuides3D(); } catch (_) {}
 }
 
-async function commitClientScene(tool, label) {
+let sceneCommitChain = Promise.resolve();
+function commitClientScene(tool, label, collapsePrevious = false) {
+  const run = sceneCommitChain.then(() => commitClientSceneNow(tool, label, collapsePrevious));
+  sceneCommitChain = run.catch(() => {});
+  return run;
+}
+
+async function commitClientSceneNow(tool, label, collapsePrevious = false) {
   const sketches = drawnSketches.map(sk => sketchPayloadLocal(sk, sk.tool || sk.kind || tool));
   const snap = currentSnapRecord();
   const snapLabel = snap && snap.label ? snap.label : '';
@@ -6473,6 +6559,7 @@ async function commitClientScene(tool, label) {
         label: label || tool || 'Edit',
         snap,
         snapLabel,
+        collapsePrevious: !!collapsePrevious,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -6756,15 +6843,26 @@ async function maybeSolidifyClosedShell() {
     if (Math.abs(d) > Math.abs(height)) height = d;
   }
   if (Math.abs(height) < 0.2) return;
-  const ok = await commitSketchExtrude(base.sk, height, true, false);
+  const ok = await commitSketchExtrude(base.sk, height, true, false, true);
   if (!ok) return;
   const faceIds = new Set(faces.map((f) => f.id));
+  const shellEdges = [];
+  for (const loop of loops) {
+    for (let i = 0; i < loop.pts.length; i++) shellEdges.push([loop.pts[i], loop.pts[(i + 1) % loop.pts.length]]);
+  }
+  const onShell = (a, b) => shellEdges.some(([p, q]) =>
+    (a.distanceTo(p) < 1e-3 && b.distanceTo(q) < 1e-3) || (a.distanceTo(q) < 1e-3 && b.distanceTo(p) < 1e-3));
   for (let i = drawnSketches.length - 1; i >= 0; i--) {
     const sk = drawnSketches[i];
-    if (faceIds.has(sk.id) || (!sk.closed && sk.kind === 'polyline')) drawnSketches.splice(i, 1);
+    if (faceIds.has(sk.id)) { drawnSketches.splice(i, 1); continue; }
+    if (sk.closed) continue;
+    const pts = (sk.worldPoints || []).map(asVec3);
+    if (pts.length >= 2 && onShell(pts[0], pts[pts.length - 1])) drawnSketches.splice(i, 1);
   }
   renderDrawnSketches();
-  await commitClientScene('solid', 'Closed shell');
+  await commitClientScene('solid', 'Closed shell', true);
+  ignoreLineCommitsUntilEscape = true;
+  lineState = null;
   showToast('Closed shell became a solid Part');
 }
 
@@ -6815,7 +6913,7 @@ function mergeCommittedPoint(pt) {
     for (const seg of sketchWorldSegments(sk)) {
       for (const q of [seg.a, seg.b]) {
         const v = asVec3(q);
-        if (v.distanceTo(p) <= 1e-6) return v;
+        if (v.distanceTo(p) <= 1e-4) return v.clone();
       }
     }
   }
@@ -16484,7 +16582,17 @@ function continueLineFrom(pt, template) {
   };
 }
 
-async function persistLineEdge(a, b) {
+let linePersistChain = Promise.resolve();
+function persistLineEdge(a, b) {
+  const run = linePersistChain.then(() => persistLineEdgeNow(a, b));
+  linePersistChain = run.catch(() => {});
+  return run;
+}
+
+let ignoreLineCommitsUntilEscape = false;
+
+async function persistLineEdgeNow(a, b) {
+  if (ignoreLineCommitsUntilEscape) return;
   let start = mergeCommittedPoint(weldPointToExisting(asVec3(a)));
   let end = mergeCommittedPoint(weldPointToExisting(asVec3(b)));
   // Split only when the committed point lies on an edge, not near an endpoint.
@@ -16534,6 +16642,7 @@ async function persistLineEdge(a, b) {
 }
 
 function endLineChain() {
+  ignoreLineCommitsUntilEscape = false;
   lineState = null;
   clearGroup(toolPreviewGroup);
   setDragReadout(null);

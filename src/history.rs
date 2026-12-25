@@ -377,7 +377,25 @@ impl AppState {
         tool: &str,
         label: &str,
     ) {
-        self.push_undo();
+        self.commit_client_scene_collapse(sketches, placed_dims, tool, label, false);
+    }
+
+    /// When `collapse_previous` is set, undo restores the snapshot from before the
+    /// previous step (used when a closed shell becomes one solid).
+    pub fn commit_client_scene_collapse(
+        &mut self,
+        sketches: Vec<SketchRecord>,
+        placed_dims: Option<Value>,
+        tool: &str,
+        label: &str,
+        collapse_previous: bool,
+    ) {
+        if collapse_previous && !self.undo_stack.is_empty() {
+            // Keep the snapshot from before the previous step so one undo
+            // removes the solid and restores the wireframe.
+        } else {
+            self.push_undo();
+        }
         self.project.sketches = sketches;
         if let Some(dims) = placed_dims.clone() {
             let mut meta = self.project.scene_meta.clone().unwrap_or_else(|| json!({}));

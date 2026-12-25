@@ -919,7 +919,8 @@ fn handle_request(
                 }
                 st.project.scene_meta = Some(meta);
             }
-            st.commit_client_scene(sketches, dims, tool, label);
+            let collapse = body.get("collapsePrevious").and_then(|v| v.as_bool()).unwrap_or(false);
+            st.commit_client_scene_collapse(sketches, dims, tool, label, collapse);
             let mut extra = serde_json::Map::new();
             if let Some(snap) = body.get("snap") {
                 extra.insert("snap".into(), snap.clone());
