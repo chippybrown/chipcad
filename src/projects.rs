@@ -404,12 +404,13 @@ pub fn safe_stem(name: &str) -> String {
 }
 
 fn valid_project_filename(f: &str) -> bool {
+    let lower = f.to_lowercase();
     !f.is_empty()
         && !f.contains('/')
         && !f.contains('\\')
         && !f.contains("..")
         && !f.contains(':')
-        && f.to_lowercase().ends_with(".json")
+        && (lower.ends_with(".chipcad.json") || lower.ends_with(".chipcad") || lower.ends_with(".json"))
 }
 
 fn modified_ms(meta: &fs::Metadata) -> u64 {
@@ -448,6 +449,7 @@ fn list_projects() -> serde_json::Value {
                 .unwrap_or_default();
             items.push((ms, serde_json::json!({
                 "filename": fname,
+                "path": ent.path().to_string_lossy(),
                 "name": stem,
                 "project_name": inner_name.0,
                 "parts": inner_name.1,

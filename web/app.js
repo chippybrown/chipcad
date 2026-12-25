@@ -3772,18 +3772,8 @@ function ensureCircleRadiusPill() {
 }
 
 function updateCircleRadiusPill() {
-  if (!circleSizingActive()) {
-    circleRadiusPillEl?.classList.add('hidden');
-    return;
-  }
-  ensureCircleRadiusPill();
-  const c = drawState.planeOrigin.clone().addScaledVector(drawState.uAxis, drawState.u0).addScaledVector(drawState.vAxis, drawState.v0);
-  const scr = projectToScreen(c);
-  if (!scr) { circleRadiusPillEl.classList.add('hidden'); return; }
-  circleRadiusPillEl.style.left = (scr.x + 16) + 'px';
-  circleRadiusPillEl.style.top = (scr.y - 12) + 'px';
-  circleRadiusPillEl.classList.remove('hidden');
-  if (document.activeElement !== circleRadiusPillInput) circleRadiusPillInput.value = fmtLen(drawState.radius);
+  // Radius and diameter stay on the dimension line. The cursor pill is not shown.
+  circleRadiusPillEl?.classList.add('hidden');
 }
 
 function rayAxisParam(e, origin, normal) {
@@ -10186,6 +10176,16 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   if (activeTool === 'select') {
     selectSubEntityAtEvent(e);
     return;
+  }
+
+  if (activeTool === 'push_pull') {
+    const sketchHit = pickSketchFaceAtEvent(e, 8);
+    const solidHit = pickFaceAtEvent(e);
+    const sketchCloser = sketchHit && (!solidHit || camera.position.distanceTo(sketchHit.point) <= camera.position.distanceTo(solidHit.point) + 0.4);
+    if (sketchCloser) {
+      startPushPullOnSketch(sketchHit.sketch);
+      return;
+    }
   }
 
   const hit = pickFaceAtEvent(e);
@@ -18619,7 +18619,7 @@ const ChipCADFiles = (() => {
     const dir = (r.ok && r.data.projects_dir) || (settings && settings.projects_dir) || '';
     const list = (r.ok && r.data.projects) || [];
     const rows = list.length ? list.map((p) => `
-      <button type="button" class="cc-proj-row${(p.filename === currentFile || (currentPath && !isAbsPath(currentFile || '') && p.filename === baseName(currentPath))) ? ' current' : ''}" data-filename="${escHtml(p.filename)}" title="Open ${escHtml(p.filename)}">
+      <button type="button" class="cc-proj-row${(p.filename === currentFile || (currentPath && !isAbsPath(currentFile || '') && p.filename === baseName(currentPath))) ? ' current' : ''}" data-filename="${escHtml(p.filename)}" data-path="${escHtml(p.path || '')}" title="Open ${escHtml(p.filename)}">
         <span class="cc-proj-icon">📦</span>
         <span class="cc-proj-main"><span class="cc-proj-name">${escHtml(p.name)}</span><span class="cc-proj-file">${escHtml(p.filename)}</span></span>
         <span class="cc-proj-meta"><span>${escHtml(fmtWhen(p.modified_ms))}</span><span>${p.parts} part${p.parts === 1 ? '' : 's'} · ${fmtSize(p.size)}</span></span>
@@ -18655,14 +18655,15 @@ const ChipCADFiles = (() => {
     });
     back.querySelector('[data-act="settings"]').onclick = () => { closeModals(); openSettings(); };
     back.querySelectorAll('.cc-proj-row').forEach((row) => {
-      row.onclick = () => openFromFolder(row.dataset.filename);
+      row.onclick = () => openFromFolder(row.dataset.filename, row.dataset.path);
     });
     const first = back.querySelector('.cc-proj-row');
     if (first) first.focus();
   }
 
-  async function openFromFolder(filename) {
-    const r = await jfetch('/api/projects/open', { method: 'POST', body: { filename } });
+  async function openFromFolder(filename, fullPath) {
+    const body = fullPath ? { path: fullPath, filename } : { filename };
+    const r = await jfetch('/api/projects/open', { method: 'POST', body });
     if (!r.ok) { showToast(r.data.error || 'Could not open project', true); return; }
     closeModals();
     if (r.data.state) applyState(r.data.state);
