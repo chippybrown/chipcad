@@ -524,7 +524,7 @@ if (!window.SketchUpInference) {
             color: SNAP_COLORS.origin.num,
             partId: null,
             screenDist: originDist,
-            faceHit: (fh0 && (!excludePartId || fh0.partId !== excludePartId)) ? fh0 : null,
+            faceHit: (fh0 && !snapPartExcluded(fh0.partId, opts)) ? fh0 : null,
           };
         }
       }
@@ -562,7 +562,7 @@ if (!window.SketchUpInference) {
       if (!rawSnap || rawSnap.kind === 'origin') {
         let bestDist = rawSnap && rawSnap.kind === 'origin' ? rawSnap.screenDist : pxTol;
         for (const ep of endpoints) {
-          if (excludePartId && ep.partId === excludePartId) continue;
+          if (snapPartExcluded(ep.partId, opts)) continue;
           const sc = projectToScreen(ep.pos);
           if (!sc) continue;
           const d = Math.hypot(sc.x - mx, sc.y - my);
@@ -584,7 +584,7 @@ if (!window.SketchUpInference) {
       if (!rawSnap) {
         let bestDist = Math.max(pxTol - 1, 11);
         for (const seg of segments) {
-          if (excludePartId && seg.partId === excludePartId) continue;
+          if (snapPartExcluded(seg.partId, opts)) continue;
           const sc = projectToScreen(seg.mid);
           if (!sc) continue;
           const d = Math.hypot(sc.x - mx, sc.y - my);
@@ -606,7 +606,7 @@ if (!window.SketchUpInference) {
       if (!rawSnap && intersections.length) {
         let bestDist = pxTol;
         for (const ix of intersections) {
-          if (excludePartId && ix.partId === excludePartId) continue;
+          if (snapPartExcluded(ix.partId, opts)) continue;
           const sc = projectToScreen(ix.pos);
           if (!sc) continue;
           const d = Math.hypot(sc.x - mx, sc.y - my);
@@ -628,7 +628,7 @@ if (!window.SketchUpInference) {
         const centerTol = opts.centerPxTol || Math.max(pxTol + 4, 17);
         let bestDist = centerTol;
         for (const c of centers) {
-          if (excludePartId && c.partId === excludePartId) continue;
+          if (snapPartExcluded(c.partId, opts)) continue;
           const sc = projectToScreen(c.pos);
           if (!sc) continue;
           const d = Math.hypot(sc.x - mx, sc.y - my);
@@ -654,7 +654,7 @@ if (!window.SketchUpInference) {
           surfacePt = rayIntersectPlane(e, planeOrigin, planeNormal);
         } else {
           const fh = pickFaceAtEvent(e);
-          if (fh && (!excludePartId || fh.partId !== excludePartId)) {
+          if (fh && !snapPartExcluded(fh.partId, opts)) {
             hitFace = fh;
             surfacePt = fh.point.clone();
           } else {
@@ -667,7 +667,7 @@ if (!window.SketchUpInference) {
         let bestSeg = null;
         let bestEdgePt = null;
         for (const seg of segments) {
-          if (excludePartId && seg.partId === excludePartId) continue;
+          if (snapPartExcluded(seg.partId, opts)) continue;
           const sd = pointToSegmentScreenDist(mx, my, seg.a, seg.b);
           if (sd.dist < bestEdgeDist) {
             bestEdgeDist = sd.dist;
@@ -764,7 +764,7 @@ if (!window.SketchUpInference) {
 
       if (!rawSnap.faceHit && !planeOrigin && rawSnap.kind !== 'ground') {
         const fh = pickFaceAtEvent(e);
-        if (fh && (!excludePartId || fh.partId !== excludePartId)) {
+        if (fh && !snapPartExcluded(fh.partId, opts)) {
           rawSnap.faceHit = fh;
         }
       }
@@ -2694,6 +2694,76 @@ function buildProceduralTexture(def) {
 
 MATERIAL_DEFS.forEach(buildProceduralTexture);
 
+function featureEdgePositions(positions, indices) {
+  if (!positions || !indices || indices.length < 3) return [];
+  const weld = new Map();
+  const remap = new Array(Math.floor(positions.length / 3));
+  for (let i = 0; i < remap.length; i++) {
+    const key = `${Math.round(positions[i * 3] * 1000)},${Math.round(positions[i * 3 + 1] * 1000)},${Math.round(positions[i * 3 + 2] * 1000)}`;
+    if (!weld.has(key)) weld.set(key, i);
+    remap[i] = weld.get(key);
+  }
+  const triCount = Math.floor(indices.length / 3);
+  const normals = [];
+  const edgeTris = new Map();
+  const normalOf = (t) => {
+    const ia = indices[t * 3], ib = indices[t * 3 + 1], ic = indices[t * 3 + 2];
+    const ax = positions[ia * 3], ay = positions[ia * 3 + 1], az = positions[ia * 3 + 2];
+    const bx = positions[ib * 3] - ax, by = positions[ib * 3 + 1] - ay, bz = positions[ib * 3 + 2] - az;
+    const cx = positions[ic * 3] - ax, cy = positions[ic * 3 + 1] - ay, cz = positions[ic * 3 + 2] - az;
+    const nx = by * cz - bz * cy, ny = bz * cx - bx * cz, nz = bx * cy - by * cx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    return [nx / len, ny / len, nz / len];
+  };
+  for (let t = 0; t < triCount; t++) {
+    normals[t] = normalOf(t);
+    const ids = [remap[indices[t * 3]], remap[indices[t * 3 + 1]], remap[indices[t * 3 + 2]]];
+    for (let e = 0; e < 3; e++) {
+      const a = ids[e], b = ids[(e + 1) % 3];
+      const key = a < b ? a + ':' + b : b + ':' + a;
+      if (!edgeTris.has(key)) edgeTris.set(key, []);
+      edgeTris.get(key).push(t);
+    }
+  }
+  const cosLimit = Math.cos(20 * Math.PI / 180);
+  const out = [];
+  for (const [key, tris] of edgeTris) {
+    let keep = tris.length === 1;
+    if (!keep) {
+      const n0 = normals[tris[0]];
+      keep = tris.slice(1).some((ti) => {
+        const n1 = normals[ti];
+        return (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]) < cosLimit;
+      });
+    }
+    if (!keep) continue;
+    const [a, b] = key.split(':').map(Number);
+    out.push(
+      positions[a * 3], positions[a * 3 + 1], positions[a * 3 + 2],
+      positions[b * 3], positions[b * 3 + 1], positions[b * 3 + 2],
+    );
+  }
+  return out;
+}
+
+function makeFeatureEdgeLines(part, meshDto) {
+  const edges = featureEdgePositions(meshDto.positions, meshDto.indices);
+  if (edges.length < 6) return null;
+  const eGeom = new THREE.BufferGeometry();
+  eGeom.setAttribute('position', new THREE.Float32BufferAttribute(edges, 3));
+  const eMat = new THREE.LineBasicMaterial({
+    color: 0x0d1117,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: true,
+    clippingPlanes: activeClippingPlanes,
+  });
+  const edgesObj = new THREE.LineSegments(eGeom, eMat);
+  edgesObj.visible = prefs.showEdges;
+  edgesObj.renderOrder = 3;
+  return edgesObj;
+}
+
 function makePartMeshWithGroups(wgGeom, part, m) {
   const baseMat = makePartMaterial(part);
   if (m && Array.isArray(m.groups) && m.groups.length > 0) {
@@ -3331,6 +3401,16 @@ function originAxisSnap(e, mx, my, planeOrigin, planeNormal, hitFace) {
   return null;
 }
 
+
+function snapPartExcluded(partId, opts) {
+  if (!partId || !opts) return false;
+  if (opts.excludePartId && partId === opts.excludePartId) return true;
+  const ids = opts.excludePartIds;
+  if (!ids) return false;
+  if (typeof ids.has === 'function') return ids.has(partId);
+  return Array.isArray(ids) && ids.includes(partId);
+}
+
 function findSnap(e, opts = {}) {
   const eng = ensureInferenceEngine();
   if (eng) return eng.snap(e, opts);
@@ -3344,7 +3424,7 @@ function findSnap(e, opts = {}) {
     let hf = null;
     if (!(opts.planeOrigin && opts.planeNormal)) {
       const fh0 = pickFaceAtEvent(e);
-      if (fh0 && (!excludePartId || fh0.partId !== excludePartId)) hf = fh0;
+      if (fh0 && !snapPartExcluded(fh0.partId, opts)) hf = fh0;
     }
     const o = originAxisSnap(e, mx, my, opts.planeOrigin, opts.planeNormal, hf);
     if (o && o.kind === 'origin') return o;
@@ -3377,7 +3457,7 @@ function findSnap(e, opts = {}) {
 
   bestDist = pxTol;
   for (const ep of snapEndpoints) {
-    if (excludePartId && ep.partId === excludePartId) continue;
+    if (snapPartExcluded(ep.partId, opts)) continue;
     const sc = projectToScreen(ep.pos);
     if (!sc) continue;
     const d = Math.hypot(sc.x - mx, sc.y - my);
@@ -3392,7 +3472,7 @@ function findSnap(e, opts = {}) {
   const centerTol = opts.centerPxTol || Math.max(pxTol + 7, 20);
   bestDist = centerTol;
   for (const fc of snapFaceCenters) {
-    if (excludePartId && fc.partId === excludePartId) continue;
+    if (snapPartExcluded(fc.partId, opts)) continue;
     const sc = projectToScreen(fc.pos);
     if (!sc) continue;
     const d = Math.hypot(sc.x - mx, sc.y - my);
@@ -3405,7 +3485,7 @@ function findSnap(e, opts = {}) {
 
   bestDist = pxTol;
   for (const seg of snapSegments) {
-    if (excludePartId && seg.partId === excludePartId) continue;
+    if (snapPartExcluded(seg.partId, opts)) continue;
     const sc = projectToScreen(seg.mid);
     if (!sc) continue;
     const d = Math.hypot(sc.x - mx, sc.y - my);
@@ -3422,7 +3502,7 @@ function findSnap(e, opts = {}) {
     surfacePt = rayIntersectPlane(e, opts.planeOrigin, opts.planeNormal);
   } else {
     const faceHit = pickFaceAtEvent(e);
-    if (faceHit && (!excludePartId || faceHit.partId !== excludePartId)) {
+    if (faceHit && !snapPartExcluded(faceHit.partId, opts)) {
       hitFace = faceHit;
       surfacePt = faceHit.point.clone();
     } else {
@@ -3435,7 +3515,7 @@ function findSnap(e, opts = {}) {
     let bestSegPt = null;
     let bestSeg = null;
     for (const seg of snapSegments) {
-      if (excludePartId && seg.partId === excludePartId) continue;
+      if (snapPartExcluded(seg.partId, opts)) continue;
       const cp = closestPointOnSegment(surfacePt, seg.a, seg.b);
       const sc = projectToScreen(cp);
       if (!sc) continue;
@@ -4216,13 +4296,12 @@ function ppBrepBuildGroup(part, deltaMm) {
   mesh.userData.ppPreviewPart = 'solid';
   mesh.userData.ppBrepPreview = true;
   group.add(mesh);
-  if (m.edges && m.edges.length >= 6 && prefs.showEdges) {
-    const eGeom = new THREE.BufferGeometry();
-    eGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
-    const eMat = new THREE.LineBasicMaterial({ color: 0x1e3a8a, transparent: true, opacity: 0.85, clippingPlanes: activeClippingPlanes });
-    const edgesObj = new THREE.LineSegments(eGeom, eMat);
-    edgesObj.userData.ppPreviewPart = 'edges';
-    group.add(edgesObj);
+  if (prefs.showEdges) {
+    const edgesObj = makeFeatureEdgeLines(part, m);
+    if (edgesObj) {
+      edgesObj.userData.ppPreviewPart = 'edges';
+      group.add(edgesObj);
+    }
   }
   return group;
 }
@@ -4615,9 +4694,12 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
   if (sk.layerId && window.ChipCADLayers && window.ChipCADLayers.noteSketchLayer) {
     window.ChipCADLayers.noteSketchLayer(sk.layerId);
   }
+  const sketchSnap = sk ? sketchPayloadLocal(sk, sk.tool || sk.kind || 'rect') : null;
+  const dimSnap = sk && sk.id ? serializePlacedDims().filter(d => d.sketchId === sk.id) : [];
   const ok = await apiCall('/api/sketch/extrude', { method: 'POST', body });
   if (ok) {
     ppBidirectional = false;
+    rememberSketchFeature(ok, sketchSnap, dimSnap, extrudeDist, body);
     if (sk && sk.id) {
       deleteSketchesById([sk.id]);
       if (selectedSketch && selectedSketch.id === sk.id) selectedSketch = null;
@@ -5846,7 +5928,12 @@ async function deleteCurrentSelection() {
   const partIds = new Set();
   if (hierGroupSel && hierGroupSel.size) for (const id of hierGroupSel) partIds.add(id);
   else if (selectedPartId && (selectedFaces.length || selectedEdges.length || selectedVertex || !selectedSketch)) {
-    if (selectedPartId && !selectedSketch) partIds.add(selectedPartId);
+    if (selectedPartId && !selectedSketch) {
+      for (const id of selectedSubtreePartIds(selectedPartId)) partIds.add(id);
+    }
+  }
+  if (hierSelectedAsmKey) {
+    for (const id of hierSubtreePartIds(hierSelectedAsmKey)) partIds.add(id);
   }
   const goneSketches = new Set();
   if (selectedSketch && selectedSketch.id) goneSketches.add(selectedSketch.id);
@@ -7563,10 +7650,10 @@ function axisConstrainMeasure(start, pt) {
 }
 
 function moveSnapIsPrecise(snap) {
-  return !!snap && ['endpoint', 'midpoint', 'face_center', 'face', 'edge', 'guide_point', 'guide'].includes(snap.kind);
+  return !!snap && ['endpoint', 'midpoint', 'center', 'face_center', 'face', 'edge', 'guide_point', 'guide'].includes(snap.kind);
 }
 
-// Axis inference captures only within about 1.5°. Shift forces the nearest axis.
+// Axis inference captures only within about 2°. Shift forces the nearest axis.
 function inferMoveAxis(basePt, targetPt, delta, force = false) {
   const Ops = window.ChipCADOps;
   if (Ops) {
@@ -7582,7 +7669,7 @@ function inferMoveAxis(basePt, targetPt, delta, force = false) {
     { key: 'z', v: new THREE.Vector3(0, 0, 1) },
   ];
   const dir = len > 1e-9 ? delta.clone().divideScalar(len) : new THREE.Vector3(1, 0, 0);
-  const limit = Math.cos((1.5 * Math.PI) / 180);
+  const limit = Math.cos((2 * Math.PI) / 180);
   let best = null;
   for (const a of axes) {
     const c = Math.abs(dir.dot(a.v));
@@ -7618,21 +7705,24 @@ const MOVE_AXIS_INFO = {
 function updateMoveFromEvent(e) {
   if (!moveState) return;
   // In Copy/Replica mode the original stays put, so it remains a valid inference target.
-  const snap = findSnap(e, moveState.copy ? {} : { excludePartId: moveState.partId });
+  const movingIds = new Set(moveState.sketchMove ? [] : selectedMovePartIds(moveState.partId));
+  const snap = findSnap(e, moveState.copy ? {} : { excludePartIds: movingIds });
   let targetPt = snap ? snap.pos.clone() : rayIntersectPlane(e, moveState.basePt, new THREE.Vector3(0, 0, 1));
   if (!targetPt) return;
   let delta = targetPt.clone().sub(moveState.basePt);
   let axisKey = null;
   let axisTag = '';
-  const lock = moveState.axisLock;
+  const engLock = ensureInferenceEngine()?.getLockState?.()?.axisLock;
+  const lock = moveState.axisLock || ((engLock === 'x' || engLock === 'y' || engLock === 'z') ? engLock : null);
   if (lock) {
-    if (lock === 'x') { delta.y = 0; delta.z = 0; }
-    else if (lock === 'y') { delta.x = 0; delta.z = 0; }
-    else { delta.x = 0; delta.y = 0; }
+    // Project the target snap onto the locked axis so the grab point aligns along that axis.
+    const axis = lock === 'x' ? new THREE.Vector3(1, 0, 0) : lock === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+    delta = axis.multiplyScalar(targetPt.clone().sub(moveState.basePt).dot(axis));
     axisKey = lock;
     axisTag = ` · ${MOVE_AXIS_INFO[lock].label} (locked)`;
   } else {
-    const precise = moveSnapIsPrecise(snap);
+    // Face/edge hover must not block the tight axis magnet. Only a point snap wins over the axis.
+    const precise = !!snap && ['endpoint', 'midpoint', 'center', 'face_center'].includes(snap.kind);
     const inferred = inferMoveAxis(moveState.basePt, targetPt, delta, !!e.shiftKey);
     if (inferred && !precise) {
       if (inferred === 'x') { delta.y = 0; delta.z = 0; }
@@ -7666,7 +7756,7 @@ function updateMoveFromEvent(e) {
     }
   }
   moveState.axisKey = axisKey;
-  moveState.alignLabel = (snap && snap.partId && snap.partId !== moveState.partId && (snap.kind === 'face' || snap.kind === 'face_center' || snap.kind === 'endpoint' || snap.kind === 'midpoint'))
+  moveState.alignLabel = (snap && snap.partId && !movingIds.has(snap.partId) && (snap.kind === 'face' || snap.kind === 'face_center' || snap.kind === 'center' || snap.kind === 'endpoint' || snap.kind === 'midpoint' || snap.kind === 'edge'))
     ? ('Aligned to ' + (snap.label || snap.kind))
     : null;
   showSnapVisual(snap, e);
@@ -7703,31 +7793,55 @@ function disposeMoveCopyPreview() {
 
 function ensureMoveCopyPreview() {
   if (moveCopyPreview || !moveState) return;
-  const entry = partMeshes.get(moveState.partId);
-  if (!entry) return;
-  const srcMat = entry.mesh.material;
-  const mats = (Array.isArray(srcMat) ? srcMat : [srcMat]).map(m => {
-    const c = m.clone();
-    c.transparent = true;
-    c.opacity = 0.6;
-    c.depthWrite = false;
-    return c;
-  });
-  const mesh = new THREE.Mesh(entry.mesh.geometry.clone(), Array.isArray(srcMat) ? mats : mats[0]);
-  mesh.renderOrder = 5;
-  toolPreviewGroup.add(mesh);
-  let edges = null;
-  if (entry.edges) {
-    edges = new THREE.LineSegments(entry.edges.geometry.clone(), new THREE.LineBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.9 }));
-    toolPreviewGroup.add(edges);
+  const copies = [];
+  for (const id of selectedMovePartIds(moveState.partId)) {
+    const entry = partMeshes.get(id);
+    if (!entry) continue;
+    const srcMat = entry.mesh.material;
+    const mats = (Array.isArray(srcMat) ? srcMat : [srcMat]).map(m => {
+      const c = m.clone();
+      c.transparent = true;
+      c.opacity = 0.6;
+      c.depthWrite = false;
+      return c;
+    });
+    const mesh = new THREE.Mesh(entry.mesh.geometry.clone(), Array.isArray(srcMat) ? mats : mats[0]);
+    mesh.renderOrder = 5;
+    toolPreviewGroup.add(mesh);
+    let edges = null;
+    if (entry.edges) {
+      edges = new THREE.LineSegments(entry.edges.geometry.clone(), new THREE.LineBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.9 }));
+      toolPreviewGroup.add(edges);
+    }
+    copies.push({ mesh, edges });
   }
-  moveCopyPreview = { mesh, edges };
+  if (copies.length) moveCopyPreview = { mesh: copies[0].mesh, edges: copies[0].edges, copies };
+}
+
+function selectedSubtreePartIds(partId) {
+  const ids = new Set();
+  const addKey = (key) => {
+    if (!key) return;
+    for (const id of hierSubtreePartIds(key)) ids.add(id);
+  };
+  if (hierSelectedAsmKey) addKey(hierSelectedAsmKey);
+  if (hierGroupSel && hierGroupSel.size && (!partId || hierGroupSel.has(partId) || hierSelectedAsmKey)) {
+    for (const id of hierGroupSel) addKey(pk(id));
+  }
+  if (partId) addKey(pk(partId));
+  if (!ids.size && partId) ids.add(partId);
+  return [...ids];
+}
+
+function selectedMovePartIds(partId) {
+  return selectedSubtreePartIds(partId);
 }
 
 function resetMovePreview() {
   if (!moveState) return;
-  const entry = partMeshes.get(moveState.partId);
-  if (entry) {
+  for (const id of selectedMovePartIds(moveState.partId)) {
+    const entry = partMeshes.get(id);
+    if (!entry) continue;
     entry.mesh.position.set(0, 0, 0);
     if (entry.edges) entry.edges.position.set(0, 0, 0);
   }
@@ -7772,12 +7886,19 @@ function renderMovePreview(basePt, delta, axisColor, axisKey = null) {
     }
     ensureMoveCopyPreview();
     if (moveCopyPreview) {
-      moveCopyPreview.mesh.position.copy(delta);
-      if (moveCopyPreview.edges) moveCopyPreview.edges.position.copy(delta);
+      const copies = moveCopyPreview.copies || [moveCopyPreview];
+      for (const copy of copies) {
+        copy.mesh.position.copy(delta);
+        if (copy.edges) copy.edges.position.copy(delta);
+      }
     }
-  } else if (entry) {
-    entry.mesh.position.copy(delta);
-    if (entry.edges) entry.edges.position.copy(delta);
+  } else {
+    for (const id of selectedMovePartIds(moveState.partId)) {
+      const moved = partMeshes.get(id);
+      if (!moved) continue;
+      moved.mesh.position.copy(delta);
+      if (moved.edges) moved.edges.position.copy(delta);
+    }
   }
   const endPt = basePt.clone().add(delta);
   // Extend axis travel line through the start point so the axis reads clearly.
@@ -7785,7 +7906,7 @@ function renderMovePreview(basePt, delta, axisColor, axisKey = null) {
     const ext = delta.clone().normalize().multiplyScalar(-Math.max(delta.length() * 0.35, 40));
     const guide = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([basePt.clone().add(ext), endPt]),
-      new THREE.LineDashedMaterial({ color: axisColor, dashSize: 6, gapSize: 4, transparent: true, opacity: 0.6, depthTest: false })
+      new THREE.LineBasicMaterial({ color: axisColor, depthTest: false })
     );
     guide.computeLineDistances();
     guide.renderOrder = 965;
@@ -7864,10 +7985,14 @@ async function commitMove(delta) {
     showToast((st.copy ? 'Copied ' : 'Moved ') + fmtLenUnit(delta.length()));
     return;
   }
-  const res = await apiCall(`/api/parts/${st.partId}/transform`, {
-    method: 'POST',
-    body: { dx: delta.x, dy: delta.y, dz: delta.z, copy: st.copy },
-  });
+  const moveIds = selectedMovePartIds(st.partId);
+  let res = null;
+  for (const id of moveIds) {
+    res = await apiCall(`/api/parts/${id}/transform`, {
+      method: 'POST',
+      body: { dx: delta.x, dy: delta.y, dz: delta.z, copy: st.copy },
+    });
+  }
   if (res) {
     if (st.copy && v014Ctrl) {
       v014Ctrl.recordMoveCopy({ partId: res.id || st.partId, dx: delta.x, dy: delta.y, dz: delta.z });
@@ -7876,7 +8001,7 @@ async function commitMove(delta) {
     const snapNote = st.alignLabel ? (' · ' + st.alignLabel) : '';
     showToast(`${st.copy ? 'Copied' : 'Moved'} ${fmtLenUnit(delta.length())}${snapNote}`);
     if (!st.copy) {
-      await propagateUpToLinks(st.partId, null);
+      for (const id of moveIds) await propagateUpToLinks(id, null);
     }
   }
 }
@@ -7927,8 +8052,9 @@ function resetRotatePreview() {
     renderDrawnSketches();
   }
   if (rotState) {
-    const entry = partMeshes.get(rotState.partId);
-    if (entry) {
+    for (const id of selectedMovePartIds(rotState.partId)) {
+      const entry = partMeshes.get(id);
+      if (!entry) continue;
       entry.mesh.position.set(0, 0, 0);
       entry.mesh.quaternion.identity();
       if (entry.edges) {
@@ -7984,9 +8110,16 @@ function applyLiveRotatePreview(partId, pivot, axis, angleDeg) {
     renderDrawnSketches();
     return;
   }
-  const entry = partMeshes.get(partId);
-  if (!entry) return;
+  const ids = selectedMovePartIds(partId);
   const q = new THREE.Quaternion().setFromAxisAngle(axis, (angleDeg * Math.PI) / 180);
+  for (const id of ids) {
+    const entry = partMeshes.get(id);
+    if (!entry) continue;
+    applyRotatePreviewEntry(entry, pivot, q);
+  }
+}
+function applyRotatePreviewEntry(entry, pivot, q) {
+  if (!entry) return;
   const offset = pivot.clone().negate().applyQuaternion(q).add(pivot);
   entry.mesh.quaternion.copy(q);
   entry.mesh.position.copy(offset);
@@ -8011,17 +8144,21 @@ async function commitRotate(angleDeg) {
     if (typeof hudDims !== 'undefined' && hudDims) hudDims.hide();
     return;
   }
-  const res = await apiCall(`/api/parts/${st.partId}/transform`, {
-    method: 'POST',
-    body: {
-      dx: 0, dy: 0, dz: 0,
-      rotate: {
-        pivot: [st.pivot.x, st.pivot.y, st.pivot.z],
-        axis: [st.axis.x, st.axis.y, st.axis.z],
-        angle_deg: angleDeg,
+  const rotateIds = selectedMovePartIds(st.partId);
+  let res = null;
+  for (const id of rotateIds) {
+    res = await apiCall(`/api/parts/${id}/transform`, {
+      method: 'POST',
+      body: {
+        dx: 0, dy: 0, dz: 0,
+        rotate: {
+          pivot: [st.pivot.x, st.pivot.y, st.pivot.z],
+          axis: [st.axis.x, st.axis.y, st.axis.z],
+          angle_deg: angleDeg,
+        },
       },
-    },
-  });
+    });
+  }
   if (res) showToast(`Rotated ${angleDeg.toFixed(1)}°`);
 }
 
@@ -9088,7 +9225,11 @@ function startInlineDimEdit(rec) {
     rec.finish = null;
     while (applying) await new Promise(r => setTimeout(r, 30));
     if (commit) {
-      let targetMm = parseLenMm(raw);
+      let inlineHandled = false;
+      if (window.ChipCADFx && window.ChipCADFx.applyInlineDimension) {
+        inlineHandled = await window.ChipCADFx.applyInlineDimension(rec, raw);
+      }
+      let targetMm = inlineHandled ? NaN : parseLenMm(raw);
       if (rec.kind === 'placed' && rec.ref?.radial) {
         const m = String(raw).trim().match(/^([rRØø]|dia|diam)?\s*(.+)$/);
         if (m) {
@@ -9311,6 +9452,9 @@ function applySketchDrivingDimension(d, targetMm) {
     if (sk.kind === 'rect') { /* handled above */ }
   }
   d.p2.copy(d.p1).add(d.p2.clone().sub(d.p1).normalize().multiplyScalar(targetMm));
+  if (sketchEditSession && d.sketchId === sketchEditSession.sketchId) {
+    liveRebuildEditedSketch();
+  }
   if (sk.kind === 'rect') {
     refreshRectSketchDims(sk);
     bindDimToSketch(d);
@@ -10967,9 +11111,9 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       const snap = findSnap(e);
       const picked = pickFaceAtEvent(e);
       const hoverSketch = pickDrawnSketchAtEvent(e) || pickSketchFaceAtEvent(e, 8)?.sketch || null;
-      const pid = (selectedPartId && picked && picked.partId === selectedPartId)
-        ? selectedPartId
-        : (snap?.partId || picked?.partId || hoverSketch?.targetPartId || null);
+      const pid = selectedPartId
+        || (hierGroupSel && hierGroupSel.size ? [...hierGroupSel][0] : null)
+        || (snap?.partId || picked?.partId || hoverSketch?.targetPartId || null);
       if (hoverSketch && !pid) {
         if (window.ChipCADSketchSelect) window.ChipCADSketchSelect.applyBox([hoverSketch.id], false);
         selectedSketch = hoverSketch;
@@ -10992,7 +11136,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
         showToast(selectedPartId ? 'Move failed: click the selected Part to start.' : 'Move failed: hover an edge, face, or part, then click.', true);
         return;
       }
-      selectedPartId = pid;
+      if (!(hierGroupSel && hierGroupSel.has(pid)) && !hierSelectedAsmKey) selectedPartId = pid;
       renderPartsList(); renderInspector();
       moveState = { partId: pid, basePt: snap.pos.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: e.ctrlKey };
       statusHintEl.textContent = 'Move: Click destination, type distance + Enter, Arrow keys lock X/Y/Z, Ctrl = Copy.';
@@ -11018,7 +11162,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
           ? new THREE.Vector3(...snap.faceHit.face.normal).normalize()
           : new THREE.Vector3(0, 0, 1));
       if (pid && !sketchTargets.length) {
-        selectedPartId = pid;
+        if (!(hierGroupSel && hierGroupSel.has(pid)) && !hierSelectedAsmKey) selectedPartId = pid;
         renderPartsList(); renderInspector();
       }
       rotState = {
@@ -11572,7 +11716,8 @@ function isoApplyFadeToEntry(entry) {
     edges.raycast = isoNoRaycast;
     if (edges.material) {
       edges.material.transparent = true;
-      edges.material.opacity = fade <= 15 ? 0.38 : (fade >= 100 ? 0.45 : 0.5);
+      edges.material.opacity = fade <= 15 ? 0.38 : 0.92;
+      edges.material.color.setHex(0x0d1117);
       edges.material.depthWrite = false;
     }
   }
@@ -11640,20 +11785,8 @@ function cc153CreatePartMesh(part) {
   const mesh = makePartMeshWithGroups(wgGeom, part, m);
   mesh.userData.partId = part.id;
   partsGroup.add(mesh);
-  let edgesObj = null;
-  if (m.edges && m.edges.length >= 6) {
-    const eGeom = new THREE.BufferGeometry();
-    eGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
-    const eMat = new THREE.LineBasicMaterial({
-      color: part.id === selectedPartId ? 0x1e3a8a : 0x334155,
-      transparent: true,
-      opacity: part.id === selectedPartId ? 0.85 : 0.45,
-      clippingPlanes: activeClippingPlanes,
-    });
-    edgesObj = new THREE.LineSegments(eGeom, eMat);
-    edgesObj.visible = prefs.showEdges;
-    partsGroup.add(edgesObj);
-  }
+  let edgesObj = makeFeatureEdgeLines(part, m);
+  if (edgesObj) partsGroup.add(edgesObj);
   const entry = { mesh, edges: edgesObj, triFaces: m.tri_faces, positions: m.positions, indices: m.indices };
   partMeshes.set(part.id, entry);
   return entry;
@@ -11830,20 +11963,8 @@ function rebuildScene() {
     mesh.userData.partId = part.id;
     partsGroup.add(mesh);
 
-    let edgesObj = null;
-    if (m.edges && m.edges.length >= 6) {
-      const eGeom = new THREE.BufferGeometry();
-      eGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
-      const eMat = new THREE.LineBasicMaterial({
-        color: part.id === selectedPartId ? 0x1e3a8a : 0x334155,
-        transparent: true,
-        opacity: part.id === selectedPartId ? 0.85 : 0.45,
-        clippingPlanes: activeClippingPlanes,
-      });
-      edgesObj = new THREE.LineSegments(eGeom, eMat);
-      edgesObj.visible = prefs.showEdges;
-      partsGroup.add(edgesObj);
-    }
+    let edgesObj = makeFeatureEdgeLines(part, m);
+    if (edgesObj) partsGroup.add(edgesObj);
 
     partMeshes.set(part.id, {
       mesh,
@@ -11941,14 +12062,19 @@ function cc71RenamePart(partId) {
 }
 
 async function cc71DuplicatePart(partId) {
-  const entry = partMeshes.get(partId);
+  const ids = selectedSubtreePartIds(partId);
   let dx = 20;
-  if (entry) {
-    const b = new THREE.Box3().setFromObject(entry.mesh);
-    if (!b.isEmpty()) dx = Math.max(5, (b.max.x - b.min.x) * 1.15);
+  const box = new THREE.Box3();
+  for (const id of ids) {
+    const entry = partMeshes.get(id);
+    if (entry) box.expandByObject(entry.mesh);
   }
-  const res = await apiCall('/api/parts/' + partId + '/transform', { method: 'POST', body: { dx, dy: 0, dz: 0, copy: true } });
-  if (res) showToast('Duplicated ' + cc71PartName(partId));
+  if (!box.isEmpty()) dx = Math.max(5, (box.max.x - box.min.x) * 1.15);
+  let res = null;
+  for (const id of ids) {
+    res = await apiCall('/api/parts/' + id + '/transform', { method: 'POST', body: { dx, dy: 0, dz: 0, copy: true } });
+  }
+  if (res) showToast('Duplicated ' + (ids.length > 1 ? ids.length + ' Subparts' : cc71PartName(partId)));
 }
 
 // CC-160: single-part eye (Hide part / Show part) and viewport right-click Hide: flip visibility in
@@ -11957,6 +12083,10 @@ async function cc71DuplicatePart(partId) {
 async function cc160ToggleSinglePartVisible(partId, forceVisible) {
   const part = appState?.parts.find(p => p.id === partId);
   if (!part) return;
+  if (hierChildren(pk(partId)).length) {
+    await hierToggleEye(pk(partId));
+    return;
+  }
   if (isoState.active) {
     // Isolate is a temporary client-only view: the eye edits the saved (pre-isolate) visibility and the
     // server copy, while the isolate view itself stays as it is (same as the old path, whose applyState
@@ -12891,6 +13021,16 @@ function hierSetParent(key, parentKey) {
   renderPartsList(); rebuildScene();
   return true;
 }
+function hierGroupSelectedParts() {
+  const ids = [...(hierGroupSel || [])];
+  if (selectedPartId && !ids.includes(selectedPartId)) ids.push(selectedPartId);
+  if (ids.length < 2) { showToast('Select two or more Parts to group', true); return; }
+  const parent = hierNewAssembly(null, 'Part ' + (hier.assemblies.length));
+  for (const id of ids) hierSetParent(pk(id), ak(parent.id));
+  hierSelectGroup(ak(parent.id));
+  showToast('Grouped ' + ids.length + ' Subparts');
+}
+
 function hierNewAssembly(parentKey = null, name = null) {
   const n = hier.assemblies.length + 1;
   const id = 'asm' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
@@ -13267,6 +13407,7 @@ function openTreeContextMenu(x, y, key) {
   if (part && isLinkedReplica(part)) addItem('Make Unique (Linked ×' + replicaCount(part) + ')', () => makePartUnique(part.id));
   addItem('New Subpart', () => hierNewAssembly(key));
   addItem('New Top-Level Part', () => hierNewAssembly(null));
+  addItem('Group into Parent Part', () => hierGroupSelectedParts());
   if (nested) addItem('Move to Top Level', () => { hierSetParent(key, null); showToast('Moved ' + hierName(key) + ' to Top Level'); });
   addItem('Isolate', () => hierIsolate(key));
   addItem('Show All', () => hierShowAll());
@@ -13365,6 +13506,10 @@ function renderPartsList() {
       hierSelectedAsmKey = null;
       if (cc124TreeMultiClick(e, part.id)) return; // CC-124: Shift/Ctrl/Cmd+click adds/toggles parts
       cc124TreeAnchor = part.id;
+      if (hierChildren(pk(part.id)).length) {
+        hierSelectGroup(pk(part.id));
+        return;
+      }
       hierGroupSel = new Set();
       selectedPartId = part.id;
       // Keep the row node alive so a double-click can open rename.
@@ -14671,15 +14816,36 @@ async function importCadFile(file) {
       }
     }
     if (lower.endsWith('.stl') || lower.endsWith('.obj')) {
-      const res = await importMeshBytes(file.name, new Uint8Array(await file.arrayBuffer()));
+      const asSolid = localStorage.getItem('chipcad.importMeshesAsSolids') !== '0';
+      const res = await apiCall('/api/import/mesh', {
+        method: 'POST',
+        body: { name: file.name, data_base64: bytesToBase64(new Uint8Array(await file.arrayBuffer())), as_solid: asSolid },
+      });
       if (res) {
         showToast(`Imported mesh "${file.name}"`);
         fitView();
       }
       return;
     }
+    if (lower.endsWith('.sc')) {
+      const res = await apiCall('/api/import/sc', {
+        method: 'POST',
+        body: { name: file.name, data_base64: bytesToBase64(new Uint8Array(await file.arrayBuffer())) },
+      });
+      if (res) {
+        showToast(`Imported ${res.ids?.length || 1} Subpart(s) from ${file.name}`);
+        fitView();
+      }
+      return;
+    }
+    if (lower.endsWith('.dxf')) {
+      const text = await file.text();
+      const res = await apiCall('/api/import/dxf', { method: 'POST', body: { name: file.name, data: text } });
+      if (res) showToast(`Imported DXF ${file.name}`);
+      return;
+    }
     if (!(lower.endsWith('.step') || lower.endsWith('.stp'))) {
-      showToast(`Unsupported file type: ${file.name}. Use .step, .stp, .3mf, .stl, .obj, .skp, or .dae.`, true);
+      showToast(`Unsupported file type: ${file.name}. Use .step, .stp, .sc, .dxf, .3mf, .stl, .obj, .skp, or .dae.`, true);
       return;
     }
   } catch (err) {
@@ -14916,6 +15082,10 @@ window.addEventListener('keydown', (e) => {
     e.stopImmediatePropagation();
     return;
   }
+  if (!hudDims.isActive() && moveState && /^[0-9.,\-"'\/+\-*/()a-zA-Z]$/.test(e.key) && !e.ctrlKey && !e.metaKey) {
+    const len = moveState.curDelta ? moveState.curDelta.length() : 0;
+    hudDims.show('move', [{ id: 'distance', label: 'Distance', text: '', value: len, x: 80, y: 80 }]);
+  }
   if (!hudDims.isActive()) return;
   if (e.key === 'Tab') {
     e.preventDefault();
@@ -14947,15 +15117,13 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   const inHud = hudDims.contains(e.target);
-  if (inHud) {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      commitHudDims();
-    }
+  if (inHud && e.key === 'Enter') {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    commitHudDims();
     return;
   }
-  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') && !hudDims.contains(e.target)) return;
   if (e.key === 'Enter') {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -16331,11 +16499,9 @@ function fcBrepBuildGroup(part) {
   const mesh = makePartMeshWithGroups(wgGeom, part, m);
   mesh.userData.fcBrepPreview = true;
   group.add(mesh);
-  if (m.edges && m.edges.length >= 6 && prefs.showEdges) {
-    const eGeom = new THREE.BufferGeometry();
-    eGeom.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
-    const edgesObj = new THREE.LineSegments(eGeom, new THREE.LineBasicMaterial({ color: 0x1e3a8a, transparent: true, opacity: 0.85, clippingPlanes: activeClippingPlanes }));
-    group.add(edgesObj);
+  if (prefs.showEdges) {
+    const edgesObj = makeFeatureEdgeLines(part, m);
+    if (edgesObj) group.add(edgesObj);
   }
   return group;
 }
@@ -16503,13 +16669,17 @@ function rebuildScaleCage() {
 }
 
 async function commitScalePart(partId, origin, factors) {
-  const ok = await apiCall('/api/parts/' + partId + '/scale', {
-    method: 'POST',
-    body: {
-      origin: [origin.x, origin.y, origin.z],
-      factors: [factors[0], factors[1], factors[2]],
-    },
-  });
+  const ids = selectedSubtreePartIds(partId);
+  let ok = null;
+  for (const id of ids) {
+    ok = await apiCall('/api/parts/' + id + '/scale', {
+      method: 'POST',
+      body: {
+        origin: [origin.x, origin.y, origin.z],
+        factors: [factors[0], factors[1], factors[2]],
+      },
+    });
+  }
   if (ok) {
     const isMirror = factors.some(f => f < 0);
     showToast(isMirror ? 'Mirrored / Flipped part' : 'Scaled (' + factors.map(f => f.toFixed(2)).join(', ') + ')');
@@ -19032,6 +19202,118 @@ window.addEventListener('keydown', (e) => {
   };
 }
 
+function rememberSketchFeature(res, sketch, dims, distance, body) {
+  if (!sketch || !res) return;
+  const partId = res.id || (res.ids && res.ids[0]);
+  if (!partId) return;
+  const part = (res.state && res.state.parts || appState?.parts || []).find(p => p.id === partId);
+  const step = part && part.steps && part.steps.length ? part.steps[part.steps.length - 1] : null;
+  const feat = {
+    partId,
+    stepId: step && step.kind === 'sketch_extrude' ? step.id : null,
+    sketch,
+    dims,
+    distance,
+    plane_origin: body.plane_origin,
+    u_axis: body.u_axis,
+    v_axis: body.v_axis,
+    normal: body.normal,
+  };
+  const meta = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
+  const list = Array.isArray(meta.sketchFeatures) ? meta.sketchFeatures.filter(f => !(f.partId === partId && f.stepId === feat.stepId)) : [];
+  list.push(feat);
+  meta.sketchFeatures = list;
+  if (appState) appState.scene_meta = meta;
+  fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) }).catch(() => {});
+}
+
+let sketchEditSession = null;
+function beginSketchFeatureEdit(partId, stepId) {
+  const feats = appState?.scene_meta?.sketchFeatures || [];
+  const feat = feats.find(f => f.partId === partId && (stepId ? f.stepId === stepId : !f.stepId))
+    || feats.find(f => f.partId === partId);
+  if (!feat || !feat.sketch) { showToast('This step has no saved sketch to edit.', true); return false; }
+  const sk = hydrateSketchRecord(feat.sketch);
+  if (!drawnSketches.some(s => s.id === sk.id)) drawnSketches.push(sk);
+  if (Array.isArray(feat.dims)) {
+    for (const d of feat.dims) {
+      if (!placedDims.some(x => x.id === d.id)) hydratePlacedDims([...(serializePlacedDims()), d]);
+    }
+  }
+  sketchEditSession = { ...feat, sketchId: sk.id };
+  selectedSketch = sk;
+  renderDrawnSketches();
+  rebuildSnapCache();
+  updateDimensionOverlays();
+  showSketchEditBar();
+  showToast('Editing sketch — change driving dimensions, then Finish');
+  return true;
+}
+function showSketchEditBar() {
+  let bar = document.getElementById('sketch-edit-bar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'sketch-edit-bar';
+    bar.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:40;display:flex;gap:8px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;box-shadow:0 8px 24px rgba(15,23,42,.16)';
+    bar.innerHTML = '<button type="button" id="sketch-edit-finish" class="tb-btn chip-btn">Finish</button><button type="button" id="sketch-edit-cancel" class="tb-btn chip-btn">Cancel</button>';
+    document.body.appendChild(bar);
+    bar.querySelector('#sketch-edit-finish').onclick = () => finishSketchFeatureEdit(true);
+    bar.querySelector('#sketch-edit-cancel').onclick = () => finishSketchFeatureEdit(false);
+  }
+  bar.hidden = false;
+}
+async function finishSketchFeatureEdit(apply) {
+  const session = sketchEditSession;
+  const bar = document.getElementById('sketch-edit-bar');
+  if (bar) bar.hidden = true;
+  sketchEditSession = null;
+  if (!session) return;
+  const sk = drawnSketches.find(s => s.id === session.sketchId);
+  if (apply && sk) {
+    const body = {
+      part_id: session.partId,
+      step_id: session.stepId,
+      shape: sk.kind === 'circle' ? 'circle' : (sk.kind === 'rect' ? 'rect' : 'polygon'),
+      plane_origin: session.plane_origin,
+      u_axis: session.u_axis,
+      v_axis: session.v_axis,
+      normal: session.normal,
+      distance: session.distance,
+    };
+    if (sk.kind === 'rect') { body.u_min = sk.uMin; body.u_max = sk.uMax; body.v_min = sk.vMin; body.v_max = sk.vMax; }
+    else if (sk.kind === 'circle') { body.u = sk.u; body.v = sk.v; body.radius = sk.radius; }
+    else body.points = sk.points || [];
+    const res = await apiCall('/api/sketch/reedit', { method: 'POST', body });
+    if (res) {
+      rememberSketchFeature({ id: session.partId, state: res }, sketchPayloadLocal(sk, sk.tool || sk.kind), serializePlacedDims().filter(d => d.sketchId === sk.id), session.distance, session);
+      showToast('Sketch updated and downstream features rebuilt');
+    }
+  }
+  if (sk) deleteSketchesById([sk.id]);
+  renderDrawnSketches();
+  updateDimensionOverlays();
+}
+async function liveRebuildEditedSketch() {
+  if (!sketchEditSession) return;
+  const sk = drawnSketches.find(s => s.id === sketchEditSession.sketchId);
+  if (!sk) return;
+  const session = sketchEditSession;
+  const body = {
+    part_id: session.partId,
+    step_id: session.stepId,
+    shape: sk.kind === 'circle' ? 'circle' : (sk.kind === 'rect' ? 'rect' : 'polygon'),
+    plane_origin: session.plane_origin,
+    u_axis: session.u_axis,
+    v_axis: session.v_axis,
+    normal: session.normal,
+    distance: session.distance,
+  };
+  if (sk.kind === 'rect') { body.u_min = sk.uMin; body.u_max = sk.uMax; body.v_min = sk.vMin; body.v_max = sk.vMax; }
+  else if (sk.kind === 'circle') { body.u = sk.u; body.v = sk.v; body.radius = sk.radius; }
+  else body.points = sk.points || [];
+  await apiCall('/api/sketch/reedit', { method: 'POST', body });
+}
+
 window.ChipCAD = {
   applyState: (st) => applyState(st),
   reloadPlacedDims: () => { if (Array.isArray(appState?.scene_meta?.placedDims)) hydratePlacedDims(appState.scene_meta.placedDims); },
@@ -19041,6 +19323,9 @@ window.ChipCAD = {
   renderInspector: () => renderInspector(),
   THREE,
   importCadFile,
+  beginSketchFeatureEdit,
+  liveRebuildEditedSketch,
+  isSketchFeatureEdit: () => !!sketchEditSession,
   scene,
   camera,
   controls,
@@ -19729,16 +20014,19 @@ const ChipCADFiles = (() => {
     const r = await jfetch('/api/projects');
     const dir = (r.ok && r.data.projects_dir) || (settings && settings.projects_dir) || '';
     const list = (r.ok && r.data.projects) || [];
-    const rows = list.length ? list.map((p) => `
-      <button type="button" class="cc-proj-row${(p.filename === currentFile || (currentPath && !isAbsPath(currentFile || '') && p.filename === baseName(currentPath))) ? ' current' : ''}" data-filename="${escHtml(p.filename)}" data-path="${escHtml(p.path || '')}" title="Open ${escHtml(p.filename)}">
-        <span class="cc-proj-icon">📦</span>
+    const rows = list.length ? `<div class="cc-proj-grid">${list.map((p) => `
+      <button type="button" class="cc-proj-card cc-proj-row${(p.filename === currentFile || (currentPath && !isAbsPath(currentFile || '') && p.filename === baseName(currentPath))) ? ' current' : ''}" data-filename="${escHtml(p.filename)}" data-path="${escHtml(p.path || '')}" title="Open ${escHtml(p.filename)}">
+        ${p.thumbnail ? `<img class="cc-proj-thumb" alt="" src="${escHtml(p.thumbnail)}" />` : `<span class="cc-proj-thumb cc-proj-thumb-fallback">${escHtml((p.name || 'Part').slice(0, 1))}</span>`}
         <span class="cc-proj-main"><span class="cc-proj-name">${escHtml(p.name)}</span><span class="cc-proj-file">${escHtml(p.filename)}</span></span>
-        <span class="cc-proj-meta"><span>${escHtml(fmtWhen(p.modified_ms))}</span><span>${p.parts} part${p.parts === 1 ? '' : 's'} · ${fmtSize(p.size)}</span></span>
-      </button>`).join('')
+        <span class="cc-proj-meta"><span>${escHtml(fmtWhen(p.modified_ms))}</span><span>${p.parts} part${p.parts === 1 ? '' : 's'}</span></span>
+      </button>`).join('')}</div>`
       : '<div class="cc-proj-empty">No saved projects in this folder yet.<br>Use <b>Save</b> (Ctrl+S) to save the current project here.</div>';
     const back = makeModal('cc-open-modal', `
       <div class="cc-modal-head"><span class="cc-modal-title">Open Project</span><button type="button" class="cc-modal-x" title="Close (Esc)">✕</button></div>
-      <div class="cc-modal-dir" title="${escHtml(dir)}">Projects Folder: <b>${escHtml(dir)}</b> <button type="button" class="cc-link-btn" data-act="settings">Change…</button></div>
+      <div class="cc-open-pathbar">
+        <input id="cc-open-dir" class="sp-path-input" type="text" spellcheck="false" value="${escHtml(dir)}" title="Projects folder" />
+        <button type="button" class="tb-btn chip-btn" data-act="browsepc">Browse…</button>
+      </div>
       <div class="cc-proj-list">${rows}</div>
       <label class="cc-field-label" for="cc-open-path">Open a project by full path</label>
       <input id="cc-open-path" class="sp-path-input" type="text" spellcheck="false" autocomplete="off" placeholder="C:\\Users\\you\\Documents\\cabinet.chipcad.json" />
@@ -19827,7 +20115,20 @@ const ChipCADFiles = (() => {
     return jfetch('/api/projects/save', { method: 'POST', body });
   }
 
+  async function captureProjectThumbnail() {
+    try {
+      const canvas = renderer && renderer.domElement;
+      if (!canvas || !canvas.toDataURL) return;
+      const thumbnail = canvas.toDataURL('image/jpeg', 0.62);
+      const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
+      cur.thumbnail = thumbnail;
+      if (appState) appState.scene_meta = cur;
+      await fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) });
+    } catch (_) {}
+  }
+
   async function saveProject(saveAs) {
+    await captureProjectThumbnail();
     await loadSettings();
     // CC-131: Save As (and the first Save of an unsaved project) opens the standard OS Save As dialog so it can go anywhere on the PC.
     if (saveAs || !currentFile) {
@@ -20491,6 +20792,7 @@ import('./labels.js?v=0.1.41-labels2').catch(err => console.error('Failed to loa
       }
     } catch (_) {}
     window.cc91SyncUnitsUi();
+    window.applyUiScale?.(0.75);
     hideResetConfirm();
     showToast('Settings reset to factory defaults');
   });

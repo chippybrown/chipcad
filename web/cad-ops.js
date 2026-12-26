@@ -4,7 +4,7 @@
 (function (root) {
   'use strict';
 
-  const AXIS_SNAP_DEG = 1.5;
+  const AXIS_SNAP_DEG = 2;
   const AXIS_SNAP_COS = Math.cos((AXIS_SNAP_DEG * Math.PI) / 180);
   const WELD_TOL_MM = 0.35;
   const ZERO_LEN_MM = 0.2;

@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const Ops = require('../web/cad-ops.js');
 
 describe('axis inference snap tolerance', () => {
-  it('captures only within about 1.5 degrees of an axis', () => {
-    const on = Ops.inferAxisFromDelta([100, 1.5, 0]);
+  it('captures only within about 2 degrees of an axis', () => {
+    const on = Ops.inferAxisFromDelta([100, 2.5, 0]); // ~1.4 degrees
     const off = Ops.inferAxisFromDelta([100, 8, 0]);
     const far = Ops.inferAxisFromDelta([100, 25, 0]); // ~14 degrees, the old sticky cone
     assert.equal(on, 'x');

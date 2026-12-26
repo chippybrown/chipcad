@@ -301,6 +301,18 @@
           triggerEditForRow(live(), n);
         }
       });
+      row.addEventListener('dblclick', (e) => {
+        const n = parseInt(row.dataset.histN, 10);
+        const p = live();
+        if (!p || !Number.isFinite(n)) return;
+        const step = n > 1 ? (p.steps || [])[n - 2] : null;
+        const sketchy = n === 1 ? (p.base?.kind === 'box' || p.base?.kind === 'cylinder' || p.base?.kind === 'sketch_extrude') : step?.kind === 'sketch_extrude';
+        if (sketchy && window.ChipCAD?.beginSketchFeatureEdit) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.ChipCAD.beginSketchFeatureEdit(p.id, step && step.kind === 'sketch_extrude' ? step.id : null);
+        }
+      });
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -649,6 +661,21 @@
       };
     }
     menu.appendChild(editBtn);
+
+    const sketchBtn = document.createElement('button');
+    sketchBtn.type = 'button';
+    sketchBtn.className = 'hist-ctx-edit-sketch';
+    sketchBtn.setAttribute('role', 'menuitem');
+    sketchBtn.innerHTML = '<span>Edit Sketch</span>';
+    sketchBtn.onclick = (e) => {
+      e.stopPropagation();
+      closeHistContextMenu();
+      const step = n > 1 ? (part.steps || [])[n - 2] : null;
+      if (window.ChipCAD && window.ChipCAD.beginSketchFeatureEdit) {
+        window.ChipCAD.beginSketchFeatureEdit(part.id, step && step.kind === 'sketch_extrude' ? step.id : null);
+      }
+    };
+    menu.appendChild(sketchBtn);
 
     const sep = document.createElement('div');
     sep.className = 'hist-ctx-sep';

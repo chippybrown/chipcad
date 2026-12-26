@@ -1,4 +1,6 @@
 :root {
+  /* 0.75 makes the old chrome size the new compact 100%. Canvas stays unscaled. */
+  --ui-scale: 0.75;
   --bg: #f1f5f9;
   --panel: #ffffff;
   --panel-alt: #f8fafc;
@@ -3996,18 +3998,19 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-sort-btn.desc { co
 .hud-dim-field {
   position: absolute; transform: translate(-50%, -50%);
   pointer-events: none;
-  background: rgba(248, 250, 252, 0.94); padding: 1px 4px;
-  border-radius: 3px;
-  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.12);
+  background: #0f172a; color: #f8fafc; padding: 2px 6px;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.35);
 }
 .hud-dim-field:focus-within { pointer-events: auto; }
 .hud-dim-field input {
   width: 72px; border: 0; border-radius: 3px;
-  background: transparent; color: inherit; padding: 0 2px;
+  background: transparent; color: #f8fafc; padding: 0 2px;
   font-size: 12px; font-weight: 700; text-align: center;
+  caret-color: #f8fafc;
 }
-.hud-dim-field.active input { outline: 2px solid #38bdf8; }
-.hud-dim-field.locked input { outline: 2px solid #f59e0b; background: #422006; }
+.hud-dim-field.active input { outline: 2px solid #38bdf8; color: #f8fafc; background: #0f172a; }
+.hud-dim-field.locked input { outline: 2px solid #f59e0b; background: #422006; color: #fef3c7; }
 .hud-dim-lock { color: #fbbf24; font-size: 10px; }
 #status-autodims { margin-left: 8px; }
 .face-caddy { min-width: 176px; }
@@ -4057,6 +4060,26 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-sort-btn.desc { co
 .refimg-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .refimg-eye, .refimg-lock { border: none; background: transparent; cursor: pointer; color: var(--muted, #64748b); font-size: 11px; }
 .refimg-row-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; align-items: center; }
+
+/* Compact chrome. Do not zoom body, #viewport, or the WebGL canvas. */
+header.toolbar,
+#cad-pinned-bar,
+#cad-top-ribbon,
+#cad-left-dock,
+.sidebar,
+.nav-widget,
+.settings-popover,
+.settings-wrap,
+.cc-modal-backdrop,
+#fx-drawer,
+#cam-panel,
+.ctx-menu {
+  zoom: var(--ui-scale, 0.75);
+}
+#viewport,
+#viewport > canvas {
+  zoom: 1;
+}
 .refimg-row-tools label { display: flex; align-items: center; gap: 4px; width: 100%; color: var(--muted, #64748b); }
 .refimg-row-tools input[type="range"] { flex: 1; }
 .refimg-layer { display: flex; align-items: center; gap: 6px; margin-top: 5px; color: var(--muted, #64748b); }

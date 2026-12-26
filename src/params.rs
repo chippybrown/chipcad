@@ -1,5 +1,74 @@
 use std::collections::HashMap;
 
+/// Parse `name = expr` typed on a dimension. Returns the new name and the expression.
+pub fn parse_inline_assignment(input: &str) -> Option<(String, String)> {
+    let s = input.trim();
+    let (name, expr) = s.split_once('=')?;
+    let name = name.trim();
+    let expr = expr.trim();
+    if name.is_empty() || expr.is_empty() {
+        return None;
+    }
+    if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+        return None;
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((name.to_string(), expr.to_string()))
+}
+
+/// Rewrite identifier `from` to `to` inside an expression without touching longer names.
+pub fn rename_in_expr(expr: &str, from: &str, to: &str) -> String {
+    if from.is_empty() || from == to {
+        return expr.to_string();
+    }
+    let chars: Vec<char> = expr.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let ident: String = chars[start..i].iter().collect();
+            if ident == from {
+                out.push_str(to);
+            } else {
+                out.push_str(&ident);
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Named parameters sort above auto-numbered `d1`, `d2`, ...
+pub fn sort_parameters_named_first(names: &[String]) -> Vec<String> {
+    let mut named = Vec::new();
+    let mut auto = Vec::new();
+    for n in names {
+        if is_auto_dim_name(n) {
+            auto.push(n.clone());
+        } else {
+            named.push(n.clone());
+        }
+    }
+    named.sort();
+    auto.sort_by_key(|n| n[1..].parse::<u32>().unwrap_or(u32::MAX));
+    named.extend(auto);
+    named
+}
+
+fn is_auto_dim_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() >= 2 && (b[0] == b'd' || b[0] == b'D') && b[1..].iter().all(|c| c.is_ascii_digit())
+}
+
 /// Evaluate a parametric length/numeric expression in millimeters.
 /// Supports +, -, *, /, ^, parentheses, functions (min, max, abs, sqrt, sin, cos, tan, round, floor, ceil),
 /// constants (pi), unit suffixes (mm, cm, m, in, ", ft, '), and named variables (already in mm).
@@ -438,6 +507,21 @@ fn eval_fn(name: &str, args: &[f64]) -> Result<f64, String> {
 mod tests {
     use super::*;
     use crate::model::{AppState, Project};
+
+    #[test]
+    fn inline_assignment_and_rename_and_sort() {
+        let (name, expr) = parse_inline_assignment("height = 36\"").unwrap();
+        assert_eq!(name, "height");
+        assert_eq!(expr, "36\"");
+        let mut vars = HashMap::new();
+        vars.insert("height".into(), eval_expr(&expr, &HashMap::new()).unwrap());
+        let v = eval_expr("height + 6\"", &vars).unwrap();
+        assert!((v - (36.0 + 6.0) * 25.4).abs() < 1e-6);
+        assert_eq!(rename_in_expr("hieght + 6\"", "hieght", "height"), "height + 6\"");
+        assert_eq!(rename_in_expr("height2 + height", "height", "tall"), "height2 + tall");
+        let sorted = sort_parameters_named_first(&["d2".into(), "width".into(), "d1".into(), "ply".into()]);
+        assert_eq!(sorted, vec!["ply", "width", "d1", "d2"]);
+    }
 
     fn legacy_project_json() -> &'static str {
         r#"{
