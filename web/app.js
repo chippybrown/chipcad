@@ -1323,6 +1323,11 @@ function showToast(msg, isError = false) {
   toastTimer = setTimeout(() => toastEl.classList.add('hidden'), isError ? 4500 : 2600);
 }
 
+function clearToast() {
+  clearTimeout(toastTimer);
+  if (toastEl) toastEl.classList.add('hidden');
+}
+
 
 // ---- Three.js Scene (Z-up CAD space) ----
 const scene = new THREE.Scene();
@@ -4620,6 +4625,7 @@ async function commitSketchExtrude(sk, deltaMm, forceNew = false, forceThrough =
     clearActiveSketch();
     hideHuds();
     hidePpDistPill();
+    hidePushPullReadout();
     const after = appState ? appState.parts.length : 0;
     let verb;
     if (mode === 'new' || (mode === 'auto' && after > before)) verb = 'New part';
@@ -5053,7 +5059,7 @@ function ppApplyDeltaToPreview(drag, e, labelPrefix) {
     ppDragBadge.style.left = (e.clientX + 14) + 'px';
     ppDragBadge.style.top = (e.clientY - 26) + 'px';
   }
-  ppDragBadge.style.display = 'block';
+  ppDragBadge.style.display = 'none';
   updatePushPullGizmo();
 }
 
@@ -5110,6 +5116,9 @@ async function ppCommitDrag(drag) {
   controls.enabled = true;
   clearPpPreview();
   ppClearUpToVisual();
+  hidePushPullReadout();
+  ppSuppressNextClick = true;
+  setTimeout(() => { ppSuppressNextClick = false; }, 180);
   if (Math.abs(drag.deltaMm) < 0.01 && !(drag.isSketch && ppThroughInput.checked)) {
     applyLiveMeshStretch(drag.stretch, drag.normal, 0);
     selectedFace = null;
@@ -5158,6 +5167,7 @@ async function ppCommitDrag(drag) {
     ppBidirectional = false;
     selectedFace = null;
     hideHuds();
+    hidePushPullReadout();
     showToast(biApplied
       ? 'Push / Pull symmetric ±' + Math.abs(dispVal).toFixed(prefs.units === 'in' ? 3 : 1) + ' ' + prefs.units
       : 'Push / Pull ' + (drag.deltaMm >= 0 ? '+' : '') + dispStr + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : ''));
@@ -6161,7 +6171,21 @@ function liveDimAnchor(p1, p2, offsetVec) {
 
 function drawLiveDim(p1, p2, offsetVec) {
   syncDimContrastColors();
-  addCadDimension(liveDrawDimGroup, p1, p2, offsetVec, false, false);
+  const span = p1.distanceTo(p2);
+  if (span < 1e-6) return;
+  const off = offsetVec && offsetVec.lengthSq() > 1e-8 ? offsetVec.clone() : new THREE.Vector3();
+  const a = p1.clone().add(off);
+  const b = p2.clone().add(off);
+  const color = DIM_COLOR;
+  const mat = new THREE.LineBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true, opacity: 1 });
+  liveDrawDimGroup.add(dimLine(a, b, mat));
+  const dir = b.clone().sub(a).normalize();
+  let side = off.lengthSq() > 1e-8 ? off.clone().normalize() : new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 0, 1));
+  if (side.lengthSq() < 1e-8) side = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(1, 0, 0));
+  side.normalize();
+  const cap = Math.max(dimWorldPerPx(a.clone().add(b).multiplyScalar(0.5)) * 7, 0.8);
+  liveDrawDimGroup.add(dimLine(a.clone().addScaledVector(side, -cap), a.clone().addScaledVector(side, cap), mat));
+  liveDrawDimGroup.add(dimLine(b.clone().addScaledVector(side, -cap), b.clone().addScaledVector(side, cap), mat));
 }
 
 function syncHudDimsFromLive() {
@@ -6191,14 +6215,12 @@ function syncHudDimsFromLive() {
     const c = uvToWorld(drawState, drawState.u0, drawState.v0, 0);
     const edge = uvToWorld(drawState, drawState.u0 + r, drawState.v0, 0);
     const radial = edge.clone().sub(c);
-    const inPlanePerp = new THREE.Vector3().crossVectors(asVec3(drawState.normal), radial);
-    if (inPlanePerp.lengthSq() < 1e-8) inPlanePerp.copy(asVec3(drawState.vAxis));
-    inPlanePerp.normalize().multiplyScalar(Math.max(6, r * 0.08));
-    if (r > 0.2) drawLiveDim(c, edge, inPlanePerp);
     const mid = c.clone().add(edge).multiplyScalar(0.5);
-    const rAt = liveDimAnchor(c, edge, inPlanePerp);
-    const dWorld = mid.clone().addScaledVector(radial.clone().normalize(), Math.max(4, r * 0.12));
-    const dAt = liveDimAnchor(dWorld, dWorld.clone().add(inPlanePerp), inPlanePerp);
+    const labelOff = radial.lengthSq() > 1e-8
+      ? new THREE.Vector3().crossVectors(asVec3(drawState.normal), radial).normalize().multiplyScalar(Math.max(8, r * 0.18))
+      : asVec3(drawState.vAxis).multiplyScalar(8);
+    const rAt = liveDimAnchor(c, edge, labelOff);
+    const dAt = liveDimAnchor(mid, edge, labelOff.clone().multiplyScalar(1.6));
     hudDims.show('circle', [
       { id: 'radius', label: 'R', text: hudDims.lockedText('radius') || ('R ' + fmtLen(r)), value: r, x: rAt.x, y: rAt.y },
       { id: 'diameter', label: 'Ø', text: hudDims.lockedText('diameter') || ('Ø ' + fmtLen(r * 2)), value: r * 2, x: dAt.x, y: dAt.y },
@@ -7511,6 +7533,10 @@ function finalizeSketch(sk) {
   showSnapVisual(null);
   activeSketch = null;
   selectedSketch = sk;
+  clearGroup(toolPreviewGroup);
+  clearGroup(sketchGroup);
+  clearLiveDrawDims();
+  if (typeof hudDims !== 'undefined' && hudDims) hudDims.hide();
   renderDrawnSketches();
   renderer.render(scene, camera);
   selectedFace = null;
@@ -7649,6 +7675,7 @@ function updateMoveFromEvent(e) {
   const copyTag = moveState.copy ? ' · + Copy / Replica' : '';
   void copyTag;
   setDragReadout(null);
+  clearLiveDrawDims();
   const moveDir = delta.lengthSq() > 1e-8 ? delta.clone().normalize() : new THREE.Vector3(1, 0, 0);
   const moveOff = defaultPerpOffset(moveDir, 12);
   if (delta.length() > 0.2) drawLiveDim(moveState.basePt, moveState.basePt.clone().add(delta), moveOff);
@@ -7895,6 +7922,10 @@ function buildProtractorVisual(pivot, axis, radius, refArm, angleDeg) {
 }
 
 function resetRotatePreview() {
+  if (rotState && rotState.sketchSnaps) {
+    for (const snap of rotState.sketchSnaps) restoreSketchRotateSnapshot(snap);
+    renderDrawnSketches();
+  }
   if (rotState) {
     const entry = partMeshes.get(rotState.partId);
     if (entry) {
@@ -7910,7 +7941,49 @@ function resetRotatePreview() {
   setDragReadout(null);
 }
 
+function rotatePointAround(pt, pivot, axis, angleDeg) {
+  const q = new THREE.Quaternion().setFromAxisAngle(axis, (angleDeg * Math.PI) / 180);
+  return asVec3(pt).sub(pivot).applyQuaternion(q).add(pivot);
+}
+
+function snapshotSketchForRotate(sk) {
+  return {
+    id: sk.id,
+    planeOrigin: asVec3(sk.planeOrigin),
+    uAxis: asVec3(sk.uAxis),
+    vAxis: asVec3(sk.vAxis),
+    normal: asVec3(sk.normal),
+    worldPoints: Array.isArray(sk.worldPoints) ? sk.worldPoints.map(asVec3) : null,
+  };
+}
+
+function restoreSketchRotateSnapshot(snap) {
+  const sk = drawnSketches.find((s) => s && s.id === snap.id);
+  if (!sk) return;
+  sk.planeOrigin = snap.planeOrigin.clone();
+  sk.uAxis = snap.uAxis.clone();
+  sk.vAxis = snap.vAxis.clone();
+  sk.normal = snap.normal.clone();
+  if (snap.worldPoints) sk.worldPoints = snap.worldPoints.map((p) => p.clone());
+}
+
+function rotateSketchFromSnapshot(snap, pivot, axis, angleDeg) {
+  const sk = drawnSketches.find((s) => s && s.id === snap.id);
+  if (!sk) return;
+  const q = new THREE.Quaternion().setFromAxisAngle(axis, (angleDeg * Math.PI) / 180);
+  sk.planeOrigin = rotatePointAround(snap.planeOrigin, pivot, axis, angleDeg);
+  sk.uAxis = snap.uAxis.clone().applyQuaternion(q).normalize();
+  sk.vAxis = snap.vAxis.clone().applyQuaternion(q).normalize();
+  sk.normal = snap.normal.clone().applyQuaternion(q).normalize();
+  if (snap.worldPoints) sk.worldPoints = snap.worldPoints.map((p) => rotatePointAround(p, pivot, axis, angleDeg));
+}
+
 function applyLiveRotatePreview(partId, pivot, axis, angleDeg) {
+  if (rotState && rotState.sketchSnaps) {
+    for (const snap of rotState.sketchSnaps) rotateSketchFromSnapshot(snap, pivot, axis, angleDeg);
+    renderDrawnSketches();
+    return;
+  }
   const entry = partMeshes.get(partId);
   if (!entry) return;
   const q = new THREE.Quaternion().setFromAxisAngle(axis, (angleDeg * Math.PI) / 180);
@@ -7929,6 +8002,15 @@ async function commitRotate(angleDeg) {
   resetRotatePreview();
   rotState = null;
   if (Math.abs(angleDeg) < 0.01) return;
+  if (st.sketchSnaps && st.sketchSnaps.length) {
+    for (const snap of st.sketchSnaps) rotateSketchFromSnapshot(snap, st.pivot, st.axis, angleDeg);
+    renderDrawnSketches();
+    rebuildSnapCache();
+    commitClientScene('rotate', 'Rotate sketch');
+    showToast(`Rotated ${angleDeg.toFixed(1)}°`);
+    if (typeof hudDims !== 'undefined' && hudDims) hudDims.hide();
+    return;
+  }
   const res = await apiCall(`/api/parts/${st.partId}/transform`, {
     method: 'POST',
     body: {
@@ -9743,6 +9825,7 @@ function circleShowReadout(e) {
 }
 function circleRenderSizing() {
   if (!circleSizingActive()) return;
+  clearGroup(toolPreviewGroup);
   renderSketchShape({
     kind: 'circle',
     planeOrigin: drawState.planeOrigin, uAxis: drawState.uAxis, vAxis: drawState.vAxis, normal: drawState.normal,
@@ -9750,10 +9833,12 @@ function circleRenderSizing() {
   });
   const c = uvToWorld(drawState, drawState.u0, drawState.v0, 0.16);
   const edge = uvToWorld(drawState, drawState.u0 + drawState.radius, drawState.v0, 0.16);
-  toolPreviewGroup.add(new THREE.Line(
+  const radiusLine = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([c, edge]),
     new THREE.LineBasicMaterial({ color: 0x0ea5e9, depthTest: false }),
-  ));
+  );
+  radiusLine.name = 'circle-radius-guide';
+  toolPreviewGroup.add(radiusLine);
 }
 function circleSetRadius(r) {
   drawState.radius = Math.max(circleMinRadiusMm(), Math.round(r * 1e6) / 1e6);
@@ -10052,6 +10137,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       );
       toolPreviewGroup.add(ln);
       setDragReadout(null);
+      clearLiveDrawDims();
       const tDir = ac.pt.clone().sub(tapeState.startPt);
       const tOff = defaultPerpOffset(tDir.lengthSq() > 1e-8 ? tDir.normalize() : new THREE.Vector3(1, 0, 0), 14);
       if (d > 0.2) drawLiveDim(tapeState.startPt, ac.pt, tOff);
@@ -10917,14 +11003,31 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   if (activeTool === 'rotate') {
     if (!rotState) {
       const snap = findSnap(e);
+      const sketchHit = pickDrawnSketchAtEvent(e) || pickSketchFaceAtEvent(e, 8)?.sketch || null;
+      const selectedSketches = (window.ChipCADSketchSelect && window.ChipCADSketchSelect.getSelection)
+        ? window.ChipCADSketchSelect.getSelection().map((s) => drawnSketches.find((sk) => sk && sk.id === s.id)).filter(Boolean)
+        : [];
+      const sketchTargets = selectedSketches.length ? selectedSketches : (sketchHit ? [sketchHit] : []);
       const pid = snap?.partId || pickFaceAtEvent(e)?.partId || selectedPartId;
-      if (!pid || !snap) { showToast('Click a pivot point on a part'); return; }
-      selectedPartId = pid;
-      renderPartsList(); renderInspector();
-      const axis = snap.faceHit?.face?.normal
-        ? new THREE.Vector3(...snap.faceHit.face.normal).normalize()
-        : new THREE.Vector3(0, 0, 1);
-      rotState = { phase: 'arm', partId: pid, pivot: snap.pos.clone(), axis, refArm: null, angleDeg: 0 };
+      if ((!pid && !sketchTargets.length) || !snap) { showToast('Click a pivot point on a part or sketch'); return; }
+      const axis = sketchTargets.length
+        ? asVec3(sketchTargets[0].normal || [0, 0, 1]).normalize()
+        : (snap.faceHit?.face?.normal
+          ? new THREE.Vector3(...snap.faceHit.face.normal).normalize()
+          : new THREE.Vector3(0, 0, 1));
+      if (pid && !sketchTargets.length) {
+        selectedPartId = pid;
+        renderPartsList(); renderInspector();
+      }
+      rotState = {
+        phase: 'arm',
+        partId: sketchTargets.length ? null : pid,
+        sketchSnaps: sketchTargets.length ? sketchTargets.map(snapshotSketchForRotate) : null,
+        pivot: snap.pos.clone(),
+        axis,
+        refArm: null,
+        angleDeg: 0,
+      };
       statusHintEl.textContent = 'Rotate: Click to set reference arm direction.';
     } else if (rotState.phase === 'arm') {
       const pt = rayIntersectPlane(e, rotState.pivot, rotState.axis);
@@ -11210,6 +11313,15 @@ function normalLabel(n) {
 }
 
 // ---- Floating HUDs ----
+function hidePushPullReadout() {
+  ppDragBadge.style.display = 'none';
+  hidePpDistPill();
+  if (typeof hudDims !== 'undefined' && hudDims && hudDims.kind && hudDims.kind() === 'extrude') hudDims.hide();
+  clearLiveDrawDims();
+  closeFaceCaddy();
+  if (typeof closePartContextMenu === 'function') closePartContextMenu();
+}
+
 function hideHuds() {
   hudPushPull.classList.add('hidden');
   if (activeTool !== 'paint') hudPaint.classList.add('hidden');
@@ -14178,6 +14290,7 @@ function cancelActiveToolOp() {
 }
 
 function setTool(tool) {
+  clearToast();
   try { ensureInferenceEngine()?.clearWoken?.(); } catch (_) {}
   if (tool !== 'fillet' && tool !== 'chamfer' && typeof clearFcBrepPreview === 'function') clearFcBrepPreview();
   if (tool !== 'fillet' && tool !== 'chamfer' && typeof highlightGroup !== 'undefined' && fcBrep.hidHighlights) { highlightGroup.visible = true; fcBrep.hidHighlights = false; }
@@ -17581,6 +17694,7 @@ function handleV013PointerMove(e) {
         const aOff = chordDir.lengthSq() > 1e-8
           ? new THREE.Vector3().crossVectors(asVec3(arcState.normal || new THREE.Vector3(0, 0, 1)), chordDir).normalize().multiplyScalar(12)
           : (arcState.vAxis ? asVec3(arcState.vAxis).multiplyScalar(12) : new THREE.Vector3(0, 12, 0));
+        clearLiveDrawDims();
         if (chord > 0.2) drawLiveDim(a0, a1, aOff);
         const aAt = liveDimAnchor(a0, a1, aOff);
         if (typeof hudDims !== 'undefined' && hudDims) {
@@ -17724,6 +17838,7 @@ function handleV013PointerMove(e) {
       };
       renderSketchShape(offsetState.previewSketch, 0x10b981);
       setDragReadout(null);
+      clearLiveDrawDims();
       const srcUv = sampleSketchOutlineUV(src)[0] || [0, 0];
       const dstUv = sampleSketchOutlineUV(offsetState.previewSketch)[0] || srcUv;
       const a = uvToWorld(src, srcUv[0], srcUv[1], 0);
