@@ -535,7 +535,7 @@ fn push_pull_mesh_face(
     let mut best_d = f64::INFINITY;
     for (fi, (fnm, centroid, _)) in faces.iter().enumerate() {
         let dot = (fnm[0] * n[0] + fnm[1] * n[1] + fnm[2] * n[2]).abs();
-        if dot < 0.85 {
+        if dot < 0.7 {
             continue;
         }
         let plane = ((face_point[0] - centroid[0]) * fnm[0]
@@ -551,8 +551,22 @@ fn push_pull_mesh_face(
             best = Some(fi as u32);
         }
     }
-    let Some(face) = best else {
-        return Err("Push/Pull could not find that mesh face".into());
+    let face = if let Some(face) = best {
+        face
+    } else {
+        let mut nearest = None;
+        let mut nearest_d = f64::INFINITY;
+        for (fi, (fnm, centroid, _)) in faces.iter().enumerate() {
+            let plane = ((face_point[0] - centroid[0]) * fnm[0]
+                + (face_point[1] - centroid[1]) * fnm[1]
+                + (face_point[2] - centroid[2]) * fnm[2])
+                .abs();
+            if plane < nearest_d {
+                nearest_d = plane;
+                nearest = Some(fi as u32);
+            }
+        }
+        nearest.ok_or_else(|| "Push/Pull could not find that mesh face".to_string())?
     };
     let mut verts = std::collections::HashSet::new();
     let mut selected = vec![false; indices.len() / 3];

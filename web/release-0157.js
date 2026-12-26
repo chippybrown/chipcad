@@ -166,12 +166,12 @@
     document.body.appendChild(drawer);
     btn.onclick = () => { drawer.hidden = !drawer.hidden; if (!drawer.hidden) renderDrawer(); };
     document.addEventListener('pointerover', (e) => {
-      const el = e.target && e.target.closest && e.target.closest('.placed-dim, .dim-pill');
+      const el = e.target && e.target.closest && e.target.closest('.placed-dim-badge, .live-dim-pill, .placed-dim, .dim-pill');
       if (!el || !el.dataset.param) return;
       highlightDim(el.dataset.param, true);
     });
     document.addEventListener('pointerout', (e) => {
-      const el = e.target && e.target.closest && e.target.closest('.placed-dim, .dim-pill');
+      const el = e.target && e.target.closest && e.target.closest('.placed-dim-badge, .live-dim-pill, .placed-dim, .dim-pill');
       if (!el || !el.dataset.param) return;
       highlightDim(el.dataset.param, false);
     });

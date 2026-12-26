@@ -3706,6 +3706,22 @@ function sketchCentroidUV(sk) {
   return [su / pts.length, sv / pts.length];
 }
 
+function faceNormalFromMesh(partId, faceIndex) {
+  const entry = partMeshes.get(partId);
+  if (!entry || !entry.triFaces || !entry.positions || !entry.indices) return null;
+  for (let t = 0; t < entry.triFaces.length; t++) {
+    if (entry.triFaces[t] !== faceIndex) continue;
+    const ia = entry.indices[t * 3], ib = entry.indices[t * 3 + 1], ic = entry.indices[t * 3 + 2];
+    const ax = entry.positions[ia * 3], ay = entry.positions[ia * 3 + 1], az = entry.positions[ia * 3 + 2];
+    const bx = entry.positions[ib * 3] - ax, by = entry.positions[ib * 3 + 1] - ay, bz = entry.positions[ib * 3 + 2] - az;
+    const cx = entry.positions[ic * 3] - ax, cy = entry.positions[ic * 3 + 1] - ay, cz = entry.positions[ic * 3 + 2] - az;
+    const nx = by * cz - bz * cy, ny = bz * cx - bx * cz, nz = bx * cy - by * cx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-8) return [nx / len, ny / len, nz / len];
+  }
+  return null;
+}
+
 function getActivePpTarget() {
   if (activeSketch) {
     const sk = activeSketch;
@@ -3715,7 +3731,9 @@ function getActivePpTarget() {
       .addScaledVector(sk.vAxis, cv);
     return { isSketch: true, origin, normal: sk.normal.clone(), sketch: sk };
   }
-  if (activeTool === 'push_pull' && selectedFace && selectedFace.face && selectedFace.face.normal) {
+  if (activeTool === 'push_pull' && selectedFace && selectedFace.face) {
+    if (!selectedFace.face.normal) selectedFace.face.normal = faceNormalFromMesh(selectedFace.partId, selectedFace.faceIndex);
+    if (!selectedFace.face.normal) return null;
     const c = selectedFace.isRadialCylinder && selectedFace.hitPoint
       ? selectedFace.hitPoint
       : selectedFace.face.centroid;
@@ -8945,7 +8963,7 @@ function updateDimensionOverlays() {
       const raw = d.radial ? radialLabelText(d) : (d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len));
       const disp = isRef ? '(' + raw + ')' : raw;
       const label = (d.label || '').trim();
-      const labelIsValue = !label || label === raw || label === disp || label === fmtLenUnit(len);
+      const labelIsValue = !label || label === raw || label === disp || label === fmtLenUnit(len) || Number.isFinite(parseLenMm(label));
       rec.valSpan.textContent = labelIsValue ? disp : (label + ': ' + disp);
       if (d.paramName) rec.el.dataset.param = d.paramName;
       else delete rec.el.dataset.param;
@@ -9485,7 +9503,8 @@ function applySketchDrivingDimension(d, targetMm) {
 async function applyDrivingDimension(d, targetMm) {
   if (d.mode === 'reference') { showToast('Reference dimension is read-only.', true); return; }
   if (d.sketchId || bindDimToSketch(d)) {
-    applySketchDrivingDimension(d, targetMm);
+    const ok = applySketchDrivingDimension(d, targetMm);
+    if (ok !== false && d.label && Number.isFinite(parseLenMm(String(d.label)))) d.label = null;
     return;
   }
   // CC-138: dimension pills bound to a global parameter drive the parametric rebuild.
@@ -11530,6 +11549,7 @@ function openPushPullHud(sel) {
   ppThroughInput.checked = false;
   syncPpModeUi();
   hudPushPull.classList.remove('hidden');
+  setTimeout(() => { try { ppDistInput.focus(); ppDistInput.select(); } catch (_) {} }, 0);
 }
 
 function openPushPullHudForSketch(sk) {

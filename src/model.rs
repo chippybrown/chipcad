@@ -3371,8 +3371,8 @@ fn find_planar_face_surface_point(
         .into_iter()
         .filter(|f| {
             let Some(fnm) = f.plane_normal else { return false };
-            let dot = fnm.x * n[0] + fnm.y * n[1] + fnm.z * n[2];
-            if dot < 0.95 {
+            let dot = (fnm.x * n[0] + fnm.y * n[1] + fnm.z * n[2]).abs();
+            if dot < 0.85 {
                 return false;
             }
             let fd = f.centroid.x * n[0] + f.centroid.y * n[1] + f.centroid.z * n[2];
@@ -3428,6 +3428,18 @@ fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
                     if let Some(surf_pt) = find_planar_face_surface_point(body, *face_point, *normal) {
                         if let Ok(next) = offset_faces(body, &[surf_pt], *distance) {
                             return Ok(next);
+                        }
+                    }
+                    if let Ok(faces) = body.faces(0.1) {
+                        if let Some(face) = faces.into_iter().filter(|f| f.plane_normal.is_some()).min_by(|a, b| {
+                            let da = (a.centroid.x - face_point[0]).powi(2) + (a.centroid.y - face_point[1]).powi(2) + (a.centroid.z - face_point[2]).powi(2);
+                            let db = (b.centroid.x - face_point[0]).powi(2) + (b.centroid.y - face_point[1]).powi(2) + (b.centroid.z - face_point[2]).powi(2);
+                            da.total_cmp(&db)
+                        }) {
+                            let c = face.centroid;
+                            if let Ok(next) = offset_faces(body, &[c], *distance) {
+                                return Ok(next);
+                            }
                         }
                     }
                     if *distance < 0.0 {
@@ -3700,7 +3712,7 @@ pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
         .faces(chord)
         .map_err(|e| format!("Face query failed: {e:?}"))?;
 
-    let faces = raw_faces
+    let mut faces: Vec<FaceDto> = raw_faces
         .into_iter()
         .map(|f| FaceDto {
             index: f.index,
@@ -3709,6 +3721,30 @@ pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
             normal: f.plane_normal.map(|n| [n.x, n.y, n.z]),
         })
         .collect();
+    for face in &mut faces {
+        if face.normal.is_some() {
+            continue;
+        }
+        if let Some(ti) = mesh.tri_face.iter().position(|&fi| fi as usize == face.index) {
+            let t = mesh.triangles[ti];
+            let a = mesh.positions[t[0] as usize];
+            let b = mesh.positions[t[1] as usize];
+            let c = mesh.positions[t[2] as usize];
+            let ux = b.x - a.x;
+            let uy = b.y - a.y;
+            let uz = b.z - a.z;
+            let vx = c.x - a.x;
+            let vy = c.y - a.y;
+            let vz = c.z - a.z;
+            let nx = uy * vz - uz * vy;
+            let ny = uz * vx - ux * vz;
+            let nz = ux * vy - uy * vx;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            if len > 1e-9 {
+                face.normal = Some([nx / len, ny / len, nz / len]);
+            }
+        }
+    }
 
     let mut positions = Vec::with_capacity(mesh.positions.len() * 3);
     for p in &mesh.positions {
