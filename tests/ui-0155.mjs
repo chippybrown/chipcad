@@ -88,22 +88,31 @@ async function main() {
   });
 
   await pp.keyboard.press('p');
-  const face2 = await worldToScreen(pp, 20, 15, await pp.evaluate(() => window.ChipCAD.getState()?.parts?.[0]?.bbox_max?.[2] || 16));
-  await pp.mouse.click(face2.x, face2.y);
+  const side = await worldToScreen(pp, 20, 0, 8);
+  await pp.mouse.click(side.x, side.y);
   await pp.waitForTimeout(120);
-  await pp.mouse.move(face2.x, face2.y - 40, { steps: 6 });
+  await pp.mouse.move(side.x, side.y - 36, { steps: 8 });
   await pp.waitForTimeout(120);
-  await pp.mouse.click(face2.x, face2.y - 40);
-  await pp.waitForTimeout(400);
+  await pp.mouse.click(side.x, side.y - 36);
+  await pp.waitForTimeout(250);
+  await pp.mouse.move(side.x + 90, side.y + 70, { steps: 4 });
+  await pp.waitForTimeout(200);
   const afterClick = await pp.evaluate(() => {
-    const menus = [...document.querySelectorAll('.ctx-menu, .cc-ctx-menu, #part-ctx-menu, .face-caddy')].filter((el) => getComputedStyle(el).display !== 'none' && el.offsetParent !== null);
+    const menus = [...document.querySelectorAll('.ctx-menu, .cc-ctx-menu, .cc71-menu, .face-caddy, .edge-caddy, .vertex-caddy, .selection-helper, [role="menu"]')]
+      .filter((el) => {
+        if (el.closest('#file-dropdown, .dropdown-menu, .sidebar, .inspector, .file-menu')) return false;
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return st.display !== 'none' && st.visibility !== 'hidden' && !el.classList.contains('hidden') && r.width > 8 && r.height > 8;
+      })
+      .map((el) => ({ cls: el.className, text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) }));
     const hud = document.getElementById('hud-dim-fields');
     const visible = !!(hud && !hud.classList.contains('hidden') && [...hud.querySelectorAll('input')].some((el) => el.offsetParent !== null));
-    return { menus: menus.length, visible };
+    return { menus, visible };
   });
   record(
     'push pull keeps one readout, hides it after commit, and leaves no context menu',
-    !during.badge && during.hud.length === 1 && !afterDrag.visible && afterClick.menus === 0 && !afterClick.visible && pp._errors.length === 0,
+    !during.badge && during.hud.length === 1 && !afterDrag.visible && afterClick.menus.length === 0 && !afterClick.visible && pp._errors.length === 0,
     JSON.stringify({ during, afterDrag, afterClick, errors: pp._errors }),
   );
   await pp.context().close();

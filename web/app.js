@@ -10731,8 +10731,9 @@ async function cc70HandleCanvasClickAway(e) {
         } else {
           return true;
         }
-        if (activeTool !== 'select') setTool('select');
-        selectSubEntityAtEvent(e);
+        closeAllFaceActionMenus();
+        ppSuppressNextClick = true;
+        setTimeout(() => { ppSuppressNextClick = false; }, 220);
         window.ChipCAD?.updateContextBar?.();
         return true;
       } finally {
@@ -10753,8 +10754,9 @@ async function cc70HandleCanvasClickAway(e) {
       } else {
         return true;
       }
-      if (activeTool !== 'select') setTool('select');
-      selectSubEntityAtEvent(e);
+      closeAllFaceActionMenus();
+      ppSuppressNextClick = true;
+      setTimeout(() => { ppSuppressNextClick = false; }, 220);
       window.ChipCAD?.updateContextBar?.();
       return true;
     } finally {
@@ -11313,13 +11315,21 @@ function normalLabel(n) {
 }
 
 // ---- Floating HUDs ----
+function closeAllFaceActionMenus() {
+  closeFaceCaddy();
+  if (typeof closePartContextMenu === 'function') closePartContextMenu();
+  document.querySelectorAll('.ctx-menu, .cc-ctx-menu, .cc71-menu, .face-caddy, .edge-caddy, .vertex-caddy, .selection-helper, [role="menu"].ctx-menu').forEach((el) => {
+    if (el.id === 'file-dropdown' || el.closest('#file-dropdown, .dropdown-menu, .sidebar, .inspector')) return;
+    el.remove();
+  });
+}
+
 function hidePushPullReadout() {
   ppDragBadge.style.display = 'none';
   hidePpDistPill();
   if (typeof hudDims !== 'undefined' && hudDims && hudDims.kind && hudDims.kind() === 'extrude') hudDims.hide();
   clearLiveDrawDims();
-  closeFaceCaddy();
-  if (typeof closePartContextMenu === 'function') closePartContextMenu();
+  closeAllFaceActionMenus();
 }
 
 function hideHuds() {
