@@ -18,8 +18,39 @@ struct Settings {
     projects_dir: Option<String>,
 }
 
-/// Filename (inside projects_dir) of the project currently open / last saved.
-static CURRENT_FILE: Mutex<Option<String>> = Mutex::new(None);
+/// Per-request current file. Thread-local so concurrent HTTP workers do not
+/// overwrite another browser session's open project.
+static SESSION_FILES: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Option<String>>>> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+thread_local! {
+    static TL_SESSION: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static TL_FILE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn current_file_ref() -> Option<String> {
+    TL_FILE.with(|f| f.borrow().clone())
+}
+
+fn set_current_file_ref(value: Option<String>) {
+    TL_FILE.with(|f| *f.borrow_mut() = value);
+}
+
+/// Point this worker at the browser session before handling its request.
+pub fn activate_session(id: &str) {
+    let next = SESSION_FILES.lock().unwrap().get(id).cloned().unwrap_or(None);
+    TL_SESSION.with(|s| *s.borrow_mut() = id.to_string());
+    set_current_file_ref(next);
+}
+
+/// Remember the active session's current file after the request finishes.
+pub fn persist_session() {
+    let id = TL_SESSION.with(|s| s.borrow().clone());
+    if id.is_empty() {
+        return;
+    }
+    let cur = current_file_ref();
+    SESSION_FILES.lock().unwrap().insert(id, cur);
+}
 
 /// Build a Command that never flashes a console window on Windows.
 pub(crate) fn quiet_command(prog: &str) -> Command {
@@ -147,7 +178,7 @@ fn settings_json() -> serde_json::Value {
         "default_projects_dir": def.to_string_lossy(),
         "is_default": dir == def,
         "settings_file": settings_path().to_string_lossy(),
-        "current_file": CURRENT_FILE.lock().unwrap().clone(),
+        "current_file": current_file_ref(),
         "project_name": serde_json::Value::Null,
         "os": std::env::consts::OS,
         "browse_supported": browse_supported(),
@@ -158,7 +189,7 @@ fn settings_json() -> serde_json::Value {
 
 /// CC-131: full absolute path of the file the current project is saved to (inside or outside the Projects Folder).
 fn current_path() -> Option<PathBuf> {
-    CURRENT_FILE.lock().unwrap().clone().map(|c| resolve_current(&c))
+    current_file_ref().map(|c| resolve_current(&c))
 }
 
 fn resolve_current(c: &str) -> PathBuf {
@@ -237,7 +268,13 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let fname = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
     let tmp = parent.join(format!(".{fname}.saving"));
-    let res = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, target));
+    let res = fs::write(&tmp, bytes).and_then(|_| {
+        // Windows rename fails when the destination already exists; replace it.
+        if cfg!(windows) && target.exists() {
+            fs::remove_file(target)?;
+        }
+        fs::rename(&tmp, target)
+    });
     if let Err(e) = res {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Could not save {}: {e}", target.display()));
@@ -260,7 +297,7 @@ fn save_to_path(state: &Mutex<AppState>, raw: &str, overwrite: bool) -> Response
         Err(e) => return crate::json_err(400, e),
     };
     let mut st = state.lock().unwrap();
-    let current = CURRENT_FILE.lock().unwrap().clone().map(|c| resolve_current(&c));
+    let current = current_file_ref().map(|c| resolve_current(&c));
     let is_current = current.as_deref().map(|c| same_file(c, &target)).unwrap_or(false);
     let fname = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if target.exists() && !is_current && !overwrite {
@@ -285,7 +322,7 @@ fn save_to_path(state: &Mutex<AppState>, raw: &str, overwrite: bool) -> Response
         return crate::json_err(500, e);
     }
     let cref = current_ref_for(&target);
-    *CURRENT_FILE.lock().unwrap() = Some(cref.clone());
+    set_current_file_ref(Some(cref.clone()));
     crate::json_ok(&serde_json::json!({
         "ok": true,
         "filename": cref,
@@ -320,7 +357,7 @@ fn open_from_path(state: &Mutex<AppState>, raw: &str) -> Response<std::io::Curso
     st.rebuild_all();
     st.synthesize_history_if_empty();
     let cref = current_ref_for(&target);
-    *CURRENT_FILE.lock().unwrap() = Some(cref.clone());
+    set_current_file_ref(Some(cref.clone()));
     crate::json_ok(&serde_json::json!({
         "ok": true,
         "filename": cref,
@@ -398,12 +435,13 @@ pub fn safe_stem(name: &str) -> String {
 }
 
 fn valid_project_filename(f: &str) -> bool {
+    let lower = f.to_lowercase();
     !f.is_empty()
         && !f.contains('/')
         && !f.contains('\\')
         && !f.contains("..")
         && !f.contains(':')
-        && f.to_lowercase().ends_with(".json")
+        && (lower.ends_with(".chipcad.json") || lower.ends_with(".chipcad") || lower.ends_with(".json"))
 }
 
 fn modified_ms(meta: &fs::Metadata) -> u64 {
@@ -437,14 +475,22 @@ fn list_projects() -> serde_json::Value {
                 .map(|v| {
                     let parts = v.get("parts").and_then(|p| p.as_array()).map(|a| a.len()).unwrap_or(0);
                     let nm = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
-                    (nm, parts)
+                    let thumb = v
+                        .get("scene_meta")
+                        .and_then(|m| m.get("thumbnail"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    (nm, parts, thumb)
                 })
                 .unwrap_or_default();
             items.push((ms, serde_json::json!({
                 "filename": fname,
+                "path": ent.path().to_string_lossy(),
                 "name": stem,
                 "project_name": inner_name.0,
                 "parts": inner_name.1,
+                "thumbnail": inner_name.2,
                 "modified_ms": ms,
                 "size": meta.len(),
             })));
@@ -455,7 +501,7 @@ fn list_projects() -> serde_json::Value {
     serde_json::json!({
         "projects_dir": dir.to_string_lossy(),
         "projects": list,
-        "current_file": CURRENT_FILE.lock().unwrap().clone(),
+        "current_file": current_file_ref(),
     })
 }
 
@@ -490,7 +536,7 @@ struct OpenReq {
 
 fn current_file_json(state: &AppState) -> serde_json::Value {
     serde_json::json!({
-        "current_file": CURRENT_FILE.lock().unwrap().clone(),
+        "current_file": current_file_ref(),
         "project_name": state.project.name,
     })
 }
@@ -530,6 +576,10 @@ fn native_file_dialog(save: bool, default_name: &str, initial: &Path) -> Result<
             .args(["-NoProfile", "-STA", "-Command", &script])
             .output()
             .map_err(|e| format!("Could not open file dialog: {e}"))?;
+        if !o.status.success() {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            return Err(if err.is_empty() { "Could not open file dialog".into() } else { err });
+        }
         let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
         return Ok(if s.is_empty() { None } else { Some(s) });
     }
@@ -699,7 +749,7 @@ pub fn handle(
                 return Some(save_to_path(state, pth, body.overwrite));
             }
             // CC-131: plain Save (Ctrl+S) of a project saved outside the Projects Folder writes back to that exact file.
-            let cur_ref = CURRENT_FILE.lock().unwrap().clone();
+            let cur_ref = current_file_ref();
             if let Some(c) = cur_ref.as_deref() {
                 if is_abs_str(c) && body.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none() {
                     let target = PathBuf::from(c);
@@ -725,7 +775,7 @@ pub fn handle(
                 return Some(crate::json_err(400, e));
             }
             let mut st = state.lock().unwrap();
-            let current = CURRENT_FILE.lock().unwrap().clone();
+            let current = current_file_ref();
             let filename = match body.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(n) => format!("{}{}", safe_stem(n), PROJECT_EXT),
                 None => match current.clone() {
@@ -761,7 +811,7 @@ pub fn handle(
                 let _ = fs::remove_file(&tmp);
                 return Some(crate::json_err(500, format!("Could not save {}: {e}", target.display())));
             }
-            *CURRENT_FILE.lock().unwrap() = Some(filename.clone());
+            set_current_file_ref(Some(filename.clone()));
             Some(crate::json_ok(&serde_json::json!({
                 "ok": true,
                 "filename": filename,
@@ -800,7 +850,7 @@ pub fn handle(
             crate::history::prepare_loaded_project(&mut st.project);
             st.rebuild_all();
             st.synthesize_history_if_empty();
-            *CURRENT_FILE.lock().unwrap() = Some(body.filename.clone());
+            set_current_file_ref(Some(body.filename.clone()));
             Some(crate::json_ok(&serde_json::json!({
                 "ok": true,
                 "filename": body.filename,
@@ -812,7 +862,7 @@ pub fn handle(
             // Frontend tells the backend which file a "Choose from computer…" open came from (or null for New).
             let v: serde_json::Value = crate::read_json(req).unwrap_or(serde_json::Value::Null);
             let f = v.get("path").and_then(|x| x.as_str()).or_else(|| v.get("filename").and_then(|x| x.as_str())).map(|s| s.to_string()).filter(|s| valid_current_ref(s));
-            *CURRENT_FILE.lock().unwrap() = f;
+            set_current_file_ref(f);
             let st = state.lock().unwrap();
             Some(crate::json_ok(&current_file_json(&st)))
         }
@@ -821,7 +871,7 @@ pub fn handle(
             st.push_undo();
             st.project = Project::new_default();
             st.rebuild_all();
-            *CURRENT_FILE.lock().unwrap() = None;
+            set_current_file_ref(None);
             Some(crate::json_ok(&st.state_dto()))
         }
         _ => None,
@@ -865,7 +915,7 @@ mod tests {
         assert!(want.is_file(), "file written to external folder");
         assert_eq!(v["filename"].as_str().unwrap(), want.to_string_lossy());
         assert_eq!(state.lock().unwrap().project.name, "TestPart");
-        let cur = CURRENT_FILE.lock().unwrap().clone().unwrap();
+        let cur = current_file_ref().unwrap();
         assert!(Path::new(&cur).is_absolute());
         assert_eq!(current_path().unwrap(), want);
 
@@ -881,7 +931,7 @@ mod tests {
         assert_eq!(back.name, "TestPart renamed");
 
         // Saving a different project over it without overwrite -> 409; with overwrite -> ok.
-        *CURRENT_FILE.lock().unwrap() = None;
+        set_current_file_ref(None);
         let (code, v) = resp_json(save_to_path(&state, &want.to_string_lossy(), false));
         assert_eq!(code, 409, "{v}");
         let (code, _) = resp_json(save_to_path(&state, &want.to_string_lossy(), true));
@@ -890,17 +940,17 @@ mod tests {
         assert_eq!(state.lock().unwrap().project.name, "TestPart");
 
         // Open it back from the external path.
-        *CURRENT_FILE.lock().unwrap() = None;
+        set_current_file_ref(None);
         state.lock().unwrap().project.name = "Something else".into();
         let (code, v) = resp_json(open_from_path(&state, &want.to_string_lossy()));
         assert_eq!(code, 200, "{v}");
         assert_eq!(state.lock().unwrap().project.name, "TestPart");
-        assert_eq!(CURRENT_FILE.lock().unwrap().clone().unwrap(), want.to_string_lossy());
+        assert_eq!(current_file_ref().unwrap(), want.to_string_lossy());
 
         // Relative paths are rejected.
         assert!(normalize_save_path("relative/Part").is_err());
         let _ = fs::remove_dir_all(&root);
-        *CURRENT_FILE.lock().unwrap() = None;
+        set_current_file_ref(None);
     }
 
     #[test]

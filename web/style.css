@@ -1,4 +1,6 @@
 :root {
+  /* 0.75 makes the old chrome size the new compact 100%. Canvas stays unscaled. */
+  --ui-scale: 0.75;
   --bg: #f1f5f9;
   --panel: #ffffff;
   --panel-alt: #f8fafc;
@@ -558,6 +560,7 @@ body.vc-orbiting { user-select: none; }
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
 }
 
+.face-caddy-tip { font-size: 11px; color: #64748b; padding: 0 10px 6px; }
 .drag-readout {
   position: absolute;
   pointer-events: none;
@@ -701,6 +704,14 @@ body.vc-orbiting { user-select: none; }
 
 /* ---- v0.1.2 CAD dimension labels ---- */
 .live-dim-pill.dim-hot,
+.placed-dim-badge.dim-driving { color: #0b1220; border-color: #0b1220; background: #ffffff; }
+.placed-dim-badge.dim-reference { color: #334155; border-style: dashed; border-color: #475569; background: #f8fafc; font-weight: 600; }
+.placed-dim-badge.dim-selected {
+  border-color: #ea580c;
+  background: #fff7ed;
+  color: #9a3412;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.45);
+}
 .placed-dim-badge.dim-hot,
 .placed-dim-badge:hover {
   border-color: #38bdf8;
@@ -3965,6 +3976,43 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-sort-btn.desc { co
 .rect-hint-bar button.active { background: #2563eb; color: #fff; border-color: #2563eb; }
 .rect-hint-lbl { font-weight: 700; padding: 0 4px; }
 .rect-hint-mod { color: var(--muted); font-size: 11px; }
+#constraint-glyph-layer { position: absolute; inset: 0; pointer-events: none; z-index: 36; }
+.constraint-glyph {
+  position: absolute; transform: translate(-50%, -50%);
+  pointer-events: auto; min-width: 16px; height: 16px; padding: 0 3px;
+  border: 1px solid #0f766e; border-radius: 3px; background: #ecfdf5; color: #115e59;
+  font-size: 10px; line-height: 14px; cursor: pointer;
+}
+.constraint-glyph.selected { background: #0f766e; color: #fff; }
+#constraint-glyph-layer.pass-through .constraint-glyph { pointer-events: none; }
+#constraint-status {
+  position: absolute; left: 12px; bottom: 12px; z-index: 36;
+  background: #fff7ed; color: #9a3412; border: 1px solid #fdba74;
+  border-radius: 999px; padding: 2px 8px; font-size: 11px;
+}
+#constraint-status.fully { background: #ecfdf5; color: #115e59; border-color: #6ee7b7; }
+.hud-dim-fields {
+  position: absolute; inset: 0; z-index: 48; pointer-events: none;
+}
+.hud-dim-fields.hidden { display: none; }
+.hud-dim-field {
+  position: absolute; transform: translate(-50%, -50%);
+  pointer-events: none;
+  background: #0f172a; color: #f8fafc; padding: 2px 6px;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.35);
+}
+.hud-dim-field:focus-within { pointer-events: auto; }
+.hud-dim-field input {
+  width: 72px; border: 0; border-radius: 3px;
+  background: transparent; color: #f8fafc; padding: 0 2px;
+  font-size: 12px; font-weight: 700; text-align: center;
+  caret-color: #f8fafc;
+}
+.hud-dim-field.active input { outline: 2px solid #38bdf8; color: #f8fafc; background: #0f172a; }
+.hud-dim-field.locked input { outline: 2px solid #f59e0b; background: #422006; color: #fef3c7; }
+.hud-dim-lock { color: #fbbf24; font-size: 10px; }
+#status-autodims { margin-left: 8px; }
 .face-caddy { min-width: 176px; }
 .pp-dist-pill {
   position: absolute; z-index: 45; display: flex; align-items: center;
@@ -4012,6 +4060,26 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-sort-btn.desc { co
 .refimg-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .refimg-eye, .refimg-lock { border: none; background: transparent; cursor: pointer; color: var(--muted, #64748b); font-size: 11px; }
 .refimg-row-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; align-items: center; }
+
+/* Compact chrome. Do not zoom body, #viewport, or the WebGL canvas. */
+header.toolbar,
+#cad-pinned-bar,
+#cad-top-ribbon,
+#cad-left-dock,
+.sidebar,
+.nav-widget,
+.settings-popover,
+.settings-wrap,
+.cc-modal-backdrop,
+#fx-drawer,
+#cam-panel,
+.ctx-menu {
+  zoom: var(--ui-scale, 0.75);
+}
+#viewport,
+#viewport > canvas {
+  zoom: 1;
+}
 .refimg-row-tools label { display: flex; align-items: center; gap: 4px; width: 100%; color: var(--muted, #64748b); }
 .refimg-row-tools input[type="range"] { flex: 1; }
 .refimg-layer { display: flex; align-items: center; gap: 6px; margin-top: 5px; color: var(--muted, #64748b); }

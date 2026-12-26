@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const Ops = require('../web/cad-ops.js');
 
 describe('axis inference snap tolerance', () => {
-  it('captures only within about 1.5 degrees of an axis', () => {
-    const on = Ops.inferAxisFromDelta([100, 1.5, 0]);
+  it('captures only within about 2 degrees of an axis', () => {
+    const on = Ops.inferAxisFromDelta([100, 2.5, 0]); // ~1.4 degrees
     const off = Ops.inferAxisFromDelta([100, 8, 0]);
     const far = Ops.inferAxisFromDelta([100, 25, 0]); // ~14 degrees, the old sticky cone
     assert.equal(on, 'x');
@@ -54,6 +54,49 @@ describe('endpoint welding and face creation', () => {
   it('snaps a new endpoint onto an existing vertex', () => {
     const snapped = Ops.snapToExisting([10.1, 0, 0], [[0, 0, 0], [10, 0, 0]]);
     assert.deepEqual(snapped, [10, 0, 0]);
+  });
+
+  it('finds a vertical face from a closed coplanar loop', () => {
+    const faces = Ops.planarFacesAny([
+      { a: [0, 0, 0], b: [24, 0, 0] },
+      { a: [24, 0, 0], b: [24, 18, 0] },
+      { a: [24, 18, 0], b: [0, 18, 0] },
+      { a: [0, 18, 0], b: [0, 0, 0] },
+      { a: [0, 0, 0], b: [0, 0, 30] },
+      { a: [0, 0, 30], b: [24, 0, 30] },
+      { a: [24, 0, 30], b: [24, 0, 0] },
+    ]);
+    assert.equal(faces.length, 2);
+  });
+
+  it('splits a rectangle when a line is drawn across the face', () => {
+    const faces = Ops.planarFaces([
+      { a: [0, 0, 0], b: [40, 0, 0] },
+      { a: [40, 0, 0], b: [40, 30, 0] },
+      { a: [40, 30, 0], b: [0, 30, 0] },
+      { a: [0, 30, 0], b: [0, 0, 0] },
+      { a: [0, 15, 0], b: [40, 15, 0] },
+    ]);
+    assert.equal(faces.length, 2);
+    assert.equal(faces.every(f => f.points.length === 4 && f.holes.length === 0), true);
+  });
+
+  it('keeps an inner rectangle as its own face and records the hole', () => {
+    const faces = Ops.planarFaces([
+      { a: [0, 0, 0], b: [40, 0, 0] },
+      { a: [40, 0, 0], b: [40, 30, 0] },
+      { a: [40, 30, 0], b: [0, 30, 0] },
+      { a: [0, 30, 0], b: [0, 0, 0] },
+      { a: [10, 8, 0], b: [25, 8, 0] },
+      { a: [25, 8, 0], b: [25, 20, 0] },
+      { a: [25, 20, 0], b: [10, 20, 0] },
+      { a: [10, 20, 0], b: [10, 8, 0] },
+    ]);
+    assert.equal(faces.length, 2);
+    const outer = faces.find(f => f.holes.length === 1);
+    const inner = faces.find(f => f.holes.length === 0);
+    assert.ok(outer);
+    assert.ok(inner);
   });
 });
 

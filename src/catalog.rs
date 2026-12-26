@@ -325,6 +325,10 @@ fn url_encode_simple(s: &str) -> String {
 
 fn add_skp_mesh_to_state(state: &mut AppState, bytes: &[u8], filename: &str) -> Result<(String, skp::SkpImportResult), String> {
     let res = skp::parse_skp_or_dae(bytes, filename)?;
+    insert_skp_result(state, res, filename)
+}
+
+fn insert_skp_result(state: &mut AppState, res: skp::SkpImportResult, filename: &str) -> Result<(String, skp::SkpImportResult), String> {
     let stem = filename
         .rsplit(['/', '\\'])
         .next()
@@ -333,35 +337,97 @@ fn add_skp_mesh_to_state(state: &mut AppState, bytes: &[u8], filename: &str) -> 
         .trim_end_matches(".SKP")
         .trim_end_matches(".dae")
         .trim_end_matches(".DAE");
-    let name = if stem.is_empty() {
-        "SketchUp Model".to_string()
-    } else {
-        stem.to_string()
-    };
+    let fallback = if stem.is_empty() { "SketchUp Model".to_string() } else { stem.to_string() };
 
     state.push_undo();
-    let id = state.project.alloc_id("part");
-    let color = state.project.next_color();
-    state.project.parts.push(Part {
-        id: id.clone(),
-        name: name.clone(),
-        visible: true,
-        color,
-        material: None,
-        history_enabled: true,
-        base: PartBase::Mesh {
-            positions: res.mesh.positions.clone(),
-            normals: res.mesh.normals.clone(),
-            indices: res.mesh.indices.clone(),
-            source_name: name.clone(),
-        },
-        steps: Vec::new(),
-        replica_group: None,
-        replica_pose: None,
+    let mut key_to_part = std::collections::HashMap::new();
+    let mut first_id = None;
+    let parts = if res.parts.is_empty() {
+        vec![crate::skp_native::SkpScenePart {
+            key: "model".into(),
+            name: fallback.clone(),
+            parent_key: None,
+            mesh: res.mesh.clone(),
+            color: state.project.next_color(),
+            material_name: None,
+            layer: "Layer0".into(),
+            visible: true,
+            face_count: res.face_count,
+            triangle_count: res.triangle_count,
+        }]
+    } else {
+        res.parts.clone()
+    };
+    for part in &parts {
+        if part.mesh.indices.len() < 3 {
+            continue;
+        }
+        let id = state.project.alloc_id("part");
+        if first_id.is_none() {
+            first_id = Some(id.clone());
+        }
+        let name = if part.name.trim().is_empty() || part.name == "Model" { fallback.clone() } else { part.name.clone() };
+        let color = if part.color.trim().is_empty() { state.project.next_color() } else { part.color.clone() };
+        state.project.parts.push(Part {
+            id: id.clone(),
+            name: name.clone(),
+            visible: part.visible,
+            color,
+            material: None,
+            history_enabled: true,
+            base: PartBase::Mesh {
+                positions: part.mesh.positions.clone(),
+                normals: part.mesh.normals.clone(),
+                indices: part.mesh.indices.clone(),
+                source_name: name,
+            },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        state.rebuild_part(&id)?;
+        key_to_part.insert(part.key.clone(), id.clone());
+        state.record_history("import_skp", "mesh", format!("Import {filename}"), serde_json::json!({ "filename": filename }), Some(id), None, None);
+    }
+    let first = first_id.ok_or_else(|| "The SketchUp file contained no importable parts.".to_string())?;
+    write_skp_hierarchy(state, &res, &parts, &key_to_part);
+    Ok((first, res))
+}
+
+fn write_skp_hierarchy(
+    state: &mut AppState,
+    res: &skp::SkpImportResult,
+    parts: &[crate::skp_native::SkpScenePart],
+    key_to_part: &std::collections::HashMap<String, String>,
+) {
+    if res.groups.is_empty() {
+        return;
+    }
+    let mut meta = state.project.scene_meta.clone().unwrap_or_else(|| serde_json::json!({}));
+    if !meta.is_object() {
+        meta = serde_json::json!({});
+    }
+    let mut groups = Vec::new();
+    let mut parents = serde_json::Map::new();
+    for g in &res.groups {
+        groups.push(serde_json::json!({
+            "id": g.key,
+            "name": g.name,
+            "parentId": g.parent_key,
+        }));
+    }
+    for part in parts {
+        if let (Some(pid), Some(parent)) = (key_to_part.get(&part.key), part.parent_key.as_ref()) {
+            parents.insert(format!("p:{pid}"), serde_json::json!(parent));
+        }
+    }
+    meta["partHierarchy"] = serde_json::json!({
+        "parents": parents,
+        "assemblies": groups,
+        "collapsed": {},
+        "hidden": {},
     });
-    state.rebuild_part(&id)?;
-    state.record_history("import_skp", "mesh", format!("Import {name}"), serde_json::json!({ "filename": name }), Some(id.clone()), None, None);
-    Ok((id, res))
+    state.project.scene_meta = Some(meta);
 }
 
 #[derive(Deserialize)]
@@ -436,8 +502,12 @@ pub fn handle(
                 Ok(b) => b,
                 Err(e) => return Some(crate::json_err(400, format!("Invalid base64: {e}"))),
             };
+            let parsed = match skp::parse_skp_or_dae(&bytes, &body.name) {
+                Ok(v) => v,
+                Err(e) => return Some(crate::json_err(400, e)),
+            };
             let mut st = state.lock().unwrap();
-            match add_skp_mesh_to_state(&mut st, &bytes, &body.name) {
+            match insert_skp_result(&mut st, parsed, &body.name) {
                 Ok((id, info)) => Some(crate::json_ok(&serde_json::json!({
                     "id": id,
                     "state": st.state_dto(),
@@ -446,7 +516,7 @@ pub fn handle(
                         "version": info.version,
                         "face_count": info.face_count,
                         "triangle_count": info.triangle_count,
-                        "tags": info.tags,
+                        "tags": info.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
                     }
                 }))),
                 Err(e) => Some(crate::json_err(400, e)),

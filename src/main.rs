@@ -10,6 +10,10 @@ mod catalog;
 mod projects;
 mod samples;
 mod skp;
+mod skp_native;
+mod mesh_solid;
+mod sc_import;
+mod part_tree;
 mod polypipe;
 mod joinery;
 mod dovetail;
@@ -783,6 +787,8 @@ struct SketchSegReq {
 struct MeshImportReq {
     name: String,
     data_base64: String,
+    #[serde(default)]
+    as_solid: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -790,6 +796,34 @@ struct ParamEvalReq {
     expr: String,
     #[serde(default)]
     vars: std::collections::HashMap<String, f64>,
+}
+
+fn session_id_from_request(req: &tiny_http::Request) -> String {
+    for header in req.headers() {
+        let name = header.field.as_str().as_str();
+        if name.eq_ignore_ascii_case("X-ChipCAD-Session") {
+            let v = header.value.as_str().trim();
+            if !v.is_empty() && v.len() < 80 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return v.to_string();
+            }
+        }
+        if name.eq_ignore_ascii_case("Cookie") {
+            for part in header.value.as_str().split(';') {
+                let part = part.trim();
+                if let Some(v) = part.strip_prefix("chipcad_session=") {
+                    let v = v.trim();
+                    if !v.is_empty() && v.len() < 80 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                        return v.to_string();
+                    }
+                }
+            }
+        }
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("s{t:x}-{n:x}")
 }
 
 fn handle_request(
@@ -891,7 +925,8 @@ fn handle_request(
                 }
                 st.project.scene_meta = Some(meta);
             }
-            st.commit_client_scene(sketches, dims, tool, label);
+            let collapse = body.get("collapsePrevious").and_then(|v| v.as_bool()).unwrap_or(false);
+            st.commit_client_scene_collapse(sketches, dims, tool, label, collapse);
             let mut extra = serde_json::Map::new();
             if let Some(snap) = body.get("snap") {
                 extra.insert("snap".into(), snap.clone());
@@ -1148,6 +1183,59 @@ fn handle_request(
             }
         }
 
+        (Method::Post, "/api/sketch/reedit") => {
+            let body: serde_json::Value = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            let part_id = body.get("part_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let step_id = body.get("step_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let shape_name = body.get("shape").and_then(|v| v.as_str()).unwrap_or("");
+            let shape = match shape_name {
+                "rect" => SketchShape::Rect {
+                    u_min: body.get("u_min").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    u_max: body.get("u_max").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    v_min: body.get("v_min").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    v_max: body.get("v_max").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                },
+                "circle" => SketchShape::Circle {
+                    u: body.get("u").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    v: body.get("v").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    radius: body.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                },
+                "polygon" => SketchShape::Polygon {
+                    points: body.get("points").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
+                },
+                other => return json_err(400, format!("Unknown shape: {other}")),
+            };
+            let arr3 = |key: &str| -> [f64; 3] {
+                body.get(key)
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        [
+                            a.first().and_then(|x| x.as_f64()).unwrap_or(0.0),
+                            a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                            a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                        ]
+                    })
+                    .unwrap_or([0.0, 0.0, 0.0])
+            };
+            let mut st = state.lock().unwrap();
+            match st.reedit_sketch_feature(
+                &part_id,
+                step_id.as_deref(),
+                shape,
+                arr3("plane_origin"),
+                arr3("u_axis"),
+                arr3("v_axis"),
+                arr3("normal"),
+                body.get("distance").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            ) {
+                Ok(()) => json_ok(&st.state_dto()),
+                Err(e) => json_err(400, e),
+            }
+        }
+
         (Method::Post, "/api/sketch/offset") => {
             let body: SketchOffsetReq = match read_json(req) {
                 Ok(v) => v,
@@ -1275,9 +1363,22 @@ fn handle_request(
                 let text = String::from_utf8_lossy(&bytes).into_owned();
                 (name, text)
             };
-            let mut st = state.lock().unwrap();
-            match st.import_step(&step_text, &filename) {
-                Ok(ids) => json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() })),
+            // Parse and tessellate outside the session lock so other requests stay live.
+            match io::import_step(&step_text, &filename) {
+                Ok(imported) => {
+                    let mut prepared = Vec::with_capacity(imported.len());
+                    for ip in imported {
+                        match crate::model::tessellate_body(ip.body) {
+                            Ok(ev) => prepared.push((ip.name, ip.body_index, ev)),
+                            Err(e) => return json_err(400, e),
+                        }
+                    }
+                    let mut st = state.lock().unwrap();
+                    match st.insert_imported_step(prepared, &step_text, &filename) {
+                        Ok(ids) => json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() })),
+                        Err(e) => json_err(400, e),
+                    }
+                }
                 Err(e) => json_err(400, e),
             }
         }
@@ -1659,11 +1760,88 @@ fn handle_request(
                 Ok(b) => b,
                 Err(e) => return json_err(400, format!("Invalid base64: {e}")),
             };
+            let as_solid = body.as_solid.unwrap_or(true);
+            let parsed = if body.name.to_ascii_lowercase().ends_with(".obj") {
+                std::str::from_utf8(&bytes).map_err(|_| "OBJ file must be valid UTF-8".to_string()).and_then(mesh_io::parse_obj)
+            } else {
+                mesh_io::parse_stl(&bytes)
+            };
+            let mesh = match parsed {
+                Ok(m) => m,
+                Err(e) => return json_err(400, e),
+            };
+            let solid = if as_solid { mesh_solid::mesh_to_solid(&mesh).ok() } else { None };
             let mut st = state.lock().unwrap();
             match st.import_mesh_bytes(&bytes, &body.name) {
-                Ok(id) => json_ok(&serde_json::json!({ "id": id, "state": st.state_dto() })),
+                Ok(id) => {
+                    if let Some(solid) = solid {
+                        let _ = st.apply_mesh_solid(&id, &solid);
+                    }
+                    json_ok(&serde_json::json!({ "id": id, "state": st.state_dto(), "solid": as_solid }))
+                }
                 Err(e) => json_err(400, e),
             }
+        }
+
+        (Method::Post, "/api/import/sc") => {
+            let body: MeshImportReq = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return json_err(400, e),
+            };
+            use base64::Engine as _;
+            let bytes = match base64::engine::general_purpose::STANDARD.decode(&body.data_base64) {
+                Ok(b) => b,
+                Err(e) => return json_err(400, format!("Invalid base64: {e}")),
+            };
+            let parts = match sc_import::import_sc(&bytes) {
+                Ok(p) => p,
+                Err(e) => return json_err(400, e),
+            };
+            let mut ids = Vec::new();
+            for part in parts {
+                let imported = match io::import_step(&part.step, &part.name) {
+                    Ok(v) => v,
+                    Err(e) => return json_err(400, e),
+                };
+                let mut prepared = Vec::new();
+                for ip in imported {
+                    match model::tessellate_body(ip.body) {
+                        Ok(ev) => prepared.push((if part.name.is_empty() { ip.name } else { part.name.clone() }, ip.body_index, ev)),
+                        Err(e) => return json_err(400, e),
+                    }
+                }
+                let mut st = state.lock().unwrap();
+                match st.insert_imported_step_grouped(prepared, &part.step, &body.name, false) {
+                    Ok(new_ids) => {
+                        if let Some(color) = part.color.as_deref() {
+                            for id in &new_ids {
+                                if let Some(p) = st.project.parts.iter_mut().find(|p| p.id == *id) {
+                                    p.color = color.to_string();
+                                }
+                            }
+                        }
+                        ids.extend(new_ids);
+                    }
+                    Err(e) => return json_err(400, e),
+                }
+            }
+            let mut st = state.lock().unwrap();
+            let named: Vec<(String, String)> = ids.iter().filter_map(|id| {
+                st.project.parts.iter().find(|p| p.id == *id).map(|p| (p.id.clone(), p.name.clone()))
+            }).collect();
+            if let Some(mut tree) = sc_import::import_sc_tree(&bytes) {
+                crate::part_tree::bind_parts(&mut tree, &named);
+                st.write_part_tree(&tree);
+            } else if ids.len() > 1 {
+                let parent = body.name
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("Imported Part")
+                    .trim_end_matches(".sc")
+                    .trim_end_matches(".SC");
+                st.group_parts_as_subparts(if parent.is_empty() { "Imported Part" } else { parent }, &ids);
+            }
+            json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() }))
         }
 
         (Method::Get, "/api/export/dxf") => {
@@ -1713,6 +1891,13 @@ fn handle_request(
             let rest = &p["/api/parts/".len()..];
             let segs: Vec<&str> = rest.split('/').collect();
             match (m, segs.as_slice()) {
+                (Method::Post, [part_id, "convert-solid"]) => {
+                    let mut st = state.lock().unwrap();
+                    match st.convert_part_to_solid(part_id) {
+                        Ok(()) => json_ok(&st.state_dto()),
+                        Err(e) => json_err(400, e),
+                    }
+                }
                 (Method::Post, [part_id, "artwork"]) => {
                     let body: ArtworkReq = match read_json(req) {
                         Ok(v) => v,
@@ -2265,12 +2450,12 @@ fn main() {
     let addr = format!("127.0.0.1:{}", cfg.port);
     let url = format!("http://{addr}");
 
-    let server = Server::http(&addr).unwrap_or_else(|e| {
+    let server = Arc::new(Server::http(&addr).unwrap_or_else(|e| {
         eprintln!("Failed to bind {addr}: {e}");
         std::process::exit(1);
-    });
+    }));
 
-    let state = Arc::new(Mutex::new(AppState::new()));
+    let sessions: Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<AppState>>>>> = Arc::new(Mutex::new(std::collections::HashMap::new()));
     println!("ChipCAD v{} listening on {url}", env!("CARGO_PKG_VERSION"));
     if let Some(dir) = &cfg.web_dir {
         println!("Serving frontend from {}", dir.display());
@@ -2279,9 +2464,27 @@ fn main() {
         open_url(&url);
     }
 
-    for mut req in server.incoming_requests() {
-        let resp = handle_request(&mut req, &state, &cfg.web_dir);
-        let _ = req.respond(resp);
+    // Concurrent request workers. Heavy import parsing happens inside the worker,
+    // so File → Open and UI polling stay responsive while another request imports.
+    let cfg = Arc::new(cfg);
+    for req in server.incoming_requests() {
+        let sessions = Arc::clone(&sessions);
+        let cfg = Arc::clone(&cfg);
+        std::thread::spawn(move || {
+            let mut req = req;
+            let sid = session_id_from_request(&req);
+            projects::activate_session(&sid);
+            let state = {
+                let mut map = sessions.lock().unwrap();
+                map.entry(sid.clone()).or_insert_with(|| Arc::new(Mutex::new(AppState::new()))).clone()
+            };
+            let mut resp = handle_request(&mut req, &state, &cfg.web_dir);
+            projects::persist_session();
+            if let Ok(header) = tiny_http::Header::from_bytes(&b"Set-Cookie"[..], format!("chipcad_session={sid}; Path=/; SameSite=Lax").as_bytes()) {
+                resp.add_header(header);
+            }
+            let _ = req.respond(resp);
+        });
     }
 }
 

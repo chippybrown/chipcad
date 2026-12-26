@@ -278,9 +278,42 @@
     const selectedIds = new Set(selected.map(s => s.id));
     return Pick().pickClosestCurve(x, y, sketchRecords(), {
       allowFace: opts.allowFace !== false,
+      tol: opts.tol,
       preferVertex: opts.preferVertex === true || (opts.preferVertex !== false && selectedIds.size > 0 && opts.handlesOnly),
       isVisible: (c) => layerVisible(c.sk),
     });
+  }
+
+  function segmentCount(sk) {
+    if (!sk) return 0;
+    if (Array.isArray(sk.worldPoints) && sk.worldPoints.length >= 2 && !sk.closed) return sk.worldPoints.length - 1;
+    if (sk.kind === 'rect') return 4;
+    if (Array.isArray(sk.points) && sk.points.length >= 2) return sk.closed ? sk.points.length : sk.points.length - 1;
+    return 0;
+  }
+
+  function pruneToLive() {
+    const sketches = (C().getDrawnSketches && C().getDrawnSketches()) || [];
+    const byId = new Map(sketches.map(sk => [sk.id, sk]));
+    selected = selected.filter((sel) => {
+      const sk = byId.get(sel.id);
+      if (!sk) return false;
+      if (sel.mode === 'segment') {
+        const n = segmentCount(sk);
+        return sel.segIndex == null || (sel.segIndex >= 0 && sel.segIndex < Math.max(n, 1));
+      }
+      return true;
+    });
+    if (hover && !byId.has(hover.id)) hover = null;
+    refresh();
+  }
+
+  function clearSelectionVisuals() {
+    selected = [];
+    hover = null;
+    undoStack = [];
+    redoStack = [];
+    clearHandles();
   }
 
   function hitSelectedHandle(e) {
@@ -298,13 +331,33 @@
     if (C().clearPartSelectionForSketch) C().clearPartSelectionForSketch();
   }
 
+  function modifierMode(e) {
+    const shift = !!(e && e.shiftKey);
+    const ctrl = !!(e && (e.ctrlKey || e.metaKey));
+    if (shift && ctrl) return 'subtract';
+    if (ctrl) return 'add';
+    if (shift) return 'toggle';
+    return 'replace';
+  }
+
+  function sameRec(a, b) {
+    return a.id === b.id && a.mode === b.mode && a.segIndex === b.segIndex && a.vertIndex === b.vertIndex;
+  }
+
   function applySelection(next, additive, opts) {
     opts = opts || {};
-    if (!additive) selected = [];
+    const mode = opts.mode || (additive ? 'toggle' : 'replace');
+    if (mode === 'replace') selected = [];
     for (const rec of next) {
-      const idx = selected.findIndex(s => s.id === rec.id && s.mode === rec.mode && s.segIndex === rec.segIndex && s.vertIndex === rec.vertIndex);
-      if (additive && idx >= 0) selected.splice(idx, 1);
-      else if (idx < 0) selected.push(rec);
+      const idx = selected.findIndex(s => sameRec(s, rec));
+      if (mode === 'subtract') {
+        if (idx >= 0) selected.splice(idx, 1);
+      } else if (mode === 'toggle') {
+        if (idx >= 0) selected.splice(idx, 1);
+        else selected.push(rec);
+      } else if (idx < 0) {
+        selected.push(rec);
+      }
     }
     if (selected.length && !opts.keepParts) clearPartSelection();
     for (const rec of selected) {
@@ -349,8 +402,9 @@
     if (suppressClick) { suppressClick = false; return true; }
     if (!C() || C().getActiveTool() !== 'select') return false;
     const handle = hitSelectedHandle(e);
-    const hit = pickAtEvent(e, { allowFace: true, preferVertex: false });
-    const additive = !!(e.shiftKey || e.ctrlKey || e.metaKey);
+    const hit = pickAtEvent(e, { allowFace: true, preferVertex: true });
+    const mode = modifierMode(e);
+    const additive = mode !== 'replace';
     const curveId = (hit && hit.curve && hit.curve.id) || (handle && handle.sk.id) || null;
     if (!hit && !handle) {
       if (!additive && selected.length) {
@@ -367,34 +421,47 @@
     const wasSelectedBeforeSequence = same ? !!lastClick.wasSelected : selected.some(s => s.id === curveId);
     lastClick = { t: now, x: e.clientX, y: e.clientY, count, id: curveId, wasSelected: wasSelectedBeforeSequence };
     if (count === 1 && handle && selected.some(s => s.id === handle.sk.id)) {
-      applySelection([{ id: handle.sk.id, mode: 'vertex', vertIndex: handle.handleIndex }], additive);
+      applySelection([{ id: handle.sk.id, mode: 'vertex', vertIndex: handle.handleIndex }], additive, { mode });
       return true;
     }
     if (!hit) return true;
 
+    const edgeCount = (hit.curve.world && hit.curve.world.length > 1) ? hit.curve.world.length - 1 : 0;
+    const bounding = [];
+    for (let i = 0; i < edgeCount; i++) bounding.push({ id: hit.curve.id, mode: 'segment', segIndex: i });
+
     if (count === 3) {
-      applySelection(connectedIds(hit.curve.id).map(id => ({ id, mode: 'curve' })), additive);
-      if (hit.curve.closed) applySelection([{ id: hit.curve.id, mode: 'face' }], true);
+      const recs = [];
+      for (const id of connectedIds(hit.curve.id)) {
+        recs.push({ id, mode: 'curve' });
+        const rec = sketchRecords().find(r => r.id === id);
+        if (rec && rec.sk && rec.sk.closed) recs.push({ id, mode: 'face' });
+      }
+      applySelection(recs, additive, { mode });
       if (C().showToast) C().showToast('Selected everything connected');
       return true;
     }
     if (count === 2) {
-      const recs = [{ id: hit.curve.id, mode: 'curve' }];
-      if (hit.curve.closed || hit.kind === 'face') recs.push({ id: hit.curve.id, mode: 'face' });
-      applySelection(recs, false);
-      if (wasSelectedBeforeSequence && addPointOnCurve(hit, e)) {
+      if (hit.kind === 'face' || (hit.curve.closed && hit.kind !== 'edge')) {
+        applySelection([{ id: hit.curve.id, mode: 'face' }].concat(bounding), false);
+        if (C().showToast) C().showToast('Selected face and bounding edges');
+      } else {
+        const recs = [{ id: hit.curve.id, mode: 'segment', segIndex: hit.index }];
+        if (hit.curve.closed) recs.push({ id: hit.curve.id, mode: 'face' });
         applySelection(recs, false);
-        if (C().showToast) C().showToast('Added curve point and selected the bounded face');
-        return true;
+        if (C().showToast) C().showToast(hit.curve.closed ? 'Selected edge and connected face' : 'Selected edge');
       }
-      if (C().showToast) C().showToast(hit.curve.closed ? 'Selected curve and bounded face' : 'Selected curve');
       return true;
     }
-    if (e.altKey) {
-      applySelection([{ id: hit.curve.id, mode: 'segment', segIndex: hit.index }], additive);
+    if (hit.kind === 'face') {
+      applySelection([{ id: hit.curve.id, mode: 'face' }], additive, { mode });
       return true;
     }
-    applySelection([{ id: hit.curve.id, mode: hit.kind === 'face' ? 'face' : 'curve' }], additive);
+    if (hit.kind === 'vertex') {
+      applySelection([{ id: hit.curve.id, mode: 'vertex', vertIndex: hit.index }], additive, { mode });
+      return true;
+    }
+    applySelection([{ id: hit.curve.id, mode: 'segment', segIndex: hit.index }], additive, { mode });
     return true;
   }
 
@@ -404,7 +471,7 @@
       return false;
     }
     const hit = pickAtEvent(e, { allowFace: true, preferVertex: false });
-    const next = hit ? { id: hit.curve.id, kind: 'curve', index: hit.index } : null;
+    const next = hit ? { id: hit.curve.id, kind: hit.kind === 'face' ? 'face' : 'edge', index: hit.index } : null;
     const changed = JSON.stringify(next) !== JSON.stringify(hover);
     hover = next;
     if (changed) refresh();
@@ -460,31 +527,47 @@
     const byId = new Map(records.map(r => [r.id, r]));
     if (hover && byId.has(hover.id) && !isSelected(hover.id)) {
       const rec = byId.get(hover.id);
-      addLine(rec.world.map(p => p.clone().addScaledVector(rec.sk.normal, 0.18)), 0xfacc15, 935);
+      if (hover.kind === 'edge' && rec.world[hover.index] && rec.world[hover.index + 1]) {
+        addLine([
+          rec.world[hover.index].clone().addScaledVector(rec.sk.normal, 0.18),
+          rec.world[hover.index + 1].clone().addScaledVector(rec.sk.normal, 0.18),
+        ], 0xfacc15, 935);
+      } else {
+        addLine(rec.world.map(p => p.clone().addScaledVector(rec.sk.normal, 0.18)), 0xfacc15, 935);
+      }
     }
     for (const sel of selected) {
       const rec = byId.get(sel.id);
       if (!rec) continue;
+      const whole = sel.mode === 'face' || sel.mode === 'curve';
       if (sel.mode === 'segment' && rec.world[sel.segIndex] && rec.world[sel.segIndex + 1]) {
         addLine([
           rec.world[sel.segIndex].clone().addScaledVector(rec.sk.normal, 0.2),
           rec.world[sel.segIndex + 1].clone().addScaledVector(rec.sk.normal, 0.2),
         ], 0xf97316, 945);
-      } else {
+      } else if (whole) {
         addLine(rec.world.map(p => p.clone().addScaledVector(rec.sk.normal, 0.2)), 0xf97316, 945);
       }
-      if (sel.mode === 'face' && rec.sk.closed && C().uvToWorld) {
-        // Face selection is shown by the orange outline plus control points.
+      const endpointIdx = new Set();
+      if (sel.mode === 'segment') {
+        endpointIdx.add(sel.segIndex);
+        endpointIdx.add(sel.segIndex + 1);
+        if (rec.sk.closed && sel.segIndex + 1 >= rec.verts.length) endpointIdx.add(0);
       }
       for (const v of rec.verts) {
         const tangent = v.kind === 'tanIn' || v.kind === 'tanOut';
-        if (tangent) {
+        const show = whole || tangent
+          || (sel.mode === 'vertex' && v.i === sel.vertIndex)
+          || (sel.mode === 'segment' && !tangent && endpointIdx.has(v.i));
+        if (!show) continue;
+        if (tangent && whole) {
           const fit = rec.verts.find(x => x.kind === 'fit' && x.i === v.i);
           if (fit) addLine([
             fit.pt.clone().addScaledVector(rec.sk.normal, 0.22),
             v.pt.clone().addScaledVector(rec.sk.normal, 0.22),
           ], 0x22d3ee, 948);
         }
+        if (tangent && !whole) continue;
         addDot(
           v.pt.clone().addScaledVector(rec.sk.normal, 0.22),
           sel.mode === 'vertex' && v.i === sel.vertIndex ? 0xfb7185 : (tangent ? 0x22d3ee : 0xf97316)
@@ -513,7 +596,7 @@
       '<button type="button" class="tb-btn" id="insp-sk-del">Delete</button>' +
       '<button type="button" class="tb-btn" id="insp-sk-lock">' + lockLbl + '</button>' +
       '</div>' +
-      '<div class="empty-inspector" style="margin-top:8px;">Drag fit points or cyan tangent handles to reshape. Double-click selects the curve and its face; double-click again to add a point. Triple-click selects everything connected. Delete removes the selected point. Alt-click picks a segment.</div>' +
+      '<div class="empty-inspector" style="margin-top:8px;">Drag fit points or cyan tangent handles to reshape. Double-click selects the curve and its face; double-click again to add a point. Triple-click selects everything connected. Delete removes the selected point. Click an edge to select that edge.</div>' +
       '</div>'
     );
   }
@@ -544,14 +627,95 @@
         if (h && (h.kind === 'fit' || h.kind === 'ctrl') && deleteFitPoint(sk, h.i)) return true;
       }
     }
+    const segSel = selected.length === 1 && selected[0].mode === 'segment' ? selected[0] : null;
+    if (segSel && deleteOneSegment(segSel)) return true;
     pushUndo();
     const ids = new Set(selected.map(s => s.id));
+    const sketches = C().getDrawnSketches ? C().getDrawnSketches() : [];
+    const openSegs = [];
+    for (const id of ids) {
+      const sk = sketches.find((s) => s && s.id === id);
+      if (sk && !sk.closed && C().sketchWorldSegments) openSegs.push(...C().sketchWorldSegments(sk));
+    }
     if (C().deleteSketchesById) C().deleteSketchesById([...ids]);
+    if (openSegs.length && C().removeSketchEdgeAndMerge) {
+      for (const seg of openSegs) C().removeSketchEdgeAndMerge(seg);
+    }
     selected = [];
     hover = null;
     refresh();
     if (C().renderInspector) C().renderInspector();
+    if (C().commitSketchHistory) C().commitSketchHistory('eraser', 'Delete sketch');
     if (C().showToast) C().showToast('Deleted sketch');
+    return true;
+  }
+
+  function worldOutline(sk) {
+    const api = C();
+    if (!sk || !api) return [];
+    if (Array.isArray(sk.worldPoints) && sk.worldPoints.length >= 2 && sk.kind !== 'rect') {
+      return sk.worldPoints.map(p => api.asVec3 ? api.asVec3(p) : p);
+    }
+    if (typeof api.sampleSketchOutlineUV === 'function' && typeof api.uvToWorld === 'function') {
+      const uv = api.sampleSketchOutlineUV(sk) || [];
+      return uv.map(([u, v]) => api.uvToWorld(sk, u, v, 0));
+    }
+    return [];
+  }
+
+  function deleteOneSegment(sel) {
+    const sk = findSketch(sel.id);
+    if (!sk || sel.segIndex == null) return false;
+    const pts = worldOutline(sk);
+    const closed = !!(sk.closed || sk.kind === 'rect' || sk.kind === 'circle');
+    const count = closed ? pts.length : Math.max(0, pts.length - 1);
+    if (count < 2 || sel.segIndex < 0 || sel.segIndex >= count) return false;
+    pushUndo();
+    const a = pts[sel.segIndex];
+    const b = closed ? pts[(sel.segIndex + 1) % pts.length] : pts[sel.segIndex + 1];
+    if (a && b && C().removeSketchEdgeAndMerge) {
+      C().removeSketchEdgeAndMerge({ a: [a.x, a.y, a.z], b: [b.x, b.y, b.z], src: sk.id });
+      selected = [];
+      hover = null;
+      refresh();
+      if (C().commitSketchHistory) C().commitSketchHistory('eraser', 'Delete sketch edge');
+      if (C().showToast) C().showToast('Deleted edge');
+      return true;
+    }
+    const pieces = [];
+    if (closed) {
+      const ordered = [];
+      for (let i = 1; i <= pts.length; i++) ordered.push(pts[(sel.segIndex + i) % pts.length]);
+      pieces.push(ordered);
+    } else {
+      const left = pts.slice(0, sel.segIndex + 1);
+      const right = pts.slice(sel.segIndex + 1);
+      if (left.length >= 2) pieces.push(left);
+      if (right.length >= 2) pieces.push(right);
+    }
+    if (C().deleteSketchesById) C().deleteSketchesById([sk.id]);
+    const sketches = C().getDrawnSketches ? C().getDrawnSketches() : null;
+    for (const piece of pieces) {
+      if (!sketches) break;
+      sketches.push({
+        id: 'sk_' + Date.now().toString(16) + '_' + Math.random().toString(16).slice(2, 6),
+        kind: 'polyline',
+        closed: false,
+        planeOrigin: piece[0],
+        uAxis: sk.uAxis,
+        vAxis: sk.vAxis,
+        normal: sk.normal,
+        worldPoints: piece,
+        pathSegs: piece.slice(0, -1).map((p, i) => ({ kind: 'line', a: [p.x, p.y, p.z], b: [piece[i + 1].x, piece[i + 1].y, piece[i + 1].z] })),
+      });
+    }
+    selected = [];
+    hover = null;
+    if (C().renderDrawnSketches) C().renderDrawnSketches();
+    if (C().rebuildSnapCache) C().rebuildSnapCache();
+    refresh();
+    if (C().commitSketchHistory) C().commitSketchHistory('eraser', 'Delete sketch edge');
+    if (C().showToast) C().showToast('Deleted edge');
     return true;
   }
 
@@ -774,6 +938,126 @@
     refresh();
   }
 
+  function selectionStretches() {
+    return selected.length > 0 && selected.every(s => s.mode === 'segment' || s.mode === 'vertex');
+  }
+
+  function outlineCount(sk) {
+    const api = C();
+    if (sk && sk.closed && api.sampleSketchOutlineUV) return (api.sampleSketchOutlineUV(sk) || []).length;
+    return (sk && sk.worldPoints) ? sk.worldPoints.length : 0;
+  }
+
+  function movedVertexIndexes(sk) {
+    const n = outlineCount(sk);
+    const idx = new Set();
+    for (const sel of selected) {
+      if (sel.id !== sk.id) continue;
+      if (sel.mode === 'vertex' && Number.isFinite(sel.vertIndex)) idx.add(sel.vertIndex);
+      if (sel.mode === 'segment' && Number.isFinite(sel.segIndex)) {
+        idx.add(sel.segIndex);
+        const next = sel.segIndex + 1;
+        idx.add(sk.closed && n > 0 && next >= n ? 0 : next);
+      }
+    }
+    return idx;
+  }
+
+  function stillAxisRect(pts) {
+    if (!pts || pts.length !== 4) return false;
+    const us = pts.map(p => p[0]);
+    const vs = pts.map(p => p[1]);
+    const uMin = Math.min(...us), uMax = Math.max(...us);
+    const vMin = Math.min(...vs), vMax = Math.max(...vs);
+    if (uMax - uMin < 0.2 || vMax - vMin < 0.2) return false;
+    return pts.every(([u, v]) => (Math.abs(u - uMin) < 0.05 || Math.abs(u - uMax) < 0.05)
+      && (Math.abs(v - vMin) < 0.05 || Math.abs(v - vMax) < 0.05));
+  }
+
+  function applyWorldDeltaToSketch(sk, indexes, delta) {
+    const api = C();
+    if (!sk || sk.locked || !api.worldToUV || !api.uvToWorld) return { ok: false, reason: 'Sketch is locked' };
+    const n = sk.normal;
+    const planar = delta.clone();
+    if (n) planar.addScaledVector(n, -planar.dot(n));
+    if (sk.kind === 'rect') {
+      const corners = [[sk.uMin, sk.vMin], [sk.uMax, sk.vMin], [sk.uMax, sk.vMax], [sk.uMin, sk.vMax]];
+      for (const i of indexes) {
+        if (!corners[i]) continue;
+        const w = api.uvToWorld(sk, corners[i][0], corners[i][1], 0).add(planar);
+        corners[i] = api.worldToUV(sk, w);
+      }
+      if (stillAxisRect(corners)) {
+        sk.uMin = Math.min(...corners.map(p => p[0]));
+        sk.uMax = Math.max(...corners.map(p => p[0]));
+        sk.vMin = Math.min(...corners.map(p => p[1]));
+        sk.vMax = Math.max(...corners.map(p => p[1]));
+        return { ok: true };
+      }
+      if (corners.some((p, i) => {
+        const q = corners[(i + 1) % 4];
+        return Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.2;
+      })) return { ok: false, reason: 'That move would collapse the face' };
+      sk.kind = 'polygon';
+      sk.points = corners;
+      sk.closed = true;
+      return { ok: true, skewed: true };
+    }
+    if ((sk.kind === 'polygon' || sk.kind === 'split_ring') && sk.points) {
+      for (const i of indexes) {
+        if (!sk.points[i]) continue;
+        const w = api.uvToWorld(sk, sk.points[i][0], sk.points[i][1], 0).add(planar);
+        sk.points[i] = api.worldToUV(sk, w);
+      }
+      return { ok: true, skewed: true };
+    }
+    if (sk.kind === 'profile' && sk.segments) {
+      const verts = controlPoints(sk);
+      for (const i of indexes) {
+        const vert = verts.find(v => v.i === i && v.uv);
+        if (!vert) continue;
+        const w = vert.pt.clone().add(planar);
+        applyVertexDrag(sk, vert, w);
+      }
+      return { ok: true, skewed: true };
+    }
+    if (sk.worldPoints) {
+      for (const i of indexes) {
+        const p = sk.worldPoints[i];
+        if (!p) continue;
+        if (p.isVector3) p.add(planar);
+        else { p[0] += planar.x; p[1] += planar.y; p[2] += planar.z; }
+      }
+      return { ok: true, skewed: true };
+    }
+    return { ok: false, reason: 'That sketch cannot be stretched' };
+  }
+
+  function stretchSelected(delta) {
+    const api = C();
+    const d = delta && delta.isVector3 ? delta : new api.THREE.Vector3(delta.x || 0, delta.y || 0, delta.z || 0);
+    const ids = [...new Set(selected.map(s => s.id))];
+    let skewed = false;
+    for (const id of ids) {
+      const sk = findSketch(id);
+      const result = applyWorldDeltaToSketch(sk, movedVertexIndexes(sk), d);
+      if (!result.ok) return result;
+      if (result.skewed) skewed = true;
+    }
+    if (api.renderDrawnSketches) api.renderDrawnSketches();
+    if (api.rebuildSnapCache) api.rebuildSnapCache();
+    refresh();
+    return { ok: true, skewed };
+  }
+
+  function snapshotSelectionSketches() {
+    return snapshotSketches();
+  }
+
+  function restoreSelectionSketches(snap) {
+    restoreSketches(snap);
+  }
+
   function applyVertexDrag(sk, vert, worldPt) {
     const api = C();
     if (!sk || sk.locked || !api.worldToUV) return;
@@ -940,24 +1224,17 @@
     }, true);
 
     document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        if (e.shiftKey ? redoStack.length : undoStack.length) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          if (e.shiftKey) redoSketch(); else undoSketch();
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && redoStack.length) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        redoSketch();
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
+        // Server undo restores sketches and their dimensions together. A local
+        // sketch-only undo would bring the rectangle back and leave the dims gone.
+        clearSelectionVisuals();
         return;
       }
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (C().getSelectedConstraintId && C().getSelectedConstraintId()) return;
       if (!selected.length) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -983,6 +1260,10 @@
       bindInspector,
       deleteSelected,
       moveSelected,
+      selectionStretches,
+      stretchSelected,
+      snapshotSelectionSketches,
+      restoreSelectionSketches,
       sketchesInBox: (x0, y0, x1, y1) => {
         const box = Pick().normalizeBox(x0, y0, x1, y1);
         return Pick().curvesInBox(sketchRecords(), box, { isVisible: (c) => layerVisible(c.sk) }).map(c => c.id);
@@ -991,6 +1272,8 @@
         applySelection((ids || []).map(id => ({ id, mode: 'curve' })), additive, { keepParts: true });
       },
       refresh,
+      pruneToLive,
+      clearSelectionVisuals,
       layerVisible,
       isDragging: () => !!drag,
       canUndo: () => undoStack.length > 0,
