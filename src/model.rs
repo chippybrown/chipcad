@@ -1579,10 +1579,44 @@ impl AppState {
                 }
             }
 
-            self.project.parts[idx].steps.push(op);
+            let before_bbox = self.cache.get(part_id).and_then(|r| r.as_ref().ok()).map(|ev| (ev.bbox_min, ev.bbox_max));
+            self.project.parts[idx].steps.push(op.clone());
             if let Err(e) = self.rebuild_part(part_id) {
                 self.undo().ok();
                 return Err(e);
+            }
+            if let (PartOp::PushPull { face_point, normal, distance, .. }, Some((bmin, bmax))) = (&op, before_bbox) {
+                let after = self.cache.get(part_id).and_then(|r| r.as_ref().ok());
+                let unchanged = after.map(|ev| {
+                    (0..3).all(|i| (ev.bbox_min[i] - bmin[i]).abs() < 1e-4 && (ev.bbox_max[i] - bmax[i]).abs() < 1e-4)
+                }).unwrap_or(true);
+                let point_off_part = face_point[0] < bmin[0] - 1.0 || face_point[0] > bmax[0] + 1.0
+                    || face_point[1] < bmin[1] - 1.0 || face_point[1] > bmax[1] + 1.0
+                    || face_point[2] < bmin[2] - 1.0 || face_point[2] > bmax[2] + 1.0;
+                if unchanged && point_off_part && distance.abs() >= 0.01 {
+                    let retry_face = self.cache.get(part_id).and_then(|r| r.as_ref().ok()).and_then(|part| {
+                        part.faces.iter().min_by(|a, b| {
+                            let da = (a.centroid[0] - face_point[0]).powi(2) + (a.centroid[1] - face_point[1]).powi(2) + (a.centroid[2] - face_point[2]).powi(2);
+                            let db = (b.centroid[0] - face_point[0]).powi(2) + (b.centroid[1] - face_point[1]).powi(2) + (b.centroid[2] - face_point[2]).powi(2);
+                            da.total_cmp(&db)
+                        }).map(|face| (face.centroid, face.normal.unwrap_or(*normal)))
+                    });
+                    if let Some((centroid, face_normal)) = retry_face {
+                            let retry = PartOp::PushPull {
+                                id: op.id().to_string(),
+                                face_point: centroid,
+                                normal: face_normal,
+                                distance: *distance,
+                            };
+                            if let Some(last) = self.project.parts[idx].steps.last_mut() {
+                                *last = retry;
+                            }
+                            if let Err(e) = self.rebuild_part(part_id) {
+                                self.undo().ok();
+                                return Err(e);
+                            }
+                    }
+                }
             }
         } else {
             // Direct / no-history mode: apply directly to current body and bake to STEP.

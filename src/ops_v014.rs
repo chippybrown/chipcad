@@ -2250,4 +2250,66 @@ mod tests_v014 {
         let res = eval_expr("width / 2 - thickness + 1in", &vars).unwrap();
         assert!((res - (300.0 - 19.05 + 25.4)).abs() < 1e-6);
     }
+
+    #[test]
+    fn mesh_face_push_pull_grows_bbox_by_ten_mm() {
+        let obj = "v 0 0 0\nv 40 0 0\nv 40 30 0\nv 0 30 0\nv 0 0 20\nv 40 0 20\nv 40 30 20\nv 0 30 20\nf 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n";
+        let mut app = AppState::new();
+        let id = app.import_mesh_bytes(obj.as_bytes(), "rack.obj").unwrap();
+        let before = app.state_dto().parts.iter().find(|p| p.id == id).unwrap().clone();
+        let face = before.faces.get(1).expect("clustered face 1");
+        let normal = face.normal.expect("face normal");
+        let op_id = app.project.alloc_id("op");
+        app.apply_op(
+            &id,
+            PartOp::PushPull {
+                id: op_id,
+                face_point: face.centroid,
+                normal,
+                distance: 10.0,
+            },
+        )
+        .unwrap();
+        let after = app.state_dto().parts.into_iter().find(|p| p.id == id).unwrap();
+        let axis = if normal[0].abs() > 0.9 { 0 } else if normal[1].abs() > 0.9 { 1 } else { 2 };
+        let before_span = before.bbox_max[axis] - before.bbox_min[axis];
+        let after_span = after.bbox_max[axis] - after.bbox_min[axis];
+        assert!(
+            (after_span - before_span - 10.0).abs() < 0.2,
+            "face 1 push/pull should grow the bbox by 10 mm, before {before_span} after {after_span} normal {normal:?}"
+        );
+    }
+
+    #[test]
+    fn imported_step_face_push_pull_grows_bbox_by_ten_mm() {
+        let mut app = AppState::new();
+        let box_id = app.add_box(Some("src".into()), 40.0, 30.0, 20.0, [0.0, 0.0, 0.0]).unwrap();
+        let bodies = app.export_bodies(Some(&box_id)).unwrap();
+        let refs: Vec<&solidcraft_kernel::Body> = bodies.iter().map(|(_, b)| *b).collect();
+        let step = crate::io::export_step(&refs, "rack").unwrap();
+        let ids = app.import_step(&step, "rack.step").unwrap();
+        let id = ids[0].clone();
+        let before = app.state_dto().parts.into_iter().find(|p| p.id == id).unwrap();
+        let face = before.faces.get(1).expect("imported face 1");
+        let normal = face.normal.expect("face normal");
+        let op_id = app.project.alloc_id("op");
+        app.apply_op(
+            &id,
+            PartOp::PushPull {
+                id: op_id,
+                face_point: face.centroid,
+                normal,
+                distance: 10.0,
+            },
+        )
+        .unwrap();
+        let after = app.state_dto().parts.into_iter().find(|p| p.id == id).unwrap();
+        let axis = if normal[0].abs() > 0.9 { 0 } else if normal[1].abs() > 0.9 { 1 } else { 2 };
+        let before_span = before.bbox_max[axis] - before.bbox_min[axis];
+        let after_span = after.bbox_max[axis] - after.bbox_min[axis];
+        assert!(
+            (after_span - before_span - 10.0).abs() < 0.2,
+            "imported face 1 push/pull should grow the bbox by 10 mm, before {before_span} after {after_span} normal {normal:?}"
+        );
+    }
 }

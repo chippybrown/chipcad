@@ -3706,6 +3706,20 @@ function sketchCentroidUV(sk) {
   return [su / pts.length, sv / pts.length];
 }
 
+function pushPullFacePoint(partId, face, hitPoint) {
+  const centroid = face && Array.isArray(face.centroid) ? face.centroid : null;
+  if (!Array.isArray(hitPoint) || hitPoint.length < 3) return centroid;
+  const part = appState?.parts?.find(p => p.id === partId);
+  if (part && Array.isArray(part.bbox_min) && Array.isArray(part.bbox_max)) {
+    const pad = 2;
+    const inside = hitPoint[0] >= part.bbox_min[0] - pad && hitPoint[0] <= part.bbox_max[0] + pad
+      && hitPoint[1] >= part.bbox_min[1] - pad && hitPoint[1] <= part.bbox_max[1] + pad
+      && hitPoint[2] >= part.bbox_min[2] - pad && hitPoint[2] <= part.bbox_max[2] + pad;
+    if (!inside && centroid) return centroid;
+  }
+  return hitPoint;
+}
+
 function faceNormalFromMesh(partId, faceIndex) {
   const entry = partMeshes.get(partId);
   if (!entry || !entry.triFaces || !entry.positions || !entry.indices) return null;
@@ -5179,6 +5193,7 @@ function ppUpdateFromArrowDrag(e) {
   if (!e.altKey && step > 0) delta = snapToStep(delta, step);
   drag.deltaMm = delta;
   drag.wheelDeltaMm = delta;
+  if (Math.abs(delta) >= 0.05) drag.lastNonZeroDeltaMm = delta;
   drag.upTo = null;
   drag.upToRef = null;
   ppClearUpToVisual();
@@ -5199,6 +5214,7 @@ function ppUpdateFromHover(e) {
   if (!e.altKey && step > 0) delta = snapToStep(delta, step);
   drag.deltaMm = delta;
   drag.wheelDeltaMm = delta;
+  if (Math.abs(delta) >= 0.05) drag.lastNonZeroDeltaMm = delta;
   drag.upTo = null;
   drag.upToRef = null;
   ppClearUpToVisual();
@@ -5219,6 +5235,13 @@ async function ppCommitDrag(drag) {
   hidePushPullReadout();
   ppSuppressNextClick = true;
   setTimeout(() => { ppSuppressNextClick = false; }, 180);
+  const typedDist = parseLenMm(ppDistInput.value);
+  if (Math.abs(drag.deltaMm) < 0.01 && Number.isFinite(typedDist) && Math.abs(typedDist) >= 0.01) {
+    drag.deltaMm = typedDist;
+  }
+  if (Math.abs(drag.deltaMm) < 0.01 && Number.isFinite(drag.lastNonZeroDeltaMm) && Math.abs(drag.lastNonZeroDeltaMm) >= 0.05) {
+    drag.deltaMm = drag.lastNonZeroDeltaMm;
+  }
   if (Math.abs(drag.deltaMm) < 0.01 && !(drag.isSketch && ppThroughInput.checked)) {
     applyLiveMeshStretch(drag.stretch, drag.normal, 0);
     selectedFace = null;
@@ -5243,11 +5266,12 @@ async function ppCommitDrag(drag) {
   const opp = bi && drag.face && drag.face.normal ? ppFindOppositeFace(drag.partId, drag.face.normal) : null;
   const dispVal = toDisplay(drag.deltaMm);
   const dispStr = prefs.units === 'in' ? dispVal.toFixed(3) : dispVal.toFixed(1);
+  const pushDist = Math.abs(drag.deltaMm) >= 0.01 ? drag.deltaMm : parseLenMm(ppDistInput.value);
   const ok = await ppApplyFaceDistance({
     partId: drag.partId,
-    facePoint: drag.hitPoint || drag.face.centroid,
-    normal: drag.face.normal,
-  }, drag.deltaMm);
+    facePoint: pushPullFacePoint(drag.partId, drag.face, drag.hitPoint),
+    normal: (drag.face && drag.face.normal) || [drag.normal.x, drag.normal.y, drag.normal.z],
+  }, pushDist);
   if (!ok) {
     // Keep the face selected so the inline Use Max button can finish the job.
     selectedFace = { partId: drag.partId, faceIndex: drag.faceIndex, face: drag.face, hitPoint: drag.hitPoint };
@@ -5438,7 +5462,8 @@ window.addEventListener('pointerup', async (e) => {
     drag.draggingArrow = false;
     drag.faceDrag = false;
     controls.enabled = true;
-    if (movedPx >= 5 && Math.abs(drag.deltaMm) >= 0.05) {
+    const shownDist = parseLenMm(ppDistInput.value);
+    if (movedPx >= 5 && (Math.abs(drag.deltaMm) >= 0.05 || (Number.isFinite(shownDist) && Math.abs(shownDist) >= 0.05))) {
       await ppCommitDrag(drag);
       return;
     }
@@ -9248,9 +9273,6 @@ function startInlineDimEdit(rec) {
     rec.finish = null;
     while (applying) await new Promise(r => setTimeout(r, 30));
     if (commit) {
-      if (inlineAssign && window.ChipCADFx && window.ChipCADFx.applyInlineDimension) {
-        await window.ChipCADFx.applyInlineDimension(rec, raw);
-      }
       let targetMm = inlineAssign ? parseLenMm(inlineAssign[2]) : parseLenMm(raw);
       if (rec.kind === 'placed' && rec.ref?.radial) {
         const m = String(raw).trim().match(/^([rRØø]|dia|diam)?\s*(.+)$/);
@@ -9266,6 +9288,11 @@ function startInlineDimEdit(rec) {
       }
       if (Number.isFinite(targetMm) && targetMm >= 0.5 && Math.abs(targetMm - lastAppliedMm) > 0.005) {
         await applyDimEditValue(rec, targetMm);
+      }
+      if (inlineAssign && window.ChipCADFx && window.ChipCADFx.applyInlineDimension) {
+        await window.ChipCADFx.applyInlineDimension(rec, raw);
+        if (rec.ref) rec.ref.paramName = inlineAssign[1];
+        saveSceneMetaToServer();
       }
     } else if (Math.abs(lastAppliedMm - startMm) > 1e-6) {
       await applyDimEditValue(rec, startMm); // Escape reverts wheel changes too
@@ -9508,7 +9535,8 @@ async function applyDrivingDimension(d, targetMm) {
     return;
   }
   // CC-138: dimension pills bound to a global parameter drive the parametric rebuild.
-  if (d.paramName && window.ChipCADParametric?.driveDimension) {
+  // A name typed onto a dimension that is not bound yet still has to resize the solid.
+  if (d.paramName && window.ChipCADParametric?.driveDimension && window.ChipCADParametric.hasBindings?.()) {
     await window.ChipCADParametric.driveDimension(d, targetMm);
     return;
   }
@@ -11583,6 +11611,7 @@ ppDistInput.addEventListener('input', () => {
   if (Number.isFinite(d)) {
     ppDrag.deltaMm = d;
     ppDrag.wheelDeltaMm = d;
+    if (Math.abs(d) >= 0.05) ppDrag.lastNonZeroDeltaMm = d;
     ppDrag.upTo = null;
     ppDrag.upToRef = null;
     ppClearUpToVisual();
@@ -11631,7 +11660,11 @@ async function applyPushPullInner() {
     return okAll;
   }
   if (!selectedFace) return false;
-  if (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-4) {
+  let commitMm = distMm;
+  if ((!Number.isFinite(commitMm) || Math.abs(commitMm) < 1e-4) && ppDrag && Number.isFinite(ppDrag.lastNonZeroDeltaMm)) {
+    commitMm = ppDrag.lastNonZeroDeltaMm;
+  }
+  if (!Number.isFinite(commitMm) || Math.abs(commitMm) < 1e-4) {
     ppCancelDrag(true);
     showToast('Push/Pull cancelled. The face is unchanged.');
     return false;
@@ -11648,7 +11681,7 @@ async function applyPushPullInner() {
   if (ppMode === 'new' && !faceSel.isRadialCylinder) {
     const sk = extractFaceRectSketch(faceSel.partId, faceSel.faceIndex, faceSel.face);
     if (sk) {
-      await commitSketchExtrude(sk, distMm, true, false);
+      await commitSketchExtrude(sk, commitMm, true, false);
       selectedFace = null;
       return;
     }
@@ -11658,9 +11691,9 @@ async function applyPushPullInner() {
   const opp = bi && faceSel.face && faceSel.face.normal ? ppFindOppositeFace(faceSel.partId, faceSel.face.normal) : null;
   const ok = await ppApplyFaceDistance({
     partId: faceSel.partId,
-    facePoint: faceSel.hitPoint || faceSel.face.centroid,
-    normal: faceSel.face.normal,
-  }, distMm);
+    facePoint: pushPullFacePoint(faceSel.partId, faceSel.face, faceSel.hitPoint),
+    normal: faceSel.face.normal || faceNormalFromMesh(faceSel.partId, faceSel.faceIndex),
+  }, commitMm);
   if (ok) {
     let biApplied = false;
     if (bi && opp && opp.face && opp.face.normal) {
@@ -11668,12 +11701,12 @@ async function applyPushPullInner() {
         partId: faceSel.partId,
         facePoint: opp.face.centroid,
         normal: opp.face.normal,
-      }, distMm);
+      }, commitMm);
     }
     ppBidirectional = false;
     selectedFace = null;
     hideHuds();
-    showToast(biApplied ? `Push / Pull symmetric (±${fmtLenUnit(Math.abs(distMm))})` : `Push / Pull ${distMm > 0 ? '+' : ''}${fmtLenUnit(distMm)}`);
+    showToast(biApplied ? `Push / Pull symmetric (±${fmtLenUnit(Math.abs(commitMm))})` : `Push / Pull ${commitMm > 0 ? '+' : ''}${fmtLenUnit(commitMm)}`);
     if (faceSel.face && faceSel.face.normal && !faceSel.isRadialCylinder) {
       if (resolvedLink) {
         recordUpToLink(faceSel.partId, faceSel.face.normal, resolvedLink.targetPartId, resolvedLink.targetNormal);
@@ -11682,10 +11715,10 @@ async function applyPushPullInner() {
       }
       await propagateUpToLinks(faceSel.partId, faceSel.face.normal);
     }
-    lastPushPullDistance = distMm;
+    lastPushPullDistance = commitMm;
     if (prefs.autoDims && faceSel.face) {
-      maybeAutoDimensionPushPull(faceSel, distMm);
-      keepAutoDimsOnLatestPart(distMm);
+      maybeAutoDimensionPushPull(faceSel, commitMm);
+      keepAutoDimsOnLatestPart(commitMm);
       commitClientScene('dim', 'Push/Pull dimension');
     }
     return true;
