@@ -10,6 +10,7 @@ import {
 import { pickNiceStepMm, snapToStep } from '/wheel-step.js';
 import { inferSketchConstraints, constraintStatus, renderConstraintGlyphs } from '/sketch-constraints.js';
 import { createHudDims } from '/hud-dims.js?v=0.1.46';
+import { resolvePushPullCommitMm, pushPullCommitReady } from '/push-pull-commit.js?v=0.1.57-pp';
 let v014Ctrl = null;
 let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
@@ -3921,6 +3922,19 @@ function rayAxisParam(e, origin, normal) {
   return (b * f - d) / denom;
 }
 
+function rayAxisParamStable(e, origin, normal) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const rd = raycaster.ray.direction;
+  const denom = 1.0 - normal.dot(rd) * normal.dot(rd);
+  if (Math.abs(denom) < 1e-5) return NaN;
+  return rayAxisParam(e, origin, normal);
+}
+
 function vKey(x, y, z) {
   return `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
 }
@@ -5187,7 +5201,8 @@ function ppStickyHint(drag) {
 function ppUpdateFromArrowDrag(e) {
   const drag = ppDrag;
   if (!drag) return;
-  const t = rayAxisParam(e, drag.origin, drag.normal);
+  const t = rayAxisParamStable(e, drag.origin, drag.normal);
+  if (!Number.isFinite(t)) return;
   let delta = (drag.dragBaseDeltaMm || 0) + (t - (drag.dragStartT || 0));
   const step = computeAutoWheelStep({ e, worldPt: drag.origin }).mm;
   if (!e.altKey && step > 0) delta = snapToStep(delta, step);
@@ -5199,6 +5214,7 @@ function ppUpdateFromArrowDrag(e) {
   ppClearUpToVisual();
   ppApplyDeltaToPreview(drag, e, null);
   syncPpDistPill();
+  if (drag.sticky) ppStickyHint(drag);
   if (ppDragBadge.style.display !== 'none' && e && e.clientX != null) {
     ppDragBadge.style.left = (e.clientX + 14) + 'px';
     ppDragBadge.style.top = (e.clientY - 26) + 'px';
@@ -5208,7 +5224,8 @@ function ppUpdateFromArrowDrag(e) {
 function ppUpdateFromHover(e) {
   const drag = ppDrag;
   if (!drag) return;
-  const t = rayAxisParam(e, drag.origin, drag.normal);
+  const t = rayAxisParamStable(e, drag.origin, drag.normal);
+  if (!Number.isFinite(t)) return;
   let delta = (drag.dragBaseDeltaMm || 0) + (t - (drag.dragStartT ?? drag.startT ?? 0));
   const step = computeAutoWheelStep({ e, worldPt: drag.origin }).mm;
   if (!e.altKey && step > 0) delta = snapToStep(delta, step);
@@ -5220,6 +5237,7 @@ function ppUpdateFromHover(e) {
   ppClearUpToVisual();
   ppApplyDeltaToPreview(drag, e, null);
   syncPpDistPill();
+  if (drag.sticky) ppStickyHint(drag);
   if (typeof syncHudDimsFromLive === 'function') syncHudDimsFromLive();
   if (ppDragBadge.style.display !== 'none' && e && e.clientX != null) {
     ppDragBadge.style.left = (e.clientX + 14) + 'px';
@@ -5235,13 +5253,14 @@ async function ppCommitDrag(drag) {
   hidePushPullReadout();
   ppSuppressNextClick = true;
   setTimeout(() => { ppSuppressNextClick = false; }, 180);
-  const typedDist = parseLenMm(ppDistInput.value);
-  if (Math.abs(drag.deltaMm) < 0.01 && Number.isFinite(typedDist) && Math.abs(typedDist) >= 0.01) {
-    drag.deltaMm = typedDist;
-  }
-  if (Math.abs(drag.deltaMm) < 0.01 && Number.isFinite(drag.lastNonZeroDeltaMm) && Math.abs(drag.lastNonZeroDeltaMm) >= 0.05) {
-    drag.deltaMm = drag.lastNonZeroDeltaMm;
-  }
+  const commitMm = resolvePushPullCommitMm({
+    deltaMm: drag.deltaMm,
+    lastNonZeroDeltaMm: drag.lastNonZeroDeltaMm,
+    typedMm: parseLenMm(ppDistInput.value),
+    hudMm: hudParseLen(hudDims.typedText?.('distance') || ''),
+    shownMm: parseLenMm(ppDistInput.value),
+  });
+  if (pushPullCommitReady(commitMm)) drag.deltaMm = commitMm;
   if (Math.abs(drag.deltaMm) < 0.01 && !(drag.isSketch && ppThroughInput.checked)) {
     applyLiveMeshStretch(drag.stretch, drag.normal, 0);
     selectedFace = null;
@@ -5295,6 +5314,7 @@ async function ppCommitDrag(drag) {
     showToast(biApplied
       ? 'Push / Pull symmetric ±' + Math.abs(dispVal).toFixed(prefs.units === 'in' ? 3 : 1) + ' ' + prefs.units
       : 'Push / Pull ' + (drag.deltaMm >= 0 ? '+' : '') + dispStr + ' ' + prefs.units + (drag.upTo ? ' · ' + drag.upTo : ''));
+    statusHintEl.textContent = 'Push / Pull ' + (drag.deltaMm >= 0 ? '+' : '') + dispStr + ' ' + prefs.units + '. Click a face to Push / Pull again.';
     if (drag.face && drag.face.normal && !drag.isRadialCylinder) {
       if (resolvedLink) {
         recordUpToLink(drag.partId, drag.face.normal, resolvedLink.targetPartId, resolvedLink.targetNormal);
@@ -5462,8 +5482,15 @@ window.addEventListener('pointerup', async (e) => {
     drag.draggingArrow = false;
     drag.faceDrag = false;
     controls.enabled = true;
-    const shownDist = parseLenMm(ppDistInput.value);
-    if (movedPx >= 5 && (Math.abs(drag.deltaMm) >= 0.05 || (Number.isFinite(shownDist) && Math.abs(shownDist) >= 0.05))) {
+    const shownDist = resolvePushPullCommitMm({
+      deltaMm: drag.deltaMm,
+      lastNonZeroDeltaMm: drag.lastNonZeroDeltaMm,
+      typedMm: parseLenMm(ppDistInput.value),
+      hudMm: hudParseLen(hudDims.typedText?.('distance') || ''),
+      shownMm: parseLenMm(ppDistInput.value),
+    });
+    if (movedPx >= 5 && pushPullCommitReady(shownDist)) {
+      drag.deltaMm = shownDist;
       await ppCommitDrag(drag);
       return;
     }
@@ -5475,8 +5502,18 @@ window.addEventListener('pointerup', async (e) => {
     syncHudDimsFromLive();
     return;
   }
-  if (drag.sticky && movedPx < 5 && Math.abs(drag.deltaMm) >= 0.05) {
-    await ppCommitDrag(drag);
+  if (drag.sticky) {
+    const commitMm = resolvePushPullCommitMm({
+      deltaMm: drag.deltaMm,
+      lastNonZeroDeltaMm: drag.lastNonZeroDeltaMm,
+      typedMm: parseLenMm(ppDistInput.value),
+      hudMm: hudParseLen(hudDims.typedText?.('distance') || ''),
+      shownMm: parseLenMm(ppDistInput.value),
+    });
+    if (pushPullCommitReady(commitMm)) {
+      drag.deltaMm = commitMm;
+      await ppCommitDrag(drag);
+    }
   }
 });
 
@@ -6558,8 +6595,15 @@ async function commitHudDims() {
   }
   if (kind === 'extrude') {
     const text = hudDims.lockedText('distance') || hudDims.typedText('distance');
-    const d = hudParseLen(text);
-    if (!Number.isFinite(d) || Math.abs(d) < 1e-4) { showToast('Invalid expression', true); return true; }
+    const typed = hudParseLen(text);
+    const d = resolvePushPullCommitMm({
+      deltaMm: ppDrag ? ppDrag.deltaMm : 0,
+      lastNonZeroDeltaMm: ppDrag ? ppDrag.lastNonZeroDeltaMm : null,
+      typedMm: parseLenMm(ppDistInput.value),
+      hudMm: typed,
+      shownMm: parseLenMm(ppDistInput.value),
+    });
+    if (!pushPullCommitReady(d)) { showToast('Invalid expression', true); return true; }
     ppDistInput.value = fmtLen(d);
     hudDims.hide();
     await applyPushPull();
@@ -11659,12 +11703,20 @@ async function applyPushPullInner() {
     }
     return okAll;
   }
-  if (!selectedFace) return false;
-  let commitMm = distMm;
-  if ((!Number.isFinite(commitMm) || Math.abs(commitMm) < 1e-4) && ppDrag && Number.isFinite(ppDrag.lastNonZeroDeltaMm)) {
-    commitMm = ppDrag.lastNonZeroDeltaMm;
+  if (!selectedFace && ppDrag && ppDrag.partId && ppDrag.face) {
+    selectedFace = { partId: ppDrag.partId, faceIndex: ppDrag.faceIndex, face: ppDrag.face, hitPoint: ppDrag.hitPoint };
+    selectedFaces = [selectedFace];
   }
-  if (!Number.isFinite(commitMm) || Math.abs(commitMm) < 1e-4) {
+  if (!selectedFace) return false;
+  const hudMm = hudDims.kind?.() === 'extrude' ? hudParseLen(hudDims.typedText('distance') || '') : NaN;
+  const commitMm = resolvePushPullCommitMm({
+    deltaMm: ppDrag ? ppDrag.deltaMm : distMm,
+    lastNonZeroDeltaMm: ppDrag ? ppDrag.lastNonZeroDeltaMm : null,
+    typedMm: distMm,
+    hudMm,
+    shownMm: distMm,
+  });
+  if (!pushPullCommitReady(commitMm)) {
     ppCancelDrag(true);
     showToast('Push/Pull cancelled. The face is unchanged.');
     return false;
@@ -11716,6 +11768,7 @@ async function applyPushPullInner() {
       await propagateUpToLinks(faceSel.partId, faceSel.face.normal);
     }
     lastPushPullDistance = commitMm;
+    statusHintEl.textContent = 'Push / Pull ' + (commitMm >= 0 ? '+' : '') + fmtLen(commitMm) + ' ' + prefs.units + '. Click a face to Push / Pull again.';
     if (prefs.autoDims && faceSel.face) {
       maybeAutoDimensionPushPull(faceSel, commitMm);
       keepAutoDimsOnLatestPart(commitMm);
