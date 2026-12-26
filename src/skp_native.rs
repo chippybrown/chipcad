@@ -87,7 +87,12 @@ pub fn parse_native_skp(bytes: &[u8]) -> Result<NativeSkpScene, String> {
 
     let mut builder = SceneBuilder::new(&model);
     builder.import_root()?;
-    builder.finish()
+    if builder.parts.is_empty() {
+        builder.import_unplaced_definitions()?;
+    }
+    let scene = builder.finish();
+    drop(model);
+    scene
 }
 
 pub fn peek_sketchup_version(bytes: &[u8]) -> Option<String> {
@@ -187,6 +192,20 @@ impl<'a> SceneBuilder<'a> {
         let mut visiting = HashSet::new();
         for inst in &root.instances {
             self.import_instance(inst, &IDENTITY_XF, None, None, &default_layer, true, 0, &mut visiting)?;
+        }
+        Ok(())
+    }
+
+    fn import_unplaced_definitions(&mut self) -> Result<(), String> {
+        let default_layer = self.default_layer_name();
+        let ids: Vec<EntityId> = self.model.definitions.keys().copied().collect();
+        for id in ids {
+            let Some(def) = self.model.definitions.get(&id) else { continue };
+            if def.faces.is_empty() {
+                continue;
+            }
+            let name = if def.name.trim().is_empty() { "Component".to_string() } else { def.name.clone() };
+            self.emit_definition_faces(def, &IDENTITY_XF, None, None, &default_layer, true, &name)?;
         }
         Ok(())
     }
@@ -538,15 +557,16 @@ fn face_vertex_loops(def: &Definition, face: &Face) -> Vec<Vec<EntityId>> {
         let mut ids = Vec::with_capacity(loop_edges.len());
         for co in loop_edges {
             let Some(edge) = def.edges.get(&co.edge_id) else {
-                ids.clear();
-                break;
+                continue;
             };
             let vid = if co.orientation >= 0 {
                 edge.v1_id
             } else {
                 edge.v2_id
             };
-            ids.push(vid);
+            if def.vertices.contains_key(&vid) {
+                ids.push(vid);
+            }
         }
         if ids.len() >= 3 {
             loops.push(ids);

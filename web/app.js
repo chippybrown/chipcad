@@ -1335,7 +1335,7 @@ const camera = new THREE.PerspectiveCamera(38, 1, 0.5, 50000);
 camera.up.set(0, 0, 1);
 camera.position.set(170, -170, 140);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
 renderer.localClippingEnabled = true;
 const activeClippingPlanes = [];
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -2733,7 +2733,7 @@ function featureEdgePositions(positions, indices) {
       const n0 = normals[tris[0]];
       keep = tris.slice(1).some((ti) => {
         const n1 = normals[ti];
-        return (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]) < cosLimit;
+        return Math.abs(n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]) < cosLimit;
       });
     }
     if (!keep) continue;
@@ -8944,7 +8944,11 @@ function updateDimensionOverlays() {
     if (!rec.editing) {
       const raw = d.radial ? radialLabelText(d) : (d.axis === 'dia' ? 'Ø ' + fmtLenUnit(len) : fmtLenUnit(len));
       const disp = isRef ? '(' + raw + ')' : raw;
-      rec.valSpan.textContent = d.label ? (d.label + ': ' + disp) : disp;
+      const label = (d.label || '').trim();
+      const labelIsValue = !label || label === raw || label === disp || label === fmtLenUnit(len);
+      rec.valSpan.textContent = labelIsValue ? disp : (label + ': ' + disp);
+      if (d.paramName) rec.el.dataset.param = d.paramName;
+      else delete rec.el.dataset.param;
     }
     if (!rec.ctxMenuBound) {
       rec.ctxMenuBound = true;
@@ -9200,8 +9204,9 @@ function startInlineDimEdit(rec) {
   const finish = async (commit) => {
     if (done) return;
     const raw = inp.value;
+    const inlineAssign = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(String(raw).trim());
     if (commit) {
-      const probe = parseLenMm(raw);
+      const probe = inlineAssign ? parseLenMm(inlineAssign[2]) : parseLenMm(raw);
       let radialOk = false;
       if (rec.kind === 'placed' && rec.ref?.radial) {
         const m = String(raw).trim().match(/^([rRØø]|dia|diam)?\s*(.+)$/);
@@ -9225,11 +9230,10 @@ function startInlineDimEdit(rec) {
     rec.finish = null;
     while (applying) await new Promise(r => setTimeout(r, 30));
     if (commit) {
-      let inlineHandled = false;
-      if (window.ChipCADFx && window.ChipCADFx.applyInlineDimension) {
-        inlineHandled = await window.ChipCADFx.applyInlineDimension(rec, raw);
+      if (inlineAssign && window.ChipCADFx && window.ChipCADFx.applyInlineDimension) {
+        await window.ChipCADFx.applyInlineDimension(rec, raw);
       }
-      let targetMm = inlineHandled ? NaN : parseLenMm(raw);
+      let targetMm = inlineAssign ? parseLenMm(inlineAssign[2]) : parseLenMm(raw);
       if (rec.kind === 'placed' && rec.ref?.radial) {
         const m = String(raw).trim().match(/^([rRØø]|dia|diam)?\s*(.+)$/);
         if (m) {
@@ -9404,7 +9408,8 @@ function applySketchDrivingDimension(d, targetMm) {
     const alongU = Math.abs(u1[1] - u2[1]) < 0.4;
     const alongV = Math.abs(u1[0] - u2[0]) < 0.4;
     const axis = alongU ? 'u' : alongV ? 'v' : null;
-    if (axis && others.some(o => {
+    const editingExisting = placedDims.includes(d) && dimModeOf(d) === 'driving';
+    if (!editingExisting && axis && others.some(o => {
       const a = worldToUV(sk, o.p1), b = worldToUV(sk, o.p2);
       return axis === 'u' ? Math.abs(a[1] - b[1]) < 0.4 : Math.abs(a[0] - b[0]) < 0.4;
     })) {
@@ -19239,6 +19244,15 @@ function beginSketchFeatureEdit(partId, stepId) {
     for (const d of feat.dims) {
       if (!placedDims.some(x => x.id === d.id)) hydratePlacedDims([...(serializePlacedDims()), d]);
     }
+    // Drop duplicate driving dims on the same sketch side so editing one value is allowed.
+    const seen = new Set();
+    placedDims = placedDims.filter((d) => {
+      if (!d || d.sketchId !== sk.id || dimModeOf(d) !== 'driving') return true;
+      const key = d.sketchAxis || d.id;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
   sketchEditSession = { ...feat, sketchId: sk.id };
   selectedSketch = sk;
@@ -19319,6 +19333,10 @@ window.ChipCAD = {
   reloadPlacedDims: () => { if (Array.isArray(appState?.scene_meta?.placedDims)) hydratePlacedDims(appState.scene_meta.placedDims); },
   refreshDimensions: () => { try { refreshPlacedDimAnchors(); updateDimensionOverlays(); } catch (_) {} },
   getPlacedDims: () => placedDims.map(d => ({ id: d.id, paramName: d.paramName || null, partId: d.partId, sketchId: d.sketchId || null, mode: dimModeOf(d), p1: [d.p1.x, d.p1.y, d.p1.z], p2: [d.p2.x, d.p2.y, d.p2.z] })),
+  setPlacedDimParam: (id, name) => {
+    const d = placedDims.find(x => x.id === id);
+    if (d) d.paramName = name || null;
+  },
   rebuildScene: () => rebuildScene(),
   renderInspector: () => renderInspector(),
   THREE,
@@ -20052,7 +20070,8 @@ const ChipCADFiles = (() => {
       e.stopPropagation();
       if (e.key === 'Enter') openPath();
     });
-    back.querySelector('[data-act="settings"]').onclick = () => { closeModals(); openSettings(); };
+    const settingsBtn = back.querySelector('[data-act="settings"]');
+    if (settingsBtn) settingsBtn.onclick = () => { closeModals(); openSettings(); };
     back.querySelectorAll('.cc-proj-row').forEach((row) => {
       row.onclick = () => openFromFolder(row.dataset.filename, row.dataset.path);
     });
@@ -20119,7 +20138,9 @@ const ChipCADFiles = (() => {
     try {
       const canvas = renderer && renderer.domElement;
       if (!canvas || !canvas.toDataURL) return;
+      try { renderer.render(scene, camera); } catch (_) {}
       const thumbnail = canvas.toDataURL('image/jpeg', 0.62);
+      if (!thumbnail || thumbnail.length < 32) return;
       const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
       cur.thumbnail = thumbnail;
       if (appState) appState.scene_meta = cur;

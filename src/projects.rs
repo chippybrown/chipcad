@@ -452,6 +452,20 @@ fn modified_ms(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+fn project_json_bytes(bytes: &[u8]) -> Option<serde_json::Value> {
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        return Some(v);
+    }
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        use std::io::Read;
+        let mut decoder = flate2::read::GzDecoder::new(bytes);
+        let mut text = Vec::new();
+        decoder.read_to_end(&mut text).ok()?;
+        return serde_json::from_slice(&text).ok();
+    }
+    None
+}
+
 fn list_projects() -> serde_json::Value {
     let dir = projects_dir();
     let _ = ensure_dir(&dir);
@@ -471,7 +485,7 @@ fn list_projects() -> serde_json::Value {
             let stem = if lower.ends_with(PROJECT_EXT) { &fname[..fname.len() - PROJECT_EXT.len()] } else { &fname[..fname.len() - 8] };
             let inner_name = fs::read(ent.path())
                 .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|b| project_json_bytes(&b))
                 .map(|v| {
                     let parts = v.get("parts").and_then(|p| p.as_array()).map(|a| a.len()).unwrap_or(0);
                     let nm = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();

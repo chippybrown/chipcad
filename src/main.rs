@@ -1793,44 +1793,87 @@ fn handle_request(
                 Ok(b) => b,
                 Err(e) => return json_err(400, format!("Invalid base64: {e}")),
             };
-            let parts = match sc_import::import_sc(&bytes) {
-                Ok(p) => p,
-                Err(e) => return json_err(400, e),
-            };
+            let design = sc_import::read_design(&bytes).unwrap_or_default();
+            let import_name = body.name.clone();
             let mut ids = Vec::new();
-            for part in parts {
-                let imported = match io::import_step(&part.step, &part.name) {
-                    Ok(v) => v,
-                    Err(e) => return json_err(400, e),
-                };
-                let mut prepared = Vec::new();
-                for ip in imported {
-                    match model::tessellate_body(ip.body) {
-                        Ok(ev) => prepared.push((if part.name.is_empty() { ip.name } else { part.name.clone() }, ip.body_index, ev)),
-                        Err(e) => return json_err(400, e),
-                    }
-                }
-                let mut st = state.lock().unwrap();
-                match st.insert_imported_step_grouped(prepared, &part.step, &body.name, false) {
-                    Ok(new_ids) => {
-                        if let Some(color) = part.color.as_deref() {
-                            for id in &new_ids {
-                                if let Some(p) = st.project.parts.iter_mut().find(|p| p.id == *id) {
-                                    p.color = color.to_string();
-                                }
+            let mut names = Vec::new();
+            match sc_import::import_sc(&bytes) {
+                Ok(parts) => {
+                    let mut body_i = 0usize;
+                    for part in parts {
+                        let imported = match io::import_step(&part.step, &part.name) {
+                            Ok(v) => v,
+                            Err(e) => return json_err(400, e),
+                        };
+                        let mut prepared = Vec::new();
+                        for ip in imported {
+                            let name = design.bodies.get(body_i).map(|b| b.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+                                if part.name.trim().is_empty() { ip.name.clone() } else { part.name.clone() }
+                            });
+                            body_i += 1;
+                            match model::tessellate_body(ip.body) {
+                                Ok(ev) => prepared.push((name, ip.body_index, ev)),
+                                Err(e) => return json_err(400, e),
                             }
                         }
-                        ids.extend(new_ids);
+                        let mut st = state.lock().unwrap();
+                        match st.insert_imported_step_grouped(prepared, &part.step, &body.name, false) {
+                            Ok(new_ids) => {
+                                if let Some(color) = part.color.as_deref() {
+                                    for id in &new_ids {
+                                        if let Some(p) = st.project.parts.iter_mut().find(|p| p.id == *id) {
+                                            p.color = color.to_string();
+                                        }
+                                    }
+                                }
+                                for id in &new_ids {
+                                    if let Some(p) = st.project.parts.iter().find(|p| p.id == *id) {
+                                        names.push(p.name.clone());
+                                    }
+                                }
+                                ids.extend(new_ids);
+                            }
+                            Err(e) => return json_err(400, e),
+                        }
                     }
-                    Err(e) => return json_err(400, e),
+                }
+                Err(_) => {
+                    let slices = match sc_import::cached_body_slices(&bytes) {
+                        Ok(s) => s,
+                        Err(e) => return json_err(400, e),
+                    };
+                    {
+                        let mut st = state.lock().unwrap();
+                        st.push_undo();
+                    }
+                    for (idx, slice) in slices.into_iter().enumerate() {
+                        let body = match solidcraft_kernel::decode_native_body(&slice) {
+                            Ok(b) => b,
+                            Err(e) => return json_err(400, format!("Could not read cached SolidCraft body: {e:?}")),
+                        };
+                        let ev = match model::tessellate_body(body) {
+                            Ok(ev) => ev,
+                            Err(e) => return json_err(400, e),
+                        };
+                        let name = design.bodies.get(idx).map(|b| b.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Body {}", idx + 1));
+                        let mut st = state.lock().unwrap();
+                        match st.insert_cached_solid(name.clone(), ev, &import_name) {
+                            Ok(id) => {
+                                if let Some(color) = design.bodies.get(idx).and_then(|b| sc_import::body_color_of(&bytes, &b.name)) {
+                                    if let Some(p) = st.project.parts.iter_mut().find(|p| p.id == id) {
+                                        p.color = color;
+                                    }
+                                }
+                                names.push(name);
+                                ids.push(id);
+                            }
+                            Err(e) => return json_err(400, e),
+                        }
+                    }
                 }
             }
             let mut st = state.lock().unwrap();
-            let named: Vec<(String, String)> = ids.iter().filter_map(|id| {
-                st.project.parts.iter().find(|p| p.id == *id).map(|p| (p.id.clone(), p.name.clone()))
-            }).collect();
-            if let Some(mut tree) = sc_import::import_sc_tree(&bytes) {
-                crate::part_tree::bind_parts(&mut tree, &named);
+            if let Some(tree) = sc_import::hierarchy_tree(&design, &ids, &names) {
                 st.write_part_tree(&tree);
             } else if ids.len() > 1 {
                 let parent = body.name

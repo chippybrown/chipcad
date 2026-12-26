@@ -63,13 +63,54 @@
 
   function highlightDim(name, on) {
     document.querySelectorAll('.placed-dim, .dim-pill, [data-param]').forEach(el => {
-      if ((el.dataset.param || el.textContent || '').includes(name)) el.classList.toggle('fx-hot', !!on);
+      if ((el.dataset.param || '') === name) el.classList.toggle('fx-hot', !!on);
     });
+    document.querySelectorAll('#fx-drawer tr[data-param]').forEach(tr => {
+      tr.classList.toggle('fx-hot', !!on && tr.dataset.param === name);
+    });
+  }
+
+  function syncAutoDims() {
+    const dims = window.ChipCAD?.getPlacedDims?.() || [];
+    const list = paramList().slice();
+    const used = new Set(list.map(p => p.name));
+    let n = 1;
+    const nextAuto = () => {
+      while (used.has('d' + n)) n += 1;
+      const name = 'd' + n;
+      used.add(name);
+      n += 1;
+      return name;
+    };
+    let changed = false;
+    for (const d of dims) {
+      if (!d || d.mode === 'reference') continue;
+      const len = Math.hypot(d.p2[0] - d.p1[0], d.p2[1] - d.p1[1], d.p2[2] - d.p1[2]);
+      if (!(len > 0.05)) continue;
+      if (!d.paramName) {
+        d.paramName = nextAuto();
+        window.ChipCAD.setPlacedDimParam?.(d.id, d.paramName);
+        changed = true;
+      }
+      const existing = list.find(p => p.name === d.paramName);
+      if (!existing) {
+        list.push({ name: d.paramName, expr: String(Number(len.toFixed(3))), value: len, dimId: d.id });
+        changed = true;
+      } else if (!isAuto(existing.name) || Math.abs(Number(existing.value) - len) > 0.01) {
+        if (isAuto(existing.name)) {
+          existing.expr = String(Number(len.toFixed(3)));
+          existing.value = len;
+          changed = true;
+        }
+      }
+    }
+    if (changed) saveParams(list);
   }
 
   function renderDrawer() {
     const body = document.getElementById('fx-drawer-body');
     if (!body) return;
+    syncAutoDims();
     const { named, auto } = sortedParams();
     const row = (p) => `<tr data-param="${p.name}"><td><input class="fx-name" value="${p.name}" /></td><td><input class="fx-expr" value="${p.expr || ''}" /></td><td>${Number.isFinite(Number(p.value)) ? Number(p.value).toFixed(2) : ''}</td></tr>`;
     body.innerHTML = `<table class="fx-table"><thead><tr><th>Name</th><th>Expression</th><th>Value</th></tr></thead><tbody>
@@ -124,6 +165,16 @@
     drawer.innerHTML = '<div class="fx-head"><b>Parameters</b><button type="button" id="fx-close">×</button></div><div id="fx-drawer-body"></div>';
     document.body.appendChild(drawer);
     btn.onclick = () => { drawer.hidden = !drawer.hidden; if (!drawer.hidden) renderDrawer(); };
+    document.addEventListener('pointerover', (e) => {
+      const el = e.target && e.target.closest && e.target.closest('.placed-dim, .dim-pill');
+      if (!el || !el.dataset.param) return;
+      highlightDim(el.dataset.param, true);
+    });
+    document.addEventListener('pointerout', (e) => {
+      const el = e.target && e.target.closest && e.target.closest('.placed-dim, .dim-pill');
+      if (!el || !el.dataset.param) return;
+      highlightDim(el.dataset.param, false);
+    });
     drawer.querySelector('#fx-close').onclick = () => { drawer.hidden = true; };
   }
 
@@ -147,9 +198,10 @@
     list.push({ name, expr, value });
     saveParams(list);
     if (rec && rec.ref) rec.ref.paramName = name;
+    if (rec && rec.el) rec.el.dataset.param = name;
     const drawer = document.getElementById('fx-drawer');
     if (drawer && !drawer.hidden) renderDrawer();
-    return false; // let the normal dimension apply path resize with the evaluated value
+    return true;
   }
 
   function ensureCam() {
@@ -232,12 +284,17 @@
     window.ChipCADFx = { applyInlineDimension, renderDrawer, renameParam };
     const style = document.createElement('style');
     style.textContent = `
-      #fx-drawer { position: fixed; top: 52px; right: 0; width: 320px; bottom: 0; background: #fff; border-left: 1px solid #cbd5e1; z-index: 30; overflow: auto; padding: 10px; }
+      #fx-drawer { position: fixed; top: 56px; right: 0; width: min(520px, 46vw); min-width: 380px; bottom: 0; background: #fff; border-left: 1px solid #cbd5e1; z-index: 30; overflow: auto; padding: 14px 16px; box-shadow: -8px 0 24px rgba(15,23,42,.08); }
+      #fx-drawer .fx-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 15px; color: #0f172a; }
+      #fx-drawer .fx-head button { border: 0; background: transparent; font-size: 20px; cursor: pointer; }
       #fx-drawer[hidden], #cam-panel[hidden] { display: none; }
-      .fx-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-      .fx-table input { width: 100%; }
+      .fx-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      .fx-table th, .fx-table td { padding: 5px 4px; text-align: left; }
+      .fx-table input { width: 100%; min-height: 28px; padding: 4px 6px; }
+      .fx-add { display: flex; gap: 6px; margin-top: 12px; }
+      .fx-add input { flex: 1; min-height: 28px; }
       .fx-divider td { padding-top: 8px; color: #64748b; border-top: 1px solid #e2e8f0; }
-      .fx-hot { outline: 2px solid #2563eb; }
+      .fx-hot { outline: 2px solid #2563eb; background: #eff6ff; }
       #cad-cam-tabs { display: flex; gap: 4px; margin-left: 8px; }
       #cam-panel { position: fixed; inset: 52px 0 0 0; z-index: 25; background: #f8fafc; }
       #cam-frame { width: 100%; height: calc(100% - 28px); border: 0; }

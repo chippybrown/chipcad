@@ -534,14 +534,18 @@ fn push_pull_mesh_face(
     let mut best = None;
     let mut best_d = f64::INFINITY;
     for (fi, (fnm, centroid, _)) in faces.iter().enumerate() {
-        let dot = fnm[0] * n[0] + fnm[1] * n[1] + fnm[2] * n[2];
-        if dot < 0.9 {
+        let dot = (fnm[0] * n[0] + fnm[1] * n[1] + fnm[2] * n[2]).abs();
+        if dot < 0.85 {
             continue;
         }
+        let plane = ((face_point[0] - centroid[0]) * fnm[0]
+            + (face_point[1] - centroid[1]) * fnm[1]
+            + (face_point[2] - centroid[2]) * fnm[2])
+            .abs();
         let dx = centroid[0] - face_point[0];
         let dy = centroid[1] - face_point[1];
         let dz = centroid[2] - face_point[2];
-        let d = dx * dx + dy * dy + dz * dz;
+        let d = plane * 1000.0 + (dx * dx + dy * dy + dz * dz).sqrt();
         if d < best_d {
             best_d = d;
             best = Some(fi as u32);

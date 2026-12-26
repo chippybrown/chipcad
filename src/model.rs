@@ -1238,6 +1238,32 @@ impl AppState {
         }
     }
 
+    /// Insert one cached SolidCraft body that was decoded and tessellated already.
+    pub fn insert_cached_solid(&mut self, name: String, ev: EvaluatedPart, filename: &str) -> Result<String, String> {
+        let id = self.project.alloc_id("part");
+        let color = self.project.next_color();
+        self.project.parts.push(Part {
+            id: id.clone(),
+            name: name.clone(),
+            visible: true,
+            color,
+            material: None,
+            history_enabled: true,
+            base: PartBase::Mesh {
+                positions: ev.mesh.positions.clone(),
+                normals: ev.mesh.normals.clone(),
+                indices: ev.mesh.indices.clone(),
+                source_name: filename.to_string(),
+            },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        self.cache.insert(id.clone(), Ok(ev));
+        self.record_history("import_step", "import", format!("Import {filename}"), serde_json::json!({ "filename": filename, "body": name }), Some(id.clone()), None, None);
+        Ok(id)
+    }
+
     pub fn write_part_tree(&mut self, tree: &crate::part_tree::PartNode) {
         let mut meta = self.project.scene_meta.clone().unwrap_or_else(|| serde_json::json!({}));
         if !meta.is_object() {

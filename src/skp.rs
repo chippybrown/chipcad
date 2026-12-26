@@ -58,7 +58,12 @@ pub fn parse_skp(bytes: &[u8]) -> Result<SkpImportResult, String> {
 }
 
 fn scene_to_result(scene: NativeSkpScene) -> Result<SkpImportResult, String> {
-    let mesh = combine_part_meshes(&scene.parts)?;
+    let tri_total: usize = scene.parts.iter().map(|p| p.mesh.indices.len() / 3).sum();
+    let mesh = if tri_total > 250_000 {
+        mesh_io::finalize_mesh(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], vec![0, 1, 2]).unwrap_or_else(|_| scene.parts[0].mesh.clone())
+    } else {
+        combine_part_meshes(&scene.parts)?
+    };
     let format = if scene.version.contains("{21.")
         || scene.version.contains("{22.")
         || scene.version.contains("{23.")

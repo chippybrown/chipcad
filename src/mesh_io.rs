@@ -256,7 +256,7 @@ pub fn feature_edges(positions: &[f32], indices: &[u32]) -> Vec<f32> {
             let n0 = normals[tris[0]];
             tris.iter().skip(1).any(|&ti| {
                 let n1 = normals[ti];
-                let dot = (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]).clamp(-1.0, 1.0);
+                let dot = (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]).abs().clamp(0.0, 1.0);
                 dot < cos_limit
             })
         };
@@ -323,7 +323,7 @@ pub fn coplanar_face_ids(positions: &[f32], indices: &[u32]) -> (Vec<u32>, Vec<(
     for list in edge_tris.values() {
         if list.len() == 2 {
             let d = normals[list[0]][0] * normals[list[1]][0] + normals[list[0]][1] * normals[list[1]][1] + normals[list[0]][2] * normals[list[1]][2];
-            if d >= cos_limit {
+            if d.abs() >= cos_limit {
                 adj[list[0]].push(list[1]);
                 adj[list[1]].push(list[0]);
             }
