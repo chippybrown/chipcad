@@ -5208,6 +5208,7 @@ function ppUpdateFromArrowDrag(e) {
   if (!e.altKey && step > 0) delta = snapToStep(delta, step);
   drag.deltaMm = delta;
   drag.wheelDeltaMm = delta;
+  drag.lastShownDeltaMm = delta;
   if (Math.abs(delta) >= 0.05) drag.lastNonZeroDeltaMm = delta;
   drag.upTo = null;
   drag.upToRef = null;
@@ -5223,7 +5224,7 @@ function ppUpdateFromArrowDrag(e) {
 
 function ppUpdateFromHover(e) {
   const drag = ppDrag;
-  if (!drag) return;
+  if (!drag || drag.freezeCommit) return;
   const t = rayAxisParamStable(e, drag.origin, drag.normal);
   if (!Number.isFinite(t)) return;
   let delta = (drag.dragBaseDeltaMm || 0) + (t - (drag.dragStartT ?? drag.startT ?? 0));
@@ -5231,6 +5232,7 @@ function ppUpdateFromHover(e) {
   if (!e.altKey && step > 0) delta = snapToStep(delta, step);
   drag.deltaMm = delta;
   drag.wheelDeltaMm = delta;
+  drag.lastShownDeltaMm = delta;
   if (Math.abs(delta) >= 0.05) drag.lastNonZeroDeltaMm = delta;
   drag.upTo = null;
   drag.upToRef = null;
@@ -5409,6 +5411,22 @@ function ppTargetFromEvent(e) {
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  if (ppDrag && ppDrag.sticky) {
+    const frozen = resolvePushPullCommitMm({
+      deltaMm: ppDrag.deltaMm,
+      lastNonZeroDeltaMm: ppDrag.lastNonZeroDeltaMm,
+      typedMm: parseLenMm(ppDistInput.value),
+      hudMm: hudParseLen(document.querySelector('#hud-dim-fields input')?.value || ''),
+      shownMm: parseLenMm(ppDistInput.value),
+    });
+    const kept = pushPullCommitReady(frozen) ? frozen : ppDrag.lastNonZeroDeltaMm;
+    if (pushPullCommitReady(kept)) {
+      ppDrag.freezeCommit = true;
+      ppDrag.frozenCommitMm = kept;
+      ppDrag.deltaMm = kept;
+      ppDistInput.value = fmtLen(kept);
+    }
+  }
   if (ctxMenuEl) {
     // Clicking outside the open Push/Pull right-click menu dismisses it without committing/cancelling Push/Pull
     closePartContextMenu();
@@ -5484,13 +5502,14 @@ window.addEventListener('pointerup', async (e) => {
     controls.enabled = true;
     const shownDist = resolvePushPullCommitMm({
       deltaMm: drag.deltaMm,
-      lastNonZeroDeltaMm: drag.lastNonZeroDeltaMm,
+      lastNonZeroDeltaMm: drag.lastShownDeltaMm ?? drag.lastNonZeroDeltaMm,
       typedMm: parseLenMm(ppDistInput.value),
-      hudMm: hudParseLen(hudDims.typedText?.('distance') || ''),
+      hudMm: hudParseLen(document.querySelector('#hud-dim-fields input')?.value || hudDims.typedText?.('distance') || ''),
       shownMm: parseLenMm(ppDistInput.value),
     });
-    if (movedPx >= 5 && pushPullCommitReady(shownDist)) {
-      drag.deltaMm = shownDist;
+    const releaseMm = pushPullCommitReady(shownDist) ? shownDist : (movedPx >= 5 ? drag.lastNonZeroDeltaMm : 0);
+    if (movedPx >= 5 && pushPullCommitReady(releaseMm)) {
+      drag.deltaMm = releaseMm;
       await ppCommitDrag(drag);
       return;
     }
@@ -5503,13 +5522,9 @@ window.addEventListener('pointerup', async (e) => {
     return;
   }
   if (drag.sticky) {
-    const commitMm = resolvePushPullCommitMm({
-      deltaMm: drag.deltaMm,
-      lastNonZeroDeltaMm: drag.lastNonZeroDeltaMm,
-      typedMm: parseLenMm(ppDistInput.value),
-      hudMm: hudParseLen(hudDims.typedText?.('distance') || ''),
-      shownMm: parseLenMm(ppDistInput.value),
-    });
+    const commitMm = pushPullCommitReady(drag.frozenCommitMm) ? drag.frozenCommitMm
+      : (pushPullCommitReady(drag.deltaMm) ? drag.deltaMm : drag.lastNonZeroDeltaMm);
+    drag.freezeCommit = false;
     if (pushPullCommitReady(commitMm)) {
       drag.deltaMm = commitMm;
       await ppCommitDrag(drag);
@@ -6595,10 +6610,10 @@ async function commitHudDims() {
   }
   if (kind === 'extrude') {
     const text = hudDims.lockedText('distance') || hudDims.typedText('distance');
-    const typed = hudParseLen(text);
+    const typed = hudParseLen(document.querySelector('#hud-dim-fields input')?.value || text);
     const d = resolvePushPullCommitMm({
       deltaMm: ppDrag ? ppDrag.deltaMm : 0,
-      lastNonZeroDeltaMm: ppDrag ? ppDrag.lastNonZeroDeltaMm : null,
+      lastNonZeroDeltaMm: ppDrag ? (ppDrag.frozenCommitMm ?? ppDrag.lastShownDeltaMm ?? ppDrag.lastNonZeroDeltaMm) : null,
       typedMm: parseLenMm(ppDistInput.value),
       hudMm: typed,
       shownMm: parseLenMm(ppDistInput.value),
@@ -10964,6 +10979,8 @@ async function cc70HandleCanvasClickAway(e) {
       cc70AutoApplying = true;
       try {
         const drag = ppDrag;
+        const commitMm = pushPullCommitReady(drag.frozenCommitMm) ? drag.frozenCommitMm : drag.deltaMm;
+        if (pushPullCommitReady(commitMm)) drag.deltaMm = commitMm;
         const hasVal = Math.abs(drag.deltaMm || 0) >= 0.01 || (drag.isSketch && ppThroughInput.checked);
         if (hasVal) {
           const ok = await ppCommitDrag(drag);
@@ -15263,6 +15280,18 @@ window.addEventListener('keydown', (e) => {
     const field = hudDims.activeField();
     vcbBuffer = field ? field.text : '';
     updateVcbPill();
+    if (activeTool === 'push_pull' && field && field.id === 'distance') {
+      const typed = hudParseLen(field.text);
+      if (Number.isFinite(typed)) {
+        ppDistInput.value = fmtLen(typed);
+        if (ppDrag) {
+          ppDrag.deltaMm = typed;
+          ppDrag.wheelDeltaMm = typed;
+          ppDrag.lastShownDeltaMm = typed;
+          if (Math.abs(typed) >= 0.05) ppDrag.lastNonZeroDeltaMm = typed;
+        }
+      }
+    }
   }
 }, true);
 

@@ -1,6 +1,6 @@
 // Resolve the distance a Push/Pull commit should send.
-// A drag can briefly show 10 mm and then snap back to 0 before mouse-up.
-// Typed Enter can land in the heads-up field while the hidden distance box is still 0.
+// A commit click can land back on the face and recompute the hover distance to 0.
+// Typed Enter lands in the heads-up field while the hidden distance box may read 0.
 
 export function resolvePushPullCommitMm({
   deltaMm = 0,
