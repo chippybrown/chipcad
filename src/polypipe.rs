@@ -872,6 +872,9 @@ fn polypipe_part(st: &mut AppState, req: PolyPipeReq, name: String) -> Result<St
         color,
         material: None,
         history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
         base: PartBase::PolyPipe { req: req.clone() },
         steps: Vec::new(),
         replica_group: None,
@@ -1033,7 +1036,7 @@ impl AppState {
                         let step_data = solidcraft_kernel::step_export(&[&result], &name).map_err(|e| format!("STEP bake failed: {e:?}"))?;
                         let ev = tessellate_body(result)?;
                         self.project.parts[idx].base = PartBase::ImportedStep {
-                            step_data,
+                            step_data: step_data.into(),
                             body_index: 0,
                             source_name: name,
                         };

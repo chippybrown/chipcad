@@ -128,7 +128,7 @@ pub enum PartBase {
         path: Vec<PathSegDto>,
     },
     ImportedStep {
-        step_data: String,
+        step_data: std::sync::Arc<str>,
         #[serde(default)]
         body_index: usize,
         #[serde(default)]
@@ -535,6 +535,13 @@ pub struct Part {
     #[serde(default)]
     pub material: Option<String>,
     pub history_enabled: bool,
+    /// Lightweight imported hardware. Clicking a Subpart selects the whole Reference Part.
+    #[serde(default)]
+    pub is_reference: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_group: Option<String>,
     pub base: PartBase,
     #[serde(default)]
     pub steps: Vec<PartOp>,
@@ -736,6 +743,61 @@ impl Project {
     }
 }
 
+fn next_numbered_name(parts: &[Part], prefix: &str) -> String {
+    let mut max = 0usize;
+    let head = format!("{prefix} ");
+    for part in parts {
+        if let Some(rest) = part.name.strip_prefix(&head) {
+            if let Ok(n) = rest.parse::<usize>() {
+                max = max.max(n);
+            }
+        }
+    }
+    format!("{prefix} {}", max + 1)
+}
+
+fn import_parent_name(filename: &str) -> String {
+    let stem = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(filename)
+        .trim_end_matches(".step")
+        .trim_end_matches(".stp")
+        .trim_end_matches(".STEP")
+        .trim_end_matches(".STP")
+        .trim_end_matches(".sc")
+        .trim_end_matches(".SC");
+    if stem.trim().is_empty() { "Imported Part".into() } else { stem.to_string() }
+}
+
+fn unique_copy_name(parts: &[Part], source: &str) -> String {
+    let mut base = source.trim().to_string();
+    while let Some(stripped) = base.strip_suffix(" Copy") {
+        base = stripped.trim_end().to_string();
+    }
+    let taken = |name: &str| parts.iter().any(|p| p.name == name);
+    if let Some((stem, num)) = base.rsplit_once(' ') {
+        if let Ok(n) = num.parse::<usize>() {
+            let mut next = n + 1;
+            loop {
+                let candidate = format!("{stem} {next}");
+                if !taken(&candidate) {
+                    return candidate;
+                }
+                next += 1;
+            }
+        }
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base} {n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct FaceDto {
     pub index: usize,
@@ -784,6 +846,12 @@ pub struct PartStateDto {
     pub color: String,
     pub material: Option<String>,
     pub history_enabled: bool,
+    #[serde(default)]
+    pub is_reference: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_group: Option<String>,
     pub base: PartBaseSummary,
     pub steps: Vec<PartOp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -851,6 +919,9 @@ impl AppState {
             color: PALETTE[0].into(),
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Box {
                 width: 100.0,
                 depth: 60.0,
@@ -911,7 +982,28 @@ impl AppState {
             };
             tmp.apply_op(part_id, op)?;
         }
-        Ok(tmp.state_dto())
+        Ok(tmp.state_dto_for_parts(&[part_id.to_string()]))
+    }
+
+    /// State payload containing only the requested parts. Push/Pull preview and
+    /// commit use this so a multi-body import does not resend every other mesh.
+    pub fn state_dto_for_parts(&self, ids: &[String]) -> StateDto {
+        self.state_dto_filtered(Some(ids))
+    }
+
+    /// The edited part, plus linked replicas that apply_op may have rewritten.
+    pub fn push_pull_changed_ids(&self, part_id: &str) -> Vec<String> {
+        let mut ids = vec![part_id.to_string()];
+        if let Some(part) = self.project.parts.iter().find(|p| p.id == part_id) {
+            if let Some(gid) = part.replica_group.as_ref() {
+                for other in &self.project.parts {
+                    if other.id != part_id && other.replica_group.as_ref() == Some(gid) {
+                        ids.push(other.id.clone());
+                    }
+                }
+            }
+        }
+        ids
     }
 
     pub fn rebuild_all(&mut self) {
@@ -959,10 +1051,15 @@ impl AppState {
     }
 
     pub fn state_dto(&self) -> StateDto {
+        self.state_dto_filtered(None)
+    }
+
+    fn state_dto_filtered(&self, ids: Option<&[String]>) -> StateDto {
         let parts = self
             .project
             .parts
             .iter()
+            .filter(|p| ids.map(|ids| ids.iter().any(|id| id == &p.id)).unwrap_or(true))
             .map(|p| match self.cache.get(&p.id) {
                 Some(Ok(ev)) => PartStateDto {
                     id: p.id.clone(),
@@ -971,6 +1068,9 @@ impl AppState {
                     color: p.color.clone(),
                     material: p.material.clone(),
                     history_enabled: p.history_enabled,
+                    is_reference: p.is_reference,
+                    reference_source: p.reference_source.clone(),
+                    reference_group: p.reference_group.clone(),
                     base: p.base.summary(),
                     steps: p.steps.clone(),
                     replica_group: p.replica_group.clone(),
@@ -994,6 +1094,9 @@ impl AppState {
                     color: p.color.clone(),
                     material: p.material.clone(),
                     history_enabled: p.history_enabled,
+                    is_reference: p.is_reference,
+                    reference_source: p.reference_source.clone(),
+                    reference_group: p.reference_group.clone(),
                     base: p.base.summary(),
                     steps: p.steps.clone(),
                     replica_group: p.replica_group.clone(),
@@ -1017,6 +1120,9 @@ impl AppState {
                     color: p.color.clone(),
                     material: p.material.clone(),
                     history_enabled: p.history_enabled,
+                    is_reference: p.is_reference,
+                    reference_source: p.reference_source.clone(),
+                    reference_group: p.reference_group.clone(),
                     base: p.base.summary(),
                     steps: p.steps.clone(),
                     replica_group: p.replica_group.clone(),
@@ -1062,6 +1168,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Box { width, depth, height, origin },
             steps: Vec::new(),
             replica_group: None,
@@ -1090,6 +1199,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Cylinder { diameter, height, origin },
             steps: Vec::new(),
             replica_group: None,
@@ -1105,33 +1217,242 @@ impl AppState {
 
     pub fn import_step(&mut self, step_text: &str, filename: &str) -> Result<Vec<String>, String> {
         let imported = io::import_step(step_text, filename)?;
-        self.push_undo();
-        let mut ids = Vec::with_capacity(imported.len());
+        let mut prepared = Vec::with_capacity(imported.len());
         for ip in imported {
+            let ev = tessellate_body(ip.body)?;
+            prepared.push((ip.name, ip.body_index, ev));
+        }
+        self.insert_imported_step(prepared, step_text, filename)
+    }
+
+    /// Insert STEP bodies that were parsed and tessellated outside the session lock.
+    pub fn insert_imported_step(
+        &mut self,
+        prepared: Vec<(String, usize, EvaluatedPart)>,
+        step_text: &str,
+        filename: &str,
+    ) -> Result<Vec<String>, String> {
+        self.insert_imported_step_grouped(prepared, step_text, filename, true)
+    }
+
+    pub fn insert_imported_step_grouped(
+        &mut self,
+        prepared: Vec<(String, usize, EvaluatedPart)>,
+        step_text: &str,
+        filename: &str,
+        group_multi: bool,
+    ) -> Result<Vec<String>, String> {
+        self.push_undo();
+        let shared_step: std::sync::Arc<str> = std::sync::Arc::from(step_text);
+        let mut ids = Vec::with_capacity(prepared.len());
+        for (name, body_index, ev) in prepared {
             let id = self.project.alloc_id("part");
             let color = self.project.next_color();
-            let ev = tessellate_body(ip.body)?;
             self.project.parts.push(Part {
                 id: id.clone(),
-                name: ip.name.clone(),
+                name,
                 visible: true,
                 color,
                 material: None,
                 history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
                 base: PartBase::ImportedStep {
-                    step_data: step_text.to_string(),
-                    body_index: ip.body_index,
+                    step_data: std::sync::Arc::clone(&shared_step),
+                    body_index,
                     source_name: filename.to_string(),
                 },
                 steps: Vec::new(),
                 replica_group: None,
                 replica_pose: None,
             });
+            if let Some(body) = ev.body.as_ref() {
+                remember_imported_step_body(step_text, body_index, body);
+            }
             self.cache.insert(id.clone(), Ok(ev));
             ids.push(id.clone());
-            self.record_history("import_step", "import", format!("Import {filename}"), serde_json::json!({ "filename": filename, "body_index": ip.body_index }), Some(id), None, None);
+            self.record_history("import_step", "import", format!("Import {filename}"), serde_json::json!({ "filename": filename, "body_index": body_index }), Some(id), None, None);
+        }
+        if group_multi {
+            let names: Vec<(String, String)> = ids.iter().filter_map(|id| {
+                self.project.parts.iter().find(|p| p.id == *id).map(|p| (p.id.clone(), p.name.clone()))
+            }).collect();
+            self.apply_import_hierarchy(step_text, filename, &names);
         }
         Ok(ids)
+    }
+
+    /// Keep a recursive Part → Subpart tree from a STEP or `.sc` import.
+    pub fn apply_import_hierarchy(&mut self, step_text: &str, filename: &str, parts: &[(String, String)]) {
+        if parts.is_empty() {
+            return;
+        }
+        if let Some(mut tree) = crate::part_tree::step_hierarchy(step_text) {
+            crate::part_tree::bind_parts(&mut tree, parts);
+            if tree.name == "Imported Part" {
+                tree.name = import_parent_name(filename);
+            }
+            self.write_part_tree(&tree);
+            return;
+        }
+        if parts.len() > 1 {
+            let ids: Vec<String> = parts.iter().map(|(id, _)| id.clone()).collect();
+            self.group_parts_as_subparts(&import_parent_name(filename), &ids);
+        }
+    }
+
+    /// Insert one cached SolidCraft body that was decoded and tessellated already.
+    pub fn insert_cached_solid(&mut self, name: String, ev: EvaluatedPart, filename: &str) -> Result<String, String> {
+        let id = self.project.alloc_id("part");
+        let color = self.project.next_color();
+        self.project.parts.push(Part {
+            id: id.clone(),
+            name: name.clone(),
+            visible: true,
+            color,
+            material: None,
+            history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
+            base: PartBase::Mesh {
+                positions: ev.mesh.positions.clone(),
+                normals: ev.mesh.normals.clone(),
+                indices: ev.mesh.indices.clone(),
+                source_name: filename.to_string(),
+            },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        self.cache.insert(id.clone(), Ok(ev));
+        self.record_history("import_step", "import", format!("Import {filename}"), serde_json::json!({ "filename": filename, "body": name }), Some(id.clone()), None, None);
+        Ok(id)
+    }
+
+    pub fn write_part_tree(&mut self, tree: &crate::part_tree::PartNode) {
+        let mut meta = self.project.scene_meta.clone().unwrap_or_else(|| serde_json::json!({}));
+        if !meta.is_object() {
+            meta = serde_json::json!({});
+        }
+        meta["partHierarchy"] = crate::part_tree::hierarchy_json(tree);
+        self.project.scene_meta = Some(meta);
+    }
+
+    /// Nest imported pieces under one collapsible parent Part. The parent is a tree node;
+    /// each imported body stays a Subpart the user can expand and select.
+    pub fn group_parts_as_subparts(&mut self, parent_name: &str, ids: &[String]) {
+        if ids.len() < 2 {
+            return;
+        }
+        let mut meta = self.project.scene_meta.clone().unwrap_or_else(|| serde_json::json!({}));
+        if !meta.is_object() {
+            meta = serde_json::json!({});
+        }
+        let mut hier = meta.get("partHierarchy").cloned().unwrap_or_else(|| serde_json::json!({
+            "parents": {},
+            "assemblies": [],
+            "collapsed": {},
+            "hidden": {}
+        }));
+        if !hier.is_object() {
+            hier = serde_json::json!({ "parents": {}, "assemblies": [], "collapsed": {}, "hidden": {} });
+        }
+        let parent_id = format!("grp{}", self.project.next_id);
+        self.project.next_id += 1;
+        let parent_key = format!("a:{parent_id}");
+        if let Some(list) = hier.get_mut("assemblies").and_then(|v| v.as_array_mut()) {
+            list.push(serde_json::json!({ "id": parent_id, "name": parent_name, "parentId": null }));
+        } else {
+            hier["assemblies"] = serde_json::json!([{ "id": parent_id, "name": parent_name, "parentId": null }]);
+        }
+        if !hier.get("parents").map(|v| v.is_object()).unwrap_or(false) {
+            hier["parents"] = serde_json::json!({});
+        }
+        if let Some(parents) = hier.get_mut("parents").and_then(|v| v.as_object_mut()) {
+            for id in ids {
+                parents.insert(format!("p:{id}"), serde_json::json!(parent_key));
+            }
+        }
+        if !hier.get("collapsed").map(|v| v.is_object()).unwrap_or(false) {
+            hier["collapsed"] = serde_json::json!({});
+        }
+        hier["collapsed"][&parent_key] = serde_json::json!(true);
+        meta["partHierarchy"] = hier;
+        self.project.scene_meta = Some(meta);
+    }
+
+    /// Move or rotate every Subpart of a parent Part by the same transform.
+    pub fn transform_parts(
+        &mut self,
+        ids: &[String],
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        rotate: Option<RotateSpec>,
+    ) -> Result<(), String> {
+        if ids.is_empty() {
+            return Err("No Subparts to transform".into());
+        }
+        self.push_undo();
+        let keep = self.undo_stack.len();
+        for id in ids {
+            self.transform_part_inner(id, dx, dy, dz, rotate.clone(), false)?;
+        }
+        self.undo_stack.truncate(keep);
+        Ok(())
+    }
+
+    /// Move or copy many parts under one undo entry. Returns the ids that changed,
+    /// including newly created copies.
+    pub fn transform_batch(
+        &mut self,
+        ids: &[String],
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        rotate: Option<RotateSpec>,
+        copy: bool,
+    ) -> Result<Vec<String>, String> {
+        if ids.is_empty() {
+            return Err("No parts to transform".into());
+        }
+        self.push_undo();
+        let keep = self.undo_stack.len();
+        let mut changed = Vec::new();
+        for id in ids {
+            let target = self.transform_part(id, dx, dy, dz, rotate.clone(), copy)?;
+            changed.push(id.clone());
+            if copy && target != *id {
+                changed.push(target);
+            }
+        }
+        self.undo_stack.truncate(keep);
+        changed.sort();
+        changed.dedup();
+        Ok(changed)
+    }
+
+    pub fn set_reference(&mut self, ids: &[String], is_reference: bool, source: Option<String>) -> Result<(), String> {
+        if ids.is_empty() {
+            return Err("No parts to mark".into());
+        }
+        self.push_undo();
+        let group = if is_reference { Some(self.project.alloc_id("ref")) } else { None };
+        for id in ids {
+            let Some(part) = self.project.parts.iter_mut().find(|p| p.id == *id) else {
+                return Err(format!("Part not found: {id}"));
+            };
+            part.is_reference = is_reference;
+            part.reference_group = group.clone();
+            if is_reference {
+                if let Some(src) = source.clone() {
+                    part.reference_source = Some(src);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn apply_op(&mut self, part_id: &str, op: PartOp) -> Result<(), String> {
@@ -1376,10 +1697,63 @@ impl AppState {
                 }
             }
 
-            self.project.parts[idx].steps.push(op);
-            if let Err(e) = self.rebuild_part(part_id) {
+            let before_bbox = self.cache.get(part_id).and_then(|r| r.as_ref().ok()).map(|ev| (ev.bbox_min, ev.bbox_max));
+            let incremental_body = if !matches!(self.project.parts[idx].base, PartBase::Mesh { .. })
+                && !matches!(op, PartOp::Artwork { .. })
+            {
+                self.cache.get(part_id).and_then(|r| r.as_ref().ok()).and_then(|ev| ev.body.clone())
+            } else {
+                None
+            };
+            self.project.parts[idx].steps.push(op.clone());
+            let apply_res = if let Some(cur_body) = incremental_body {
+                match apply_single_op(&cur_body, &op).and_then(tessellate_body) {
+                    Ok(mut ev) => {
+                        crate::artwork::apply_artwork_ops(&mut ev, &self.project.parts[idx].steps);
+                        self.cache.insert(part_id.to_string(), Ok(ev));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                self.rebuild_part(part_id)
+            };
+            if let Err(e) = apply_res {
                 self.undo().ok();
                 return Err(e);
+            }
+            if let (PartOp::PushPull { face_point, normal, distance, .. }, Some((bmin, bmax))) = (&op, before_bbox) {
+                let after = self.cache.get(part_id).and_then(|r| r.as_ref().ok());
+                let unchanged = after.map(|ev| {
+                    (0..3).all(|i| (ev.bbox_min[i] - bmin[i]).abs() < 1e-4 && (ev.bbox_max[i] - bmax[i]).abs() < 1e-4)
+                }).unwrap_or(true);
+                let point_off_part = face_point[0] < bmin[0] - 1.0 || face_point[0] > bmax[0] + 1.0
+                    || face_point[1] < bmin[1] - 1.0 || face_point[1] > bmax[1] + 1.0
+                    || face_point[2] < bmin[2] - 1.0 || face_point[2] > bmax[2] + 1.0;
+                if unchanged && point_off_part && distance.abs() >= 0.01 {
+                    let retry_face = self.cache.get(part_id).and_then(|r| r.as_ref().ok()).and_then(|part| {
+                        part.faces.iter().min_by(|a, b| {
+                            let da = (a.centroid[0] - face_point[0]).powi(2) + (a.centroid[1] - face_point[1]).powi(2) + (a.centroid[2] - face_point[2]).powi(2);
+                            let db = (b.centroid[0] - face_point[0]).powi(2) + (b.centroid[1] - face_point[1]).powi(2) + (b.centroid[2] - face_point[2]).powi(2);
+                            da.total_cmp(&db)
+                        }).map(|face| (face.centroid, face.normal.unwrap_or(*normal)))
+                    });
+                    if let Some((centroid, face_normal)) = retry_face {
+                            let retry = PartOp::PushPull {
+                                id: op.id().to_string(),
+                                face_point: centroid,
+                                normal: face_normal,
+                                distance: *distance,
+                            };
+                            if let Some(last) = self.project.parts[idx].steps.last_mut() {
+                                *last = retry;
+                            }
+                            if let Err(e) = self.rebuild_part(part_id) {
+                                self.undo().ok();
+                                return Err(e);
+                            }
+                    }
+                }
             }
         } else {
             // Direct / no-history mode: apply directly to current body and bake to STEP.
@@ -1400,7 +1774,7 @@ impl AppState {
             let step_data = io::export_step(&[&next_body], &name)?;
             let ev = tessellate_body(next_body)?;
             self.project.parts[idx].base = PartBase::ImportedStep {
-                step_data,
+                step_data: step_data.into(),
                 body_index: 0,
                 source_name: "Direct Solid".into(),
             };
@@ -1562,9 +1936,14 @@ impl AppState {
                             normal,
                             distance,
                         },
-                        format!("Part {n_parts}"),
+                        format!("Panel {n_parts}"),
                     )
                 });
+                let default_name = if default_name.starts_with("Cylinder ") {
+                    next_numbered_name(&self.project.parts, "Cylinder")
+                } else {
+                    next_numbered_name(&self.project.parts, "Panel")
+                };
 
                 self.project.parts.push(Part {
                     id: id.clone(),
@@ -1573,6 +1952,9 @@ impl AppState {
                     color,
                     material: None,
                     history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
                     base,
                     steps: Vec::new(),
                     replica_group: None,
@@ -1613,6 +1995,108 @@ impl AppState {
             }
             other => Err(format!("Unsupported sketch extrude mode: {other}")),
         }
+    }
+
+    /// Replace the sketch that created a base or a sketch extrude/cut, then rebuild every later step.
+    pub fn reedit_sketch_feature(
+        &mut self,
+        part_id: &str,
+        step_id: Option<&str>,
+        shape: SketchShape,
+        plane_origin: [f64; 3],
+        u_axis: [f64; 3],
+        v_axis: [f64; 3],
+        normal: [f64; 3],
+        distance: f64,
+    ) -> Result<(), String> {
+        let idx = self
+            .project
+            .parts
+            .iter()
+            .position(|p| p.id == part_id)
+            .ok_or_else(|| format!("Part not found: {part_id}"))?;
+        self.push_undo();
+        if let Some(step_id) = step_id.filter(|s| !s.is_empty()) {
+            let step = self.project.parts[idx]
+                .steps
+                .iter_mut()
+                .find(|s| s.id() == step_id)
+                .ok_or_else(|| format!("Sketch step not found: {step_id}"))?;
+            match step {
+                PartOp::SketchExtrude {
+                    shape: slot,
+                    plane_origin: po,
+                    u_axis: ua,
+                    v_axis: va,
+                    normal: nm,
+                    distance: dist,
+                    ..
+                } => {
+                    *slot = shape;
+                    *po = plane_origin;
+                    *ua = u_axis;
+                    *va = v_axis;
+                    *nm = normal;
+                    if distance.abs() > 1e-6 {
+                        *dist = distance;
+                    }
+                }
+                _ => return Err("That history step is not a sketch feature".into()),
+            }
+        } else {
+            let n_parts = self.project.parts.len();
+            let base = &self.project.parts[idx].base;
+            let next = match base {
+                PartBase::SketchExtrude { distance: old_dist, .. } => PartBase::SketchExtrude {
+                    shape: shape.clone(),
+                    plane_origin,
+                    u_axis,
+                    v_axis,
+                    normal,
+                    distance: if distance.abs() > 1e-6 { distance } else { *old_dist },
+                },
+                PartBase::Box { .. } | PartBase::Cylinder { .. } => {
+                    let dist = if distance.abs() > 1e-6 {
+                        distance
+                    } else {
+                        match base {
+                            PartBase::Box { height, .. } => *height,
+                            PartBase::Cylinder { height, .. } => *height,
+                            _ => distance,
+                        }
+                    };
+                    try_native_base_from_sketch(&shape, plane_origin, u_axis, v_axis, normal, dist, n_parts)
+                        .map(|(b, _)| b)
+                        .unwrap_or(PartBase::SketchExtrude {
+                            shape: shape.clone(),
+                            plane_origin,
+                            u_axis,
+                            v_axis,
+                            normal,
+                            distance: dist,
+                        })
+                }
+                _ => {
+                    return Err("This part was not created from an editable sketch".into());
+                }
+            };
+            self.project.parts[idx].base = next;
+        }
+        if let Err(e) = self.rebuild_part(part_id) {
+            self.undo().ok();
+            return Err(e);
+        }
+        self.sync_replicas_or_undo(part_id)?;
+        self.record_history(
+            "push_pull",
+            "sketch_reedit",
+            "Edit Sketch",
+            serde_json::json!({ "part_id": part_id, "step_id": step_id }),
+            Some(part_id.to_string()),
+            step_id.map(|s| s.to_string()),
+            None,
+        );
+        Ok(())
     }
 
     pub fn transform_part(
@@ -1693,7 +2177,7 @@ impl AppState {
             let mut cloned = self.project.parts[orig_idx].clone();
             let new_id = self.project.alloc_id("part");
             cloned.id = new_id.clone();
-            cloned.name = format!("{} Copy", cloned.name);
+            cloned.name = unique_copy_name(&self.project.parts, &cloned.name);
             cloned.color = self.project.next_color();
             self.project.parts.push(cloned);
             (self.project.parts.len() - 1, new_id)
@@ -1766,7 +2250,7 @@ impl AppState {
                 let step_data = io::export_step(&[&next_body], &name)?;
                 let ev = tessellate_body(next_body)?;
                 self.project.parts[target_idx].base = PartBase::ImportedStep {
-                    step_data,
+                    step_data: step_data.into(),
                     body_index: 0,
                     source_name: "Direct Solid".into(),
                 };
@@ -1961,7 +2445,7 @@ impl AppState {
             let step_data = io::export_step(&[&current_body], &name)?;
             self.project.parts[idx].history_enabled = false;
             self.project.parts[idx].base = PartBase::ImportedStep {
-                step_data,
+                step_data: step_data.into(),
                 body_index: 0,
                 source_name: "Frozen Solid".into(),
             };
@@ -2032,6 +2516,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Sweep {
                 shape,
                 plane_origin,
@@ -2221,7 +2708,7 @@ fn try_native_base_from_sketch(
             if w > 1e-3 && d > 1e-3 && h > 1e-3 {
                 Some((
                     PartBase::Box { width: w, depth: d, height: h, origin: min_p },
-                    format!("Box {n_parts}"),
+                    format!("Panel {n_parts}"),
                 ))
             } else {
                 None
@@ -2804,6 +3291,51 @@ fn build_sweep_body(
     sweep(&plane, &region, &spans).map_err(|e| format!("Follow Me / Sweep failed: {e:?}"))
 }
 
+
+/// Imported STEP files are stored in full on every body of a multi-body import.
+/// Re-parsing that file on every rebuild made Push/Pull re-read all bodies.
+/// Cache each imported base body after the first parse (or after import).
+fn imported_base_cache() -> &'static std::sync::Mutex<HashMap<(u64, usize, usize), Body>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, usize, usize), Body>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn imported_step_key(step_data: &str) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    step_data.hash(&mut hasher);
+    (hasher.finish(), step_data.len())
+}
+
+pub(crate) fn remember_imported_step_body(step_data: &str, body_index: usize, body: &Body) {
+    let (hash, len) = imported_step_key(step_data);
+    let mut cache = imported_base_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.entry((hash, len, body_index)).or_insert_with(|| body.clone());
+}
+
+fn imported_step_body(step_data: &str, body_index: usize) -> Result<Body, String> {
+    let (hash, len) = imported_step_key(step_data);
+    {
+        let cache = imported_base_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(body) = cache.get(&(hash, len, body_index)) {
+            return Ok(body.clone());
+        }
+    }
+    let imported = solidcraft_kernel::step_import(step_data)
+        .map_err(|e| format!("STEP reload failed: {e:?}"))?;
+    let mut found = None;
+    {
+        let mut cache = imported_base_cache().lock().unwrap_or_else(|e| e.into_inner());
+        for (i, ib) in imported.bodies.into_iter().enumerate() {
+            if i == body_index {
+                found = Some(ib.body.clone());
+            }
+            cache.entry((hash, len, i)).or_insert(ib.body);
+        }
+    }
+    found.ok_or_else(|| format!("STEP body index {body_index} missing"))
+}
+
 fn build_base(base: &PartBase) -> Result<Body, String> {
     match base {
         PartBase::Box { width, depth, height, origin } => {
@@ -2838,16 +3370,7 @@ fn build_base(base: &PartBase) -> Result<Body, String> {
             normal,
             path,
         } => build_sweep_body(shape, *plane_origin, *u_axis, *v_axis, *normal, path),
-        PartBase::ImportedStep { step_data, body_index, .. } => {
-            let imported = solidcraft_kernel::step_import(step_data)
-                .map_err(|e| format!("STEP reload failed: {e:?}"))?;
-            imported
-                .bodies
-                .into_iter()
-                .nth(*body_index)
-                .map(|ib| ib.body)
-                .ok_or_else(|| format!("STEP body index {body_index} missing"))
-        }
+        PartBase::ImportedStep { step_data, body_index, .. } => imported_step_body(step_data, *body_index),
         PartBase::Revolve {
             shape,
             plane_origin,
@@ -3061,8 +3584,8 @@ fn find_planar_face_surface_point(
         .into_iter()
         .filter(|f| {
             let Some(fnm) = f.plane_normal else { return false };
-            let dot = fnm.x * n[0] + fnm.y * n[1] + fnm.z * n[2];
-            if dot < 0.95 {
+            let dot = (fnm.x * n[0] + fnm.y * n[1] + fnm.z * n[2]).abs();
+            if dot < 0.85 {
                 return false;
             }
             let fd = f.centroid.x * n[0] + f.centroid.y * n[1] + f.centroid.z * n[2];
@@ -3118,6 +3641,18 @@ fn apply_single_op(body: &Body, op: &PartOp) -> Result<Body, String> {
                     if let Some(surf_pt) = find_planar_face_surface_point(body, *face_point, *normal) {
                         if let Ok(next) = offset_faces(body, &[surf_pt], *distance) {
                             return Ok(next);
+                        }
+                    }
+                    if let Ok(faces) = body.faces(0.1) {
+                        if let Some(face) = faces.into_iter().filter(|f| f.plane_normal.is_some()).min_by(|a, b| {
+                            let da = (a.centroid.x - face_point[0]).powi(2) + (a.centroid.y - face_point[1]).powi(2) + (a.centroid.z - face_point[2]).powi(2);
+                            let db = (b.centroid.x - face_point[0]).powi(2) + (b.centroid.y - face_point[1]).powi(2) + (b.centroid.z - face_point[2]).powi(2);
+                            da.total_cmp(&db)
+                        }) {
+                            let c = face.centroid;
+                            if let Ok(next) = offset_faces(body, &[c], *distance) {
+                                return Ok(next);
+                            }
                         }
                     }
                     if *distance < 0.0 {
@@ -3390,7 +3925,7 @@ pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
         .faces(chord)
         .map_err(|e| format!("Face query failed: {e:?}"))?;
 
-    let faces = raw_faces
+    let mut faces: Vec<FaceDto> = raw_faces
         .into_iter()
         .map(|f| FaceDto {
             index: f.index,
@@ -3399,6 +3934,30 @@ pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
             normal: f.plane_normal.map(|n| [n.x, n.y, n.z]),
         })
         .collect();
+    for face in &mut faces {
+        if face.normal.is_some() {
+            continue;
+        }
+        if let Some(ti) = mesh.tri_face.iter().position(|&fi| fi as usize == face.index) {
+            let t = mesh.triangles[ti];
+            let a = mesh.positions[t[0] as usize];
+            let b = mesh.positions[t[1] as usize];
+            let c = mesh.positions[t[2] as usize];
+            let ux = b.x - a.x;
+            let uy = b.y - a.y;
+            let uz = b.z - a.z;
+            let vx = c.x - a.x;
+            let vy = c.y - a.y;
+            let vz = c.z - a.z;
+            let nx = uy * vz - uz * vy;
+            let ny = uz * vx - ux * vz;
+            let nz = ux * vy - uy * vx;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            if len > 1e-9 {
+                face.normal = Some([nx / len, ny / len, nz / len]);
+            }
+        }
+    }
 
     let mut positions = Vec::with_capacity(mesh.positions.len() * 3);
     for p in &mesh.positions {
@@ -3661,6 +4220,130 @@ mod tests {
         let rect_dto = app.state_dto().parts.into_iter().find(|p| p.id == new_rect_id).unwrap();
         assert!(approx(rect_dto.volume, 18_000.0));
 
+        // Editing the source rectangle sketch resizes the solid and keeps a later hole.
+        let edited = app
+            .sketch_extrude(
+                SketchShape::Rect { u_min: 0.0, u_max: 20.0, v_min: 0.0, v_max: 10.0 },
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                8.0,
+                "new",
+                None,
+                false,
+                Some("Sketch Edit Block".into()),
+            )
+            .unwrap();
+        app.apply_op(
+            &edited,
+            PartOp::CutHole {
+                id: "hole_edit".into(),
+                face_point: [10.0, 5.0, 8.0],
+                normal: [0.0, 0.0, 1.0],
+                diameter: 4.0,
+                depth: 8.0,
+                through: true,
+            },
+        )
+        .unwrap();
+        app.reedit_sketch_feature(
+            &edited,
+            None,
+            SketchShape::Rect { u_min: 0.0, u_max: 36.0, v_min: 0.0, v_max: 10.0 },
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            8.0,
+        )
+        .unwrap();
+        let edited_dto = app.state_dto().parts.into_iter().find(|p| p.id == edited).unwrap();
+        assert!(approx(edited_dto.bbox_max[0] - edited_dto.bbox_min[0], 36.0), "width {:?}", edited_dto.bbox_max);
+        assert!(edited_dto.volume < 36.0 * 10.0 * 8.0, "downstream hole should still cut the resized solid");
+        assert!(app.project.parts.iter().find(|p| p.id == edited).unwrap().steps.len() == 1);
+
+        // Multi-piece STEP import nests every body under one parent Part.
+        let mut src = AppState::new();
+        src.sketch_extrude(
+            SketchShape::Rect { u_min: 0.0, u_max: 10.0, v_min: 0.0, v_max: 8.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            6.0, "new", None, false, Some("Jaw".into()),
+        ).unwrap();
+        src.sketch_extrude(
+            SketchShape::Rect { u_min: 20.0, u_max: 28.0, v_min: 0.0, v_max: 8.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            6.0, "new", None, false, Some("Bar".into()),
+        ).unwrap();
+        let bodies = src.export_bodies(None).unwrap();
+        let refs: Vec<&_> = bodies.iter().map(|(_, b)| *b).collect();
+        let step = crate::io::export_step(&refs, "5039A52_Trigger-Action Bar Clamp").unwrap();
+        let mut imported = AppState::new();
+        let ids = imported.import_step(&step, "5039A52_Trigger-Action Bar Clamp.step").unwrap();
+        assert!(ids.len() >= 2, "expected multiple imported bodies, got {}", ids.len());
+        let hier = imported.project.scene_meta.as_ref().unwrap()["partHierarchy"].clone();
+        let parent = hier["assemblies"][0]["name"].as_str().unwrap();
+        assert_eq!(parent, "5039A52_Trigger-Action Bar Clamp");
+        let parent_key = format!("a:{}", hier["assemblies"][0]["id"].as_str().unwrap());
+        for id in &ids {
+            assert_eq!(hier["parents"][format!("p:{id}")], parent_key);
+        }
+        let before: Vec<f64> = ids.iter().map(|id| {
+            imported.state_dto().parts.into_iter().find(|p| p.id == *id).unwrap().bbox_min[0]
+        }).collect();
+        imported.transform_parts(&ids, 15.0, 0.0, 0.0, None).unwrap();
+        // A nested parent moves only its own subtree: Wheel → Hub → Bolt, not a sibling.
+        let mut nested = crate::part_tree::step_hierarchy(
+            "#10=PRODUCT('Car','Car','',(#1));\n#11=PRODUCT_DEFINITION_FORMATION('','',#10);\n#12=PRODUCT_DEFINITION('','',#11,#2);\n#20=PRODUCT('Wheel','Wheel','',(#1));\n#21=PRODUCT_DEFINITION_FORMATION('','',#20);\n#22=PRODUCT_DEFINITION('','',#21,#2);\n#30=PRODUCT('Hub','Hub','',(#1));\n#31=PRODUCT_DEFINITION_FORMATION('','',#30);\n#32=PRODUCT_DEFINITION('','',#31,#2);\n#40=PRODUCT('Bolt','Bolt','',(#1));\n#41=PRODUCT_DEFINITION_FORMATION('','',#40);\n#42=PRODUCT_DEFINITION('','',#41,#2);\n#50=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#12,#22,$);\n#51=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#22,#32,$);\n#52=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#32,#42,$);\n",
+        ).unwrap();
+        assert_eq!(nested.depth(), 4);
+        crate::part_tree::bind_parts(&mut nested, &[
+            (ids[0].clone(), "Wheel".into()),
+            (ids[1].clone(), "Hub".into()),
+        ]);
+        let wheel_ids = nested.children[0].subtree_part_ids();
+        assert!(wheel_ids.contains(&ids[0]) || nested.children[0].part_id.as_ref() == Some(&ids[0]));
+        for (id, x0) in ids.iter().zip(before) {
+            let x1 = imported.state_dto().parts.into_iter().find(|p| p.id == *id).unwrap().bbox_min[0];
+            assert!((x1 - x0 - 15.0).abs() < 0.2, "subpart {id} moved from {x0} to {x1}");
+        }
+        // Moving the nested Wheel parent moves Hub and Bolt with it, and leaves a sibling still.
+        let hub = imported.sketch_extrude(
+            SketchShape::Rect { u_min: 40.0, u_max: 46.0, v_min: 0.0, v_max: 6.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            4.0, "new", None, false, Some("Hub".into()),
+        ).unwrap();
+        let bolt = imported.sketch_extrude(
+            SketchShape::Rect { u_min: 50.0, u_max: 54.0, v_min: 0.0, v_max: 4.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            3.0, "new", None, false, Some("Bolt".into()),
+        ).unwrap();
+        let sibling = imported.sketch_extrude(
+            SketchShape::Rect { u_min: 70.0, u_max: 76.0, v_min: 0.0, v_max: 6.0 },
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            4.0, "new", None, false, Some("Door".into()),
+        ).unwrap();
+        let mut car = crate::part_tree::PartNode::branch("car", "Car");
+        let mut wheel = crate::part_tree::PartNode::leaf("wheel", "Wheel", ids[0].clone());
+        let mut hub_node = crate::part_tree::PartNode::leaf("hub", "Hub", hub.clone());
+        hub_node.children.push(crate::part_tree::PartNode::leaf("bolt", "Bolt", bolt.clone()));
+        wheel.children.push(hub_node);
+        car.children.push(wheel);
+        car.children.push(crate::part_tree::PartNode::leaf("door", "Door", sibling.clone()));
+        imported.write_part_tree(&car);
+        let hub_x = imported.state_dto().parts.into_iter().find(|p| p.id == hub).unwrap().bbox_min[0];
+        let bolt_x = imported.state_dto().parts.into_iter().find(|p| p.id == bolt).unwrap().bbox_min[0];
+        let door_x = imported.state_dto().parts.into_iter().find(|p| p.id == sibling).unwrap().bbox_min[0];
+        let wheel_ids = car.children[0].subtree_part_ids();
+        imported.transform_parts(&wheel_ids, 9.0, 0.0, 0.0, None).unwrap();
+        let hub_x2 = imported.state_dto().parts.into_iter().find(|p| p.id == hub).unwrap().bbox_min[0];
+        let bolt_x2 = imported.state_dto().parts.into_iter().find(|p| p.id == bolt).unwrap().bbox_min[0];
+        let door_x2 = imported.state_dto().parts.into_iter().find(|p| p.id == sibling).unwrap().bbox_min[0];
+        assert!((hub_x2 - hub_x - 9.0).abs() < 0.2);
+        assert!((bolt_x2 - bolt_x - 9.0).abs() < 0.2);
+        assert!((door_x2 - door_x).abs() < 0.2, "sibling Door must stay put");
+        assert_eq!(imported.project.scene_meta.as_ref().unwrap()["partHierarchy"]["tree"]["children"][0]["children"][0]["children"][0]["name"], "Bolt");
+
         // 2. New Circle on ground -> r=10, h=20 -> pi*100*20
         let new_cyl_id = app
             .sketch_extrude(
@@ -3678,6 +4361,23 @@ mod tests {
             .unwrap();
         let cyl_dto = app.state_dto().parts.into_iter().find(|p| p.id == new_cyl_id).unwrap();
         assert!(approx(cyl_dto.volume, std::f64::consts::PI * 100.0 * 20.0));
+        assert_eq!(cyl_dto.name, "Cylinder 1");
+        let panel_id = app
+            .sketch_extrude(
+                SketchShape::Rect { u_min: 200.0, u_max: 240.0, v_min: 0.0, v_max: 18.0 },
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                20.0,
+                "new",
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        let panel = app.state_dto().parts.into_iter().find(|p| p.id == panel_id).unwrap();
+        assert_eq!(panel.name, "Panel 1");
 
         // 3. Add Rect boss on top face of Box 1 (z=20): 20x20x10 = +4,000 -> 124,000
         app.sketch_extrude(
@@ -3747,6 +4447,9 @@ mod tests {
         let copy_id = app.transform_part(&box_id, 100.0, 0.0, 0.0, None, true).unwrap();
         assert_ne!(copy_id, box_id);
         assert_eq!(app.project.parts.len(), 2);
+        assert_eq!(app.project.parts.iter().find(|p| p.id == copy_id).unwrap().name, "Box 2");
+        let copy2 = app.transform_part(&copy_id, 100.0, 0.0, 0.0, None, true).unwrap();
+        assert_eq!(app.project.parts.iter().find(|p| p.id == copy2).unwrap().name, "Box 3");
         let copy_dto = app.state_dto().parts.into_iter().find(|p| p.id == copy_id).unwrap();
         assert!(approx(copy_dto.volume, 120_000.0));
         assert!(approx(copy_dto.bbox_min[0], dto2.bbox_min[0] + 100.0));
@@ -4301,6 +5004,35 @@ mod tests {
         assert!(proj.scene_meta.as_ref().unwrap().get("layers").is_none());
         let round = serde_json::to_value(&proj).unwrap();
         assert!(round.get("scene_meta").is_some());
+    }
+
+    #[test]
+    fn transform_batch_moves_parts_under_one_undo() {
+        let mut st = AppState::new_with_starter_box();
+        let id = st.project.parts[0].id.clone();
+        let before = st.undo_stack.len();
+        let changed = st.transform_batch(&[id.clone()], 10.0, 0.0, 0.0, None, false).unwrap();
+        assert!(changed.contains(&id));
+        assert_eq!(st.undo_stack.len(), before + 1);
+        let part = st.project.parts.iter().find(|p| p.id == id).unwrap();
+        let moved = part.steps.iter().any(|op| matches!(op, PartOp::Transform { dx, .. } if (*dx - 10.0).abs() < 1e-6));
+        assert!(moved, "batch move should record a 10 mm transform");
+    }
+
+    #[test]
+    fn reference_flag_defaults_off_on_legacy_part() {
+        let json = r##"{
+            "id": "part_1",
+            "name": "Clamp",
+            "visible": true,
+            "color": "#cccccc",
+            "history_enabled": true,
+            "base": { "kind": "box", "width": 10.0, "depth": 10.0, "height": 10.0, "origin": [0.0, 0.0, 0.0] },
+            "steps": []
+        }"##;
+        let part: Part = serde_json::from_str(json).expect("legacy part");
+        assert!(!part.is_reference);
+        assert!(part.reference_source.is_none());
     }
 
     #[test]

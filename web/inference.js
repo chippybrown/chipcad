@@ -61,6 +61,11 @@
     const markerSvg = markerWrap.querySelector('svg');
     (viewportEl.parentElement || viewportEl).appendChild(markerWrap);
 
+    const acquiredWrap = document.createElement('div');
+    acquiredWrap.id = 'inference-acquired';
+    acquiredWrap.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:18;';
+    (viewportEl.parentElement || viewportEl).appendChild(acquiredWrap);
+
     let endpoints = [];
     let segments = [];
     let centers = [];
@@ -76,6 +81,27 @@
     let hoverCandidate = null;
     const wokenPoints = [];
     let wokenEdge = null;
+    let wakeTimer = null;
+
+    function acquireHoverCandidate() {
+      if (!hoverCandidate) return;
+      const now = performance.now();
+      if (now - hoverCandidate.since < 250) return;
+      if (hoverCandidate.pos) {
+        const exists = wokenPoints.findIndex(w => w.key === hoverCandidate.key);
+        if (exists >= 0) wokenPoints.splice(exists, 1);
+        wokenPoints.unshift({ key: hoverCandidate.key, pos: hoverCandidate.pos.clone(), label: hoverCandidate.label, wokenAt: now });
+        if (wokenPoints.length > 3) wokenPoints.pop();
+        renderAcquired(lastSnap);
+      } else if (hoverCandidate.seg) {
+        wokenEdge = hoverCandidate.seg;
+      }
+    }
+
+    function scheduleWake() {
+      clearTimeout(wakeTimer);
+      wakeTimer = setTimeout(acquireHoverCandidate, 260);
+    }
 
     function clearGroup(g) {
       while (g.children.length) {
@@ -329,6 +355,7 @@
         const key = ptKey(snapObj.pos, snapObj.kind + ':');
         if (!hoverCandidate || hoverCandidate.key !== key) {
           hoverCandidate = { key, pos: snapObj.pos.clone(), kind: snapObj.kind, label: snapObj.label, since: now };
+          scheduleWake();
         } else if (now - hoverCandidate.since >= 250) {
           const exists = wokenPoints.findIndex(w => w.key === key);
           if (exists >= 0) wokenPoints.splice(exists, 1);
@@ -339,11 +366,13 @@
         const key = 'edge:' + snapObj.seg.edgeKey;
         if (!hoverCandidate || hoverCandidate.key !== key) {
           hoverCandidate = { key, seg: snapObj.seg, since: now };
+          scheduleWake();
         } else if (now - hoverCandidate.since >= 250) {
           wokenEdge = snapObj.seg;
         }
       } else {
         hoverCandidate = null;
+        clearTimeout(wakeTimer);
       }
     }
 
@@ -361,10 +390,7 @@
         return axisLock;
       }
       if (key === 'ArrowDown') {
-        if (axisLock === 'parallel') axisLock = 'perp';
-        else if (axisLock === 'perp') axisLock = 'face';
-        else if (axisLock === 'face') axisLock = null;
-        else axisLock = (wokenEdge || lastEdgeRef) ? 'parallel' : 'face';
+        axisLock = axisLock === 'z' ? null : 'z';
         return axisLock;
       }
       return undefined;
@@ -457,13 +483,31 @@
       const a = lineDir.dot(lineDir), b = lineDir.dot(rD), c = rD.dot(rD);
       const d = lineDir.dot(w0), eDot = rD.dot(w0);
       const den = a * c - b * b;
-      if (Math.abs(den) < 1e-6) return lineOrigin.clone();
-      const t = (b * eDot - c * d) / den;
+      if (Math.abs(den) < 1e-6) return null;
+      let t = (b * eDot - c * d) / den;
+      if (!Number.isFinite(t)) return null;
+      const maxT = Math.max(1e5, (camera.position.distanceTo(lineOrigin) || 100) * 80);
+      if (t > maxT) t = maxT;
+      if (t < -maxT) t = -maxT;
       return lineOrigin.clone().addScaledVector(lineDir, t);
+    }
+
+    function ensureOriginAcquired() {
+      const key = 'origin:0,0,0';
+      if (wokenPoints.some((w) => w.key === key || w.label === 'Origin')) return;
+      wokenPoints.unshift({
+        key,
+        pos: new THREE.Vector3(0, 0, 0),
+        kind: 'origin',
+        label: 'Origin',
+        wokenAt: performance.now(),
+      });
+      if (wokenPoints.length > 4) wokenPoints.pop();
     }
 
     function snap(e, opts) {
       opts = opts || {};
+      ensureOriginAcquired();
       const rect = renderer.domElement.getBoundingClientRect();
       if (!rect.width || !rect.height) return null;
       const mx = e.clientX - rect.left;
@@ -491,11 +535,12 @@
 
       let rawSnap = null;
 
-      // 1a. Origin (0,0,0) — highest priority magnetic snap
+      // 1a. Origin (0,0,0) — highest priority magnetic snap, always available
       const originPt = new THREE.Vector3(0, 0, 0);
       if (onPlane(originPt)) {
         const sc = projectToScreen(originPt);
-        if (sc && Math.hypot(sc.x - mx, sc.y - my) <= 16) {
+        const originDist = sc ? Math.hypot(sc.x - mx, sc.y - my) : Infinity;
+        if (originDist <= 12) {
           const fh0 = (!planeOrigin) ? pickFaceAtEvent(e) : null;
           rawSnap = {
             pos: originPt,
@@ -503,6 +548,7 @@
             label: 'Origin',
             color: SNAP_COLORS.origin.num,
             partId: null,
+            screenDist: originDist,
             faceHit: (fh0 && (!excludePartId || fh0.partId !== excludePartId)) ? fh0 : null,
           };
         }
@@ -537,9 +583,9 @@
         }
       }
 
-      // 1c. Endpoints
-      if (!rawSnap) {
-        let bestDist = pxTol;
+      // 1c. Endpoints. A closer endpoint beats the origin magnet.
+      if (!rawSnap || rawSnap.kind === 'origin') {
+        let bestDist = rawSnap && rawSnap.kind === 'origin' ? rawSnap.screenDist : pxTol;
         for (const ep of endpoints) {
           if (excludePartId && ep.partId === excludePartId) continue;
           const sc = projectToScreen(ep.pos);
@@ -686,33 +732,34 @@
           }
         }
 
-        // 2c. Ground X/Y axes when on Z=0 without anchor
-        if (!rawSnap && surfacePt && !anchorPt && (!hitFace || Math.abs(surfacePt.z) < 0.05)) {
-          const gp = rayIntersectPlane(e, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
-          if (gp) {
-            const axCands = [
-              { pos: new THREE.Vector3(gp.x, 0, 0), axis: 'x', label: 'On Red Axis', color: AXIS_META.x.color },
-              { pos: new THREE.Vector3(0, gp.y, 0), axis: 'y', label: 'On Green Axis', color: AXIS_META.y.color },
-            ];
-            let bestA = null, bestAD = 10;
-            for (const c of axCands) {
-              const sc = projectToScreen(c.pos);
-              if (!sc) continue;
-              const d = Math.hypot(sc.x - mx, sc.y - my);
-              if (d < bestAD) { bestAD = d; bestA = c; }
+        // 2c. World axes through the origin, on the active drawing plane
+        if (!rawSnap && surfacePt) {
+          let bestA = null, bestAD = 11;
+          for (const key of ['x', 'y', 'z']) {
+            const meta = AXIS_META[key];
+            const dir = new THREE.Vector3(...meta.vec);
+            if (planeNormal && Math.abs(dir.dot(planeNormal.clone().normalize())) > 0.98) continue;
+            const cp = projectOntoLine(surfacePt, originPt, dir);
+            if (!onPlane(cp)) continue;
+            const sc = projectToScreen(cp);
+            if (!sc) continue;
+            const d = Math.hypot(sc.x - mx, sc.y - my);
+            if (d < bestAD) {
+              bestAD = d;
+              bestA = { pos: cp, axis: key, label: meta.label, color: meta.color };
             }
-            if (bestA) {
-              rawSnap = {
-                pos: bestA.pos,
-                kind: 'axis',
-                axis: bestA.axis,
-                axisOrigin: originPt.clone(),
-                label: bestA.label,
-                color: bestA.color,
-                partId: null,
-                faceHit: hitFace,
-              };
-            }
+          }
+          if (bestA) {
+            rawSnap = {
+              pos: bestA.pos,
+              kind: 'axis',
+              axis: bestA.axis,
+              axisOrigin: originPt.clone(),
+              label: bestA.label,
+              color: bestA.color,
+              partId: null,
+              faceHit: hitFace,
+            };
           }
         }
 
@@ -761,6 +808,7 @@
         }
         rawSnap.pos = projected;
         rawSnap.locked = true;
+        rawSnap.kind = refIsGeometry ? rawSnap.kind : 'axis';
         rawSnap.axis = shiftLock.axis || null;
         rawSnap.axisLine = { from: shiftLock.origin.clone(), to: projected.clone(), color: shiftLock.color, dashed: false, locked: true };
         rawSnap.label = refIsGeometry ? (rawSnap.label + ' · ' + shiftLock.label) : shiftLock.label;
@@ -771,16 +819,17 @@
           const dir = new THREE.Vector3(...m.vec);
           const projected = refIsGeometry
             ? projectOntoLine(rawSnap.pos, lockBase, dir)
-            : (rayClosestPointOnLine(e, lockBase, dir) || projectOntoLine(rawSnap.pos, lockBase, dir));
+            : (rayClosestPointOnLine(e, lockBase, dir) || lockBase.clone());
           if (refIsGeometry && rawSnap.pos.distanceTo(projected) > 0.05) {
             rawSnap.fromPointLine = { from: rawSnap.pos.clone(), to: projected.clone(), color: m.color, dashed: true };
           }
           rawSnap.pos = projected;
           rawSnap.locked = true;
+          rawSnap.kind = refIsGeometry ? rawSnap.kind : 'axis';
           rawSnap.axis = axisLock;
           rawSnap.axisOrigin = lockBase.clone();
-          rawSnap.axisLine = { from: lockBase.clone(), to: projected.clone(), color: m.color, dashed: false, locked: true };
-          rawSnap.label = m.label + ' (Locked)';
+          rawSnap.axisLine = { from: lockBase.clone(), to: projected.clone(), color: m.color, dashed: true, locked: true };
+          rawSnap.label = refIsGeometry ? ('From Point · ' + m.label + ' (Locked)') : (m.label + ' (Locked)');
           rawSnap.color = m.color;
         } else if ((axisLock === 'parallel' || axisLock === 'perp') && (wokenEdge || lastEdgeRef)) {
           const ref = wokenEdge || lastEdgeRef;
@@ -808,13 +857,28 @@
           for (const key of ['x', 'y', 'z']) {
             const m = AXIS_META[key];
             const dir = new THREE.Vector3(...m.vec);
-            if (planeNormal && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
-            const proj = projectOntoLine(rawSnap.pos, anchorPt, dir);
+            const offPlane = !!(planeNormal && Math.abs(dir.dot(planeNormal.clone().normalize())) > 0.98);
+            if (offPlane && !opts.allowOffPlaneAxes) continue;
+            const proj = offPlane
+              ? (rayClosestPointOnLine(e, anchorPt, dir) || projectOntoLine(rawSnap.pos, anchorPt, dir))
+              : projectOntoLine(rawSnap.pos, anchorPt, dir);
+            if (!proj) continue;
             const sc = projectToScreen(proj);
             if (!sc) continue;
             const px = Math.hypot(sc.x - mx, sc.y - my);
-            const angCos = Math.abs(delta.clone().normalize().dot(dir));
-            if (px < bestPx && angCos > 0.93) {
+            let aligned = false;
+            if (offPlane) {
+              const s0 = projectToScreen(anchorPt);
+              if (s0) {
+                const mdx = mx - s0.x, mdy = my - s0.y;
+                const adx = sc.x - s0.x, ady = sc.y - s0.y;
+                const ml = Math.hypot(mdx, mdy), al = Math.hypot(adx, ady);
+                aligned = ml > 8 && al > 4 && Math.abs((mdx * adx + mdy * ady) / (ml * al)) > 0.94;
+              }
+            } else {
+              aligned = Math.abs(delta.clone().normalize().dot(dir)) > 0.93;
+            }
+            if (px < bestPx && aligned) {
               bestPx = px;
               bestAx = { key, proj, meta: m };
             }
@@ -830,7 +894,7 @@
             }
             rawSnap.axis = bestAx.key;
             rawSnap.axisOrigin = anchorPt.clone();
-            rawSnap.axisLine = { from: anchorPt.clone(), to: rawSnap.pos.clone(), color: bestAx.meta.color, dashed: false };
+            rawSnap.axisLine = { from: anchorPt.clone(), to: rawSnap.pos.clone(), color: bestAx.meta.color, dashed: true };
           } else if (wokenEdge || opts.refEdge) {
             const ref = opts.refEdge || wokenEdge;
             const n = planeNormal ? planeNormal.clone().normalize() : new THREE.Vector3(0, 0, 1);
@@ -859,28 +923,83 @@
         }
       }
 
-      // 5. Hover-to-Wake 'From Point' Dotted Alignment Lines
-      if (!rawSnap.fromPointLine && wokenPoints.length && !rawSnap.locked) {
+      // 5. From Point: dotted axis lines from acquired points, including
+      // the crossing of two acquired points and the crossing with the draw axis.
+      if (wokenPoints.length && !rawSnap.locked) {
+        const hardPoint = ['origin', 'endpoint', 'midpoint', 'center', 'face_center', 'intersection'].includes(rawSnap.kind);
+        const axisLines = [];
         for (const wp of wokenPoints) {
-          if (wp.pos.distanceTo(rawSnap.pos) < 0.5) continue;
+          if (wp.pos.distanceTo(rawSnap.pos) < 0.35 && hardPoint) continue;
           for (const key of ['x', 'y', 'z']) {
             const m = AXIS_META[key];
             const dir = new THREE.Vector3(...m.vec);
-            if (planeNormal && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
-            const proj = projectOntoLine(rawSnap.pos, wp.pos, dir);
-            const sc = projectToScreen(proj);
+            if (planeNormal && !opts.allowOffPlaneAxes && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
+            axisLines.push({ wp, key, dir, meta: m });
+          }
+        }
+        let bestIx = null;
+        let bestIxD = 14;
+        for (let i = 0; i < axisLines.length; i++) {
+          for (let j = i + 1; j < axisLines.length; j++) {
+            if (axisLines[i].wp === axisLines[j].wp) continue;
+            if (axisLines[i].key === axisLines[j].key) continue;
+            const hit = lineLineClosest(axisLines[i].wp.pos, axisLines[i].dir, axisLines[j].wp.pos, axisLines[j].dir, 0.6);
+            if (!hit) continue;
+            const sc = projectToScreen(hit.pt);
             if (!sc) continue;
-            if (Math.hypot(sc.x - mx, sc.y - my) < 9) {
-              if (!refIsGeometry) {
-                rawSnap.pos = proj;
-                rawSnap.label = 'From Point · ' + m.label;
-                rawSnap.color = m.color;
-              }
-              rawSnap.fromPointLine = { from: wp.pos.clone(), to: rawSnap.pos.clone(), color: m.color, dashed: true };
-              break;
+            const d = Math.hypot(sc.x - mx, sc.y - my);
+            if (d < bestIxD) {
+              bestIxD = d;
+              bestIx = { pt: hit.pt, a: axisLines[i], b: axisLines[j] };
             }
           }
-          if (rawSnap.fromPointLine) break;
+        }
+        if (!bestIx && anchorPt) {
+          for (const ln of axisLines) {
+            for (const key of ['x', 'y', 'z']) {
+              if (key === ln.key) continue;
+              const dir = new THREE.Vector3(...AXIS_META[key].vec);
+              if (planeNormal && Math.abs(dir.dot(planeNormal)) > 0.98) continue;
+              const hit = lineLineClosest(anchorPt, dir, ln.wp.pos, ln.dir, 0.6);
+              if (!hit) continue;
+              const sc = projectToScreen(hit.pt);
+              if (!sc) continue;
+              const d = Math.hypot(sc.x - mx, sc.y - my);
+              if (d < bestIxD) {
+                bestIxD = d;
+                bestIx = { pt: hit.pt, a: ln, b: { wp: { pos: anchorPt }, key, dir, meta: AXIS_META[key] } };
+              }
+            }
+          }
+        }
+        if (bestIx && !hardPoint) {
+          rawSnap.pos = bestIx.pt.clone();
+          rawSnap.kind = 'from_point';
+          rawSnap.label = 'From Point';
+          rawSnap.color = bestIx.a.meta.color;
+          rawSnap.fromPointLine = { from: bestIx.a.wp.pos.clone(), to: rawSnap.pos.clone(), color: bestIx.a.meta.color, dashed: true };
+          rawSnap.fromPointLine2 = { from: bestIx.b.wp.pos.clone(), to: rawSnap.pos.clone(), color: bestIx.b.meta.color, dashed: true };
+        } else if (!hardPoint) {
+          let bestFp = null;
+          let bestFpD = 12;
+          for (const ln of axisLines) {
+            const proj = projectOntoLine(rawSnap.pos, ln.wp.pos, ln.dir);
+            const sc = projectToScreen(proj);
+            if (!sc) continue;
+            const d = Math.hypot(sc.x - mx, sc.y - my);
+            if (d < bestFpD) {
+              bestFpD = d;
+              bestFp = { proj, ln };
+            }
+          }
+          if (bestFp) {
+            rawSnap.pos = bestFp.proj.clone();
+            rawSnap.kind = 'from_point';
+            rawSnap.label = 'From Point · ' + bestFp.ln.meta.label;
+            rawSnap.color = bestFp.ln.meta.color;
+            rawSnap.axis = bestFp.ln.key;
+            rawSnap.fromPointLine = { from: bestFp.ln.wp.pos.clone(), to: rawSnap.pos.clone(), color: bestFp.ln.meta.color, dashed: true };
+          }
         }
       }
 
@@ -1040,19 +1159,49 @@
       return '<circle cx="12" cy="12" r="4.5" fill="' + hex + '" stroke="#0f172a" stroke-width="1.5"/>';
     }
 
+    function renderAcquired(snapObj, withLines) {
+      acquiredWrap.innerHTML = '';
+      const host = viewportEl.parentElement || viewportEl;
+      const hostRect = host.getBoundingClientRect();
+      for (const wp of wokenPoints) {
+        const sc = projectToScreen(wp.pos);
+        if (!sc) continue;
+        const dot = document.createElement('div');
+        dot.className = 'inference-acquired-dot';
+        dot.title = 'Acquired ' + (wp.label || 'point');
+        dot.style.cssText = 'position:absolute;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:#f8fafc;border:1.5px solid #0f172a;box-shadow:0 0 0 1px #38bdf8;left:' + (sc.x + (viewportEl.getBoundingClientRect().left - hostRect.left)) + 'px;top:' + (sc.y + (viewportEl.getBoundingClientRect().top - hostRect.top)) + 'px;';
+        acquiredWrap.appendChild(dot);
+        if (withLines && snapObj && snapObj.pos) {
+          for (const key of ['x', 'y', 'z']) {
+            const m = AXIS_META[key];
+            const dir = new THREE.Vector3(...m.vec);
+            const proj = projectOntoLine(snapObj.pos, wp.pos, dir);
+            if (proj.distanceTo(wp.pos) < 0.4) continue;
+            addGuideLine(wp.pos, proj, m.color, true, false);
+          }
+        }
+      }
+    }
+
     function renderVisuals(snapObj, e, extra) {
       clearGroup(guideLineGroup);
       if (!snapObj) {
         markerWrap.classList.add('hidden');
+        acquiredWrap.innerHTML = '';
         if (snapBadgeEl) snapBadgeEl.classList.add('hidden');
         return;
       }
+
+      renderAcquired(snapObj, true);
 
       if (snapObj.axisLine) {
         addGuideLine(snapObj.axisLine.from, snapObj.axisLine.to, snapObj.axisLine.color, !!snapObj.axisLine.dashed, !!snapObj.axisLine.locked);
       }
       if (snapObj.fromPointLine) {
         addGuideLine(snapObj.fromPointLine.from, snapObj.fromPointLine.to, snapObj.fromPointLine.color, true, false);
+      }
+      if (snapObj.fromPointLine2) {
+        addGuideLine(snapObj.fromPointLine2.from, snapObj.fromPointLine2.to, snapObj.fromPointLine2.color, true, false);
       }
       if (extra && extra.diagLine) {
         addGuideLine(extra.diagLine.from, extra.diagLine.to, extra.diagLine.color, true, false);
@@ -1089,6 +1238,7 @@
     function clearVisuals() {
       clearGroup(guideLineGroup);
       markerWrap.classList.add('hidden');
+      acquiredWrap.innerHTML = '';
       if (snapBadgeEl) snapBadgeEl.classList.add('hidden');
     }
 

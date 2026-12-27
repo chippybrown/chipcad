@@ -4,7 +4,7 @@
 (function (root) {
   'use strict';
 
-  const AXIS_SNAP_DEG = 1.5;
+  const AXIS_SNAP_DEG = 2;
   const AXIS_SNAP_COS = Math.cos((AXIS_SNAP_DEG * Math.PI) / 180);
   const WELD_TOL_MM = 0.35;
   const ZERO_LEN_MM = 0.2;
@@ -122,6 +122,281 @@
       adj[e.b].push({ to: e.a, edge: i });
     });
     return adj;
+  }
+
+  function pointInPoly2(pt, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+      const hit = ((yi > pt[1]) !== (yj > pt[1])) &&
+        (pt[0] < (xj - xi) * (pt[1] - yi) / ((yj - yi) || 1e-12) + xi);
+      if (hit) inside = !inside;
+    }
+    return inside;
+  }
+
+  function signedArea2(poly) {
+    let a = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i], q = poly[(i + 1) % poly.length];
+      a += p[0] * q[1] - q[0] * p[1];
+    }
+    return a * 0.5;
+  }
+
+  // Split coplanar segments at crossings and T-junctions, then walk the
+  // bounded faces. A rectangle with a line across it becomes two faces.
+  // A loop drawn inside another face becomes its own face; the parent keeps a hole.
+  function planarFaces(segments, tol) {
+    const t = tol == null ? WELD_TOL_MM : tol;
+    const raw = (segments || []).map(s => ({ a: asXYZ(s.a), b: asXYZ(s.b) }))
+      .filter(s => !isZeroLength(s.a, s.b, t));
+    if (raw.length < 3) return [];
+
+    const origin = raw[0].a.slice();
+    let uAxis = null, vAxis = null, normal = null;
+    for (const s of raw) {
+      const d = [s.b[0] - s.a[0], s.b[1] - s.a[1], s.b[2] - s.a[2]];
+      const len = Math.hypot(d[0], d[1], d[2]);
+      if (len < t) continue;
+      if (!uAxis) { uAxis = [d[0] / len, d[1] / len, d[2] / len]; continue; }
+      const cx = uAxis[1] * d[2] - uAxis[2] * d[1];
+      const cy = uAxis[2] * d[0] - uAxis[0] * d[2];
+      const cz = uAxis[0] * d[1] - uAxis[1] * d[0];
+      const cl = Math.hypot(cx, cy, cz);
+      if (cl / len > 1e-3) {
+        normal = [cx / cl, cy / cl, cz / cl];
+        vAxis = [
+          normal[1] * uAxis[2] - normal[2] * uAxis[1],
+          normal[2] * uAxis[0] - normal[0] * uAxis[2],
+          normal[0] * uAxis[1] - normal[1] * uAxis[0],
+        ];
+        break;
+      }
+    }
+    if (!uAxis) return [];
+    if (!normal) {
+      normal = Math.abs(uAxis[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+      const cx = uAxis[1] * normal[2] - uAxis[2] * normal[1];
+      const cy = uAxis[2] * normal[0] - uAxis[0] * normal[2];
+      const cz = uAxis[0] * normal[1] - uAxis[1] * normal[0];
+      const cl = Math.hypot(cx, cy, cz) || 1;
+      vAxis = [cx / cl, cy / cl, cz / cl];
+      normal = [
+        uAxis[1] * vAxis[2] - uAxis[2] * vAxis[1],
+        uAxis[2] * vAxis[0] - uAxis[0] * vAxis[2],
+        uAxis[0] * vAxis[1] - uAxis[1] * vAxis[0],
+      ];
+    }
+
+    const to2 = (p) => {
+      const d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+      return [d[0] * uAxis[0] + d[1] * uAxis[1] + d[2] * uAxis[2], d[0] * vAxis[0] + d[1] * vAxis[1] + d[2] * vAxis[2]];
+    };
+    const to3 = (p) => [
+      origin[0] + uAxis[0] * p[0] + vAxis[0] * p[1],
+      origin[1] + uAxis[1] * p[0] + vAxis[1] * p[1],
+      origin[2] + uAxis[2] * p[0] + vAxis[2] * p[1],
+    ];
+
+    const segs2 = raw.map(s => ({ a: to2(s.a), b: to2(s.b) }));
+    const cuts = segs2.map(() => [0, 1]);
+    const addCut = (i, u) => {
+      if (u > 1e-6 && u < 1 - 1e-6) cuts[i].push(u);
+    };
+    for (let i = 0; i < segs2.length; i++) {
+      for (let j = i + 1; j < segs2.length; j++) {
+        const A = segs2[i].a, B = segs2[i].b, C = segs2[j].a, D = segs2[j].b;
+        const r = [B[0] - A[0], B[1] - A[1]];
+        const s = [D[0] - C[0], D[1] - C[1]];
+        const den = r[0] * s[1] - r[1] * s[0];
+        const q = [C[0] - A[0], C[1] - A[1]];
+        if (Math.abs(den) > 1e-10) {
+          const u = (q[0] * s[1] - q[1] * s[0]) / den;
+          const v = (q[0] * r[1] - q[1] * r[0]) / den;
+          if (u >= -1e-6 && u <= 1 + 1e-6 && v >= -1e-6 && v <= 1 + 1e-6) {
+            addCut(i, Math.max(0, Math.min(1, u)));
+            addCut(j, Math.max(0, Math.min(1, v)));
+          }
+        }
+        for (const end of [C, D]) {
+          const ab = closestPointOnSegment(end, A, B);
+          if (Math.hypot(end[0] - ab.point[0], end[1] - ab.point[1]) <= t) addCut(i, ab.t);
+        }
+        for (const end of [A, B]) {
+          const cd = closestPointOnSegment(end, C, D);
+          if (Math.hypot(end[0] - cd.point[0], end[1] - cd.point[1]) <= t) addCut(j, cd.t);
+        }
+      }
+    }
+
+    const pieces = [];
+    for (let i = 0; i < segs2.length; i++) {
+      const us = [...new Set(cuts[i].map(u => Math.round(u * 1e6) / 1e6))].sort((a, b) => a - b);
+      for (let k = 0; k < us.length - 1; k++) {
+        const a = [
+          segs2[i].a[0] + (segs2[i].b[0] - segs2[i].a[0]) * us[k],
+          segs2[i].a[1] + (segs2[i].b[1] - segs2[i].a[1]) * us[k],
+        ];
+        const b = [
+          segs2[i].a[0] + (segs2[i].b[0] - segs2[i].a[0]) * us[k + 1],
+          segs2[i].a[1] + (segs2[i].b[1] - segs2[i].a[1]) * us[k + 1],
+        ];
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) > t) pieces.push({ a, b });
+      }
+    }
+
+    const verts = [];
+    const findOrAdd = (p) => {
+      for (let i = 0; i < verts.length; i++) {
+        if (Math.hypot(verts[i][0] - p[0], verts[i][1] - p[1]) <= t) return i;
+      }
+      verts.push(p);
+      return verts.length - 1;
+    };
+    const edges = [];
+    const seen = new Set();
+    for (const p of pieces) {
+      const ia = findOrAdd(p.a), ib = findOrAdd(p.b);
+      if (ia === ib) continue;
+      const key = ia < ib ? ia + '-' + ib : ib + '-' + ia;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      edges.push({ a: ia, b: ib });
+    }
+    if (edges.length < 3) return [];
+
+    const outgoing = verts.map(() => []);
+    edges.forEach((e, i) => {
+      const angAB = Math.atan2(verts[e.b][1] - verts[e.a][1], verts[e.b][0] - verts[e.a][0]);
+      const angBA = Math.atan2(verts[e.a][1] - verts[e.b][1], verts[e.a][0] - verts[e.b][0]);
+      outgoing[e.a].push({ to: e.b, edge: i, ang: angAB, dir: 1 });
+      outgoing[e.b].push({ to: e.a, edge: i, ang: angBA, dir: -1 });
+    });
+    outgoing.forEach(list => list.sort((a, b) => a.ang - b.ang));
+
+    const used = new Set();
+    const cycles = [];
+    const halfKey = (edge, dir) => edge + ':' + dir;
+    for (let i = 0; i < edges.length; i++) {
+      for (const dir of [1, -1]) {
+        if (used.has(halfKey(i, dir))) continue;
+        const startFrom = dir === 1 ? edges[i].a : edges[i].b;
+        let from = startFrom;
+        let edge = i;
+        let d = dir;
+        const loop = [];
+        let guard = 0;
+        let closed = false;
+        while (guard++ < edges.length + 2) {
+          used.add(halfKey(edge, d));
+          const to = d === 1 ? edges[edge].b : edges[edge].a;
+          loop.push(from);
+          const list = outgoing[to];
+          const revAng = Math.atan2(verts[from][1] - verts[to][1], verts[from][0] - verts[to][0]);
+          let idx = list.findIndex(h => Math.abs(h.ang - revAng) < 1e-6 || h.to === from);
+          if (idx < 0) break;
+          const next = list[(idx - 1 + list.length) % list.length];
+          from = to;
+          edge = next.edge;
+          d = next.dir;
+          if (from === startFrom && edge === i && d === dir) { closed = true; break; }
+        }
+        if (closed && loop.length >= 3) cycles.push(loop);
+      }
+    }
+
+    const faces = [];
+    for (const loop of cycles) {
+      const poly = loop.map(vi => verts[vi]);
+      const area = signedArea2(poly);
+      if (area <= t * t) continue; // clockwise walk is the unbounded outer face
+      const pts3 = poly.map(to3);
+      faces.push({ points: pts3, area, holes: [] });
+    }
+
+    // Attach holes: a smaller face whose centroid lies inside a larger face,
+    // and that is not itself split by an edge of the larger face.
+    faces.sort((a, b) => b.area - a.area);
+    const kept = [];
+    for (const face of faces) {
+      const c2 = (() => {
+        let x = 0, y = 0;
+        const poly = face.points.map(to2);
+        for (const p of poly) { x += p[0]; y += p[1]; }
+        return [x / poly.length, y / poly.length];
+      })();
+      let parent = null;
+      for (const outer of kept) {
+        const op = outer.points.map(to2);
+        if (pointInPoly2(c2, op) && face.area < outer.area * 0.999) {
+          parent = outer;
+          break;
+        }
+      }
+      if (parent) parent.holes.push(face.points);
+      kept.push(face);
+    }
+    return kept.map(f => ({ points: f.points, holes: f.holes, closed: true }));
+  }
+
+  function planeFromPoints(a, b, c) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-8) return null;
+    nx /= len; ny /= len; nz /= len;
+    if (nx < -1e-8 || (Math.abs(nx) <= 1e-8 && ny < -1e-8) || (Math.abs(nx) <= 1e-8 && Math.abs(ny) <= 1e-8 && nz < 0)) {
+      nx = -nx; ny = -ny; nz = -nz;
+    }
+    const d = nx * a[0] + ny * a[1] + nz * a[2];
+    return { n: [nx, ny, nz], d, o: a.slice() };
+  }
+
+  function pointPlaneDist(p, plane) {
+    return Math.abs(plane.n[0] * p[0] + plane.n[1] * p[1] + plane.n[2] * p[2] - plane.d);
+  }
+
+  function samePlane(a, b, tol) {
+    const dot = Math.abs(a.n[0] * b.n[0] + a.n[1] * b.n[1] + a.n[2] * b.n[2]);
+    return dot > 0.999 && Math.abs(a.d - b.d) <= tol;
+  }
+
+  // Closed coplanar loops in any orientation. Edges on one plane are walked
+  // separately from edges on another, so a vertical side can become a face.
+  function planarFacesAny(segments, tol) {
+    const t = tol == null ? WELD_TOL_MM : tol;
+    const raw = (segments || []).map(s => ({ a: asXYZ(s.a), b: asXYZ(s.b) }))
+      .filter(s => !isZeroLength(s.a, s.b, t));
+    if (raw.length < 3) return [];
+    const planes = [];
+    const consider = (plane) => {
+      if (!plane) return;
+      if (planes.some(p => samePlane(p, plane, t))) return;
+      planes.push(plane);
+    };
+    for (let i = 0; i < raw.length; i++) {
+      for (let j = i + 1; j < raw.length; j++) {
+        const pts = [raw[i].a, raw[i].b, raw[j].a, raw[j].b];
+        consider(planeFromPoints(pts[0], pts[1], pts[2]));
+        consider(planeFromPoints(pts[0], pts[1], pts[3]));
+        consider(planeFromPoints(pts[0], pts[2], pts[3]));
+      }
+    }
+    const faces = [];
+    const seen = new Set();
+    for (const plane of planes) {
+      const onPlane = raw.filter(s => pointPlaneDist(s.a, plane) <= t && pointPlaneDist(s.b, plane) <= t);
+      if (onPlane.length < 3) continue;
+      for (const face of planarFaces(onPlane, t)) {
+        const key = face.points.map(p => p.map(v => Math.round(v * 20) / 20).join(',')).sort().join('|');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        faces.push(face);
+      }
+    }
+    return faces;
   }
 
   // Find simple closed loops (faces) from welded line segments.
@@ -438,6 +713,8 @@
     snapToExisting,
     weldSegments,
     findClosedLoops,
+    planarFaces,
+    planarFacesAny,
     closestPointOnSegment,
     segmentIntersection,
     intersectionsOnLine,

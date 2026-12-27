@@ -472,6 +472,11 @@ export const CONTEXT_ACTIONS = {
     { id: 'cc66_fillet_corner', label: 'Fillet Corner', icon: 'fillet' }, { id: 'cc66_chamfer_corner', label: 'Chamfer Corner', icon: 'chamfer' },
     { id: 'cc66_measure_corner', label: 'Measure', icon: 'tape' },
   ],
+  dim: [
+    { id: 'dim_edit', label: 'Edit value', icon: 'dim' },
+    { id: 'dim_mode', label: 'Make driving/reference', icon: 'dim' },
+    { id: 'dim_delete', label: 'Delete', icon: 'eraser' },
+  ],
   part: [
     { id: 'move', label: 'Move' }, { id: 'rotate', label: 'Rotate' }, { id: 'scale', label: 'Scale' },
     { id: 'mirror_3d', label: 'Mirror' }, { id: 'pattern_3d', label: 'Pattern' }, { id: 'split_body', label: 'Split' },
@@ -784,13 +789,15 @@ function selectionSignature(sel) {
   const f = (sel.faces || []).map(x => x.partId + ':' + x.faceIndex + ':' + (x.splitRegion ?? '')).join(',');
   const e = (sel.edges || []).map(x => x.partId + ':' + x.edgeKey).join(',');
   const v = sel.vertex ? 'V:' + sel.vertex.partId + ':' + [sel.vertex.point.x, sel.vertex.point.y, sel.vertex.point.z].map(n => n.toFixed(2)).join(',') : '';
-  return (sel.partId || '') + '|' + f + '|' + e + '|' + v + '|' + (ctxState.partFromList ? 'L' : '') + (ctxState.wholePart ? 'W' : '');
+  const dims = (sel.dimIds || []).join(',');
+  return (sel.partId || '') + '|' + f + '|' + e + '|' + v + '|' + dims + '|' + (ctxState.partFromList ? 'L' : '') + (ctxState.wholePart ? 'W' : '');
 }
 
 export function classifySelection(sel) {
   if (!sel) return null;
   const faces = sel.faces || [];
   const edges = sel.edges || [];
+  if ((sel.dimIds || []).length && faces.length === 0 && edges.length === 0 && !sel.vertex) return 'dim';
   if (sel.vertex && faces.length === 0 && edges.length === 0) return 'corner';
   if ((ctxState.wholePart || ctxState.partFromList) && sel.partId) return 'part';
   if (faces.length === 0 && edges.length === 0) return null;
@@ -825,7 +832,7 @@ function renderCtxBar(kind) {
     bar.innerHTML = '';
     const tag = document.createElement('span');
     tag.className = 'cc-ctx-tag cc-ctx-' + kind;
-    tag.textContent = kind === 'face' ? 'Face' : kind === 'edge' ? 'Edge' : 'Part';
+    tag.textContent = kind === 'face' ? 'Face' : kind === 'edge' ? 'Edge' : kind === 'dim' ? 'Dimension' : 'Part';
     bar.appendChild(tag);
     for (const a of CONTEXT_ACTIONS[kind]) {
       const t = TOOL_MAP.get(a.id);
@@ -860,7 +867,7 @@ function renderCtxBar(kind) {
   if (tagEl) {
     const sel = window.ChipCAD?.getSelection?.();
     const n = (sel?.edges || []).length;
-    tagEl.textContent = kind === 'face' ? 'Face' : kind === 'edge' ? (n > 1 ? n + ' Edges' : 'Edge') : kind === 'corner' ? 'Corner' : 'Part';
+    tagEl.textContent = kind === 'face' ? 'Face' : kind === 'edge' ? (n > 1 ? n + ' Edges' : 'Edge') : kind === 'corner' ? 'Corner' : kind === 'dim' ? 'Dimension' : 'Part';
   }
   bar.classList.remove('hidden');
   const cur = window.ChipCAD?.getActiveTool?.();

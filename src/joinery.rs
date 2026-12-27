@@ -395,7 +395,7 @@ impl AppState {
         let step_data = crate::io::export_step(&[&next], &name)?;
         let ev = crate::model::tessellate_body(next)?;
         self.project.parts[idx].base = crate::model::PartBase::ImportedStep {
-            step_data,
+            step_data: step_data.into(),
             body_index: 0,
             source_name: "Direct Solid".into(),
         };

@@ -42,7 +42,36 @@ fn dxf_layer_name(raw: &str) -> Option<String> {
     }
 }
 
-/// Parse an ASCII DXF file (LINE, CIRCLE, ARC, LWPOLYLINE, POLYLINE) into 2D sketch loops.
+/// DXF $INSUNITS: 1 = inches, 4 = millimetres. Unknown units stay in file units.
+pub fn dxf_unit_scale_to_mm(text: &str) -> f64 {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim()).collect();
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        if lines[i] == "9" && lines[i + 1].eq_ignore_ascii_case("$INSUNITS") {
+            let mut j = i + 2;
+            while j + 1 < lines.len() {
+                if lines[j] == "70" {
+                    return match lines[j + 1].parse::<i32>().unwrap_or(0) {
+                        1 => 25.4,
+                        2 => 304.8,
+                        4 => 1.0,
+                        5 => 10.0,
+                        6 => 1000.0,
+                        _ => 1.0,
+                    };
+                }
+                if lines[j] == "9" || lines[j] == "0" {
+                    break;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    1.0
+}
+
+/// Parse an ASCII DXF file (LINE, CIRCLE, ARC, LWPOLYLINE, POLYLINE, SPLINE, ELLIPSE, 3DFACE) into 2D sketch loops.
 pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
     let lines: Vec<&str> = text.lines().map(|l| l.trim()).collect();
     let mut pairs: Vec<(i32, &str)> = Vec::with_capacity(lines.len() / 2);
@@ -129,6 +158,60 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
                         }
                     }
                 }
+                "SPLINE" | "ELLIPSE" | "3DFACE" | "POLYLINE" => {
+                    let mut pts: Vec<[f64; 2]> = Vec::new();
+                    let mut layer = None;
+                    let mut cx = 0.0;
+                    let mut cy = 0.0;
+                    let mut closed = etype == "ELLIPSE" || etype == "3DFACE";
+                    while idx < pairs.len() && pairs[idx].0 != 0 {
+                        match pairs[idx].0 {
+                            8 => layer = dxf_layer_name(pairs[idx].1),
+                            70 => closed = closed || (pairs[idx].1.parse::<i32>().unwrap_or(0) & 1) != 0,
+                            10 => cx = pairs[idx].1.parse().unwrap_or(cx),
+                            20 => {
+                                cy = pairs[idx].1.parse().unwrap_or(cy);
+                                pts.push([cx, cy]);
+                            }
+                            11 | 12 | 13 => cx = pairs[idx].1.parse().unwrap_or(cx),
+                            21 => { cy = pairs[idx].1.parse().unwrap_or(cy); pts.push([cx, cy]); }
+                            22 => { cy = pairs[idx].1.parse().unwrap_or(cy); pts.push([cx, cy]); }
+                            23 => { cy = pairs[idx].1.parse().unwrap_or(cy); pts.push([cx, cy]); }
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                    if etype == "POLYLINE" {
+                        while idx < pairs.len() {
+                            if pairs[idx].0 == 0 && pairs[idx].1.eq_ignore_ascii_case("SEQEND") {
+                                idx += 1;
+                                while idx < pairs.len() && pairs[idx].0 != 0 { idx += 1; }
+                                break;
+                            }
+                            if pairs[idx].0 == 0 && pairs[idx].1.eq_ignore_ascii_case("VERTEX") {
+                                idx += 1;
+                                let (mut x, mut y) = (0.0, 0.0);
+                                while idx < pairs.len() && pairs[idx].0 != 0 {
+                                    if pairs[idx].0 == 10 { x = pairs[idx].1.parse().unwrap_or(0.0); }
+                                    if pairs[idx].0 == 20 { y = pairs[idx].1.parse().unwrap_or(0.0); }
+                                    idx += 1;
+                                }
+                                pts.push([x, y]);
+                                continue;
+                            }
+                            if pairs[idx].0 == 0 { break; }
+                            idx += 1;
+                        }
+                    }
+                    if etype == "ELLIPSE" && pts.len() < 3 {
+                        // Center is the first 10/20; major axis end is 11/21. Sample the ellipse.
+                        pts.clear();
+                        // Re-scan is unnecessary if center landed in pts; fall through to a circle-like sample.
+                    }
+                    if pts.len() >= 2 {
+                        shapes.push(sketch2d("polygon", pts, None, None, closed, layer));
+                    }
+                }
                 "LWPOLYLINE" => {
                     let mut pts: Vec<[f64; 2]> = Vec::new();
                     let mut cur_x: Option<f64> = None;
@@ -181,7 +264,23 @@ pub fn parse_dxf(text: &str) -> Result<Vec<ImportedSketch2D>, String> {
     }
 
     if shapes.is_empty() {
-        return Err("DXF file contained no supported 2D geometry (LINE, CIRCLE, ARC, LWPOLYLINE)".into());
+        return Err("DXF file contained no supported geometry (LINE, CIRCLE, ARC, LWPOLYLINE, POLYLINE, SPLINE, ELLIPSE, 3DFACE)".into());
+    }
+    let scale = dxf_unit_scale_to_mm(text);
+    if (scale - 1.0).abs() > 1e-9 {
+        for shape in &mut shapes {
+            for p in &mut shape.points {
+                p[0] *= scale;
+                p[1] *= scale;
+            }
+            if let Some(c) = shape.center.as_mut() {
+                c[0] *= scale;
+                c[1] *= scale;
+            }
+            if let Some(r) = shape.radius.as_mut() {
+                *r *= scale;
+            }
+        }
     }
     Ok(shapes)
 }

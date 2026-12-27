@@ -413,6 +413,7 @@ pub fn evaluate_mesh_part(
 ) -> Result<EvaluatedPart, String> {
     let mut pos = base_positions.to_vec();
     let mut nrm = base_normals.to_vec();
+    let mut idx = indices.to_vec();
 
     for op in steps {
         match op {
@@ -471,15 +472,28 @@ pub fn evaluate_mesh_part(
                     }
                 }
             }
+            PartOp::PushPull { face_point, normal, distance, .. } => {
+                push_pull_mesh_face(&mut pos, &mut nrm, &mut idx, *face_point, *normal, *distance)?;
+            }
             _ => {}
         }
     }
 
-    let im = finalize_mesh(pos, nrm, indices.to_vec())?;
+    let im = finalize_mesh(pos, nrm, idx)?;
     let cx = (im.bbox_min[0] + im.bbox_max[0]) * 0.5;
     let cy = (im.bbox_min[1] + im.bbox_max[1]) * 0.5;
     let cz = (im.bbox_min[2] + im.bbox_max[2]) * 0.5;
-    let tri_count = im.indices.len() / 3;
+    let (tri_faces, clustered) = mesh_io::coplanar_face_ids(&im.positions, &im.indices);
+    let faces = clustered
+        .iter()
+        .enumerate()
+        .map(|(index, (normal, centroid, area))| crate::model::FaceDto {
+            index,
+            area: *area,
+            centroid: *centroid,
+            normal: Some(*normal),
+        })
+        .collect();
     Ok(EvaluatedPart {
         body: None,
         volume: im.volume,
@@ -487,16 +501,151 @@ pub fn evaluate_mesh_part(
         centroid: [cx, cy, cz],
         bbox_min: im.bbox_min,
         bbox_max: im.bbox_max,
-        faces: vec![],
+        faces,
         mesh: MeshDto {
             positions: im.positions,
             normals: im.normals,
             indices: im.indices,
-            tri_faces: vec![0; tri_count],
+            tri_faces,
             edges: im.edges,
             groups: Vec::new(),
         },
     })
+}
+
+/// Push/Pull a coplanar mesh face. Shared boundary vertices stretch the neighboring faces.
+fn push_pull_mesh_face(
+    pos: &mut Vec<f32>,
+    nrm: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+    face_point: [f64; 3],
+    normal: [f64; 3],
+    distance: f64,
+) -> Result<(), String> {
+    if distance.abs() < 1e-6 {
+        return Ok(());
+    }
+    let nlen = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+    if nlen < 1e-9 {
+        return Err("Push/Pull needs a face normal".into());
+    }
+    let n = [normal[0] / nlen, normal[1] / nlen, normal[2] / nlen];
+    let (tri_faces, faces) = mesh_io::coplanar_face_ids(pos, indices);
+    let mut best = None;
+    let mut best_d = f64::INFINITY;
+    for (fi, (fnm, centroid, _)) in faces.iter().enumerate() {
+        let dot = (fnm[0] * n[0] + fnm[1] * n[1] + fnm[2] * n[2]).abs();
+        if dot < 0.7 {
+            continue;
+        }
+        let plane = ((face_point[0] - centroid[0]) * fnm[0]
+            + (face_point[1] - centroid[1]) * fnm[1]
+            + (face_point[2] - centroid[2]) * fnm[2])
+            .abs();
+        let dx = centroid[0] - face_point[0];
+        let dy = centroid[1] - face_point[1];
+        let dz = centroid[2] - face_point[2];
+        let d = plane * 1000.0 + (dx * dx + dy * dy + dz * dz).sqrt();
+        if d < best_d {
+            best_d = d;
+            best = Some(fi as u32);
+        }
+    }
+    let face = if let Some(face) = best {
+        face
+    } else {
+        let mut nearest = None;
+        let mut nearest_d = f64::INFINITY;
+        for (fi, (fnm, centroid, _)) in faces.iter().enumerate() {
+            let plane = ((face_point[0] - centroid[0]) * fnm[0]
+                + (face_point[1] - centroid[1]) * fnm[1]
+                + (face_point[2] - centroid[2]) * fnm[2])
+                .abs();
+            if plane < nearest_d {
+                nearest_d = plane;
+                nearest = Some(fi as u32);
+            }
+        }
+        nearest.ok_or_else(|| "Push/Pull could not find that mesh face".to_string())?
+    };
+    let mut verts = std::collections::HashSet::new();
+    let mut selected = vec![false; indices.len() / 3];
+    for (t, &fid) in tri_faces.iter().enumerate() {
+        if fid != face {
+            continue;
+        }
+        selected[t] = true;
+        verts.insert(indices[t * 3]);
+        verts.insert(indices[t * 3 + 1]);
+        verts.insert(indices[t * 3 + 2]);
+    }
+    if verts.is_empty() {
+        return Err("Push/Pull face has no triangles".into());
+    }
+    let mut edge_count: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+    for (t, &on) in selected.iter().enumerate() {
+        if !on {
+            continue;
+        }
+        for e in 0..3 {
+            let a = indices[t * 3 + e];
+            let b = indices[t * 3 + (e + 1) % 3];
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_count.entry(key).or_insert(0) += 1;
+        }
+    }
+    let boundary: Vec<(u32, u32)> = edge_count.into_iter().filter(|(_, c)| *c == 1).map(|(k, _)| k).collect();
+    let mut shared_with_other = std::collections::HashSet::new();
+    for (t, &on) in selected.iter().enumerate() {
+        if on {
+            continue;
+        }
+        for e in 0..3 {
+            let a = indices[t * 3 + e];
+            let b = indices[t * 3 + (e + 1) % 3];
+            let key = if a < b { (a, b) } else { (b, a) };
+            if boundary.iter().any(|edge| *edge == key) {
+                shared_with_other.insert(key);
+            }
+        }
+    }
+    let old: Vec<[f32; 3]> = verts.iter().map(|&vi| {
+        let i = vi as usize * 3;
+        [pos[i], pos[i + 1], pos[i + 2]]
+    }).collect();
+    let vert_list: Vec<u32> = verts.iter().copied().collect();
+    for &vi in &vert_list {
+        let i = vi as usize * 3;
+        pos[i] += (n[0] * distance) as f32;
+        pos[i + 1] += (n[1] * distance) as f32;
+        pos[i + 2] += (n[2] * distance) as f32;
+    }
+    // Open boundary edges need new side faces. Edges already shared with neighboring faces stretch in place.
+    let mut new_index = std::collections::HashMap::new();
+    for (edge_i, &(a, b)) in boundary.iter().enumerate() {
+        if shared_with_other.contains(&(a, b)) {
+            continue;
+        }
+        let ia = *new_index.entry(a).or_insert_with(|| {
+            let src = old[vert_list.iter().position(|&v| v == a).unwrap()];
+            let id = (pos.len() / 3) as u32;
+            pos.extend_from_slice(&src);
+            if nrm.len() >= (a as usize + 1) * 3 {
+                let ni = a as usize * 3;
+                nrm.extend_from_slice(&[nrm[ni], nrm[ni + 1], nrm[ni + 2]]);
+            }
+            id
+        });
+        let ib = *new_index.entry(b).or_insert_with(|| {
+            let src = old[vert_list.iter().position(|&v| v == b).unwrap()];
+            let id = (pos.len() / 3) as u32;
+            pos.extend_from_slice(&src);
+            id
+        });
+        let _ = edge_i;
+        indices.extend_from_slice(&[ia, a, b, ia, b, ib]);
+    }
+    Ok(())
 }
 
 fn rotate_pt_around(p: [f64; 3], piv: [f64; 3], ax: [f64; 3], s: f64, c: f64) -> [f64; 3] {
@@ -657,8 +806,11 @@ fn bake_body_part(
         color,
         material,
         history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
         base: PartBase::ImportedStep {
-            step_data,
+            step_data: step_data.into(),
             body_index: 0,
             source_name: name,
         },
@@ -682,7 +834,7 @@ fn replace_part_with_baked_body(st: &mut AppState, part_id: &str, body: Body) ->
         .map_err(|e| format!("STEP bake failed: {e:?}"))?;
     let ev = tessellate_body(body)?;
     st.project.parts[idx].base = PartBase::ImportedStep {
-        step_data,
+        step_data: step_data.into(),
         body_index: 0,
         source_name: name,
     };
@@ -739,6 +891,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Revolve {
                 shape,
                 plane_origin,
@@ -777,6 +932,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Loft { sections },
             steps: Vec::new(),
             replica_group: None,
@@ -1631,6 +1789,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Text3d {
                 text: text.clone(),
                 height,
@@ -1681,6 +1842,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Mesh {
                 positions: mesh.positions,
                 normals: mesh.normals,
@@ -1694,6 +1858,58 @@ impl AppState {
         self.rebuild_part(&id)?;
         self.record_history("mesh_slicer", "mesh", format!("Import {filename}"), serde_json::json!({ "filename": filename }), Some(id.clone()), None, None);
         Ok(id)
+    }
+
+    /// Store a repaired mesh and its analytic face metadata on an imported mesh part.
+    pub fn apply_mesh_solid(&mut self, part_id: &str, solid: &crate::mesh_solid::SolidMesh) -> Result<(), String> {
+        let part = self
+            .project
+            .parts
+            .iter_mut()
+            .find(|p| p.id == part_id)
+            .ok_or_else(|| format!("Part not found: {part_id}"))?;
+        match &mut part.base {
+            PartBase::Mesh { positions, normals, indices, .. } => {
+                *positions = solid.positions.clone();
+                *normals = solid.normals.clone();
+                *indices = solid.indices.clone();
+            }
+            _ => return Err("Convert to Solid works on imported mesh parts".into()),
+        }
+        let mut meta = self.project.scene_meta.clone().unwrap_or_else(|| serde_json::json!({}));
+        if !meta.is_object() {
+            meta = serde_json::json!({});
+        }
+        meta["meshSolids"][part_id] = serde_json::json!({
+            "faces": solid.faces,
+            "analytics": solid.analytics,
+            "welded_vertices": solid.welded_vertices,
+            "dropped_triangles": solid.dropped_triangles,
+        });
+        self.project.scene_meta = Some(meta);
+        self.rebuild_part(part_id)
+    }
+
+    pub fn convert_part_to_solid(&mut self, part_id: &str) -> Result<(), String> {
+        let part = self.project.parts.iter().find(|p| p.id == part_id).ok_or_else(|| format!("Part not found: {part_id}"))?;
+        let mesh = match &part.base {
+            PartBase::Mesh { positions, normals, indices, .. } => crate::mesh_io::ImportedMesh {
+                positions: positions.clone(),
+                normals: normals.clone(),
+                indices: indices.clone(),
+                edges: Vec::new(),
+                bbox_min: [0.0; 3],
+                bbox_max: [0.0; 3],
+                volume: 0.0,
+                area: 0.0,
+            },
+            _ => return Err("Convert to Solid works on imported mesh parts".into()),
+        };
+        let solid = crate::mesh_solid::mesh_to_solid(&mesh)?;
+        self.push_undo();
+        self.apply_mesh_solid(part_id, &solid)?;
+        self.record_history("mesh_slicer", "mesh", "Convert to Solid", serde_json::json!({ "part_id": part_id }), Some(part_id.to_string()), None, None);
+        Ok(())
     }
 
     pub fn mass_properties(
@@ -2048,5 +2264,67 @@ mod tests_v014 {
         vars.insert("thickness".into(), 19.05);
         let res = eval_expr("width / 2 - thickness + 1in", &vars).unwrap();
         assert!((res - (300.0 - 19.05 + 25.4)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mesh_face_push_pull_grows_bbox_by_ten_mm() {
+        let obj = "v 0 0 0\nv 40 0 0\nv 40 30 0\nv 0 30 0\nv 0 0 20\nv 40 0 20\nv 40 30 20\nv 0 30 20\nf 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n";
+        let mut app = AppState::new();
+        let id = app.import_mesh_bytes(obj.as_bytes(), "rack.obj").unwrap();
+        let before = app.state_dto().parts.iter().find(|p| p.id == id).unwrap().clone();
+        let face = before.faces.get(1).expect("clustered face 1");
+        let normal = face.normal.expect("face normal");
+        let op_id = app.project.alloc_id("op");
+        app.apply_op(
+            &id,
+            PartOp::PushPull {
+                id: op_id,
+                face_point: face.centroid,
+                normal,
+                distance: 10.0,
+            },
+        )
+        .unwrap();
+        let after = app.state_dto().parts.into_iter().find(|p| p.id == id).unwrap();
+        let axis = if normal[0].abs() > 0.9 { 0 } else if normal[1].abs() > 0.9 { 1 } else { 2 };
+        let before_span = before.bbox_max[axis] - before.bbox_min[axis];
+        let after_span = after.bbox_max[axis] - after.bbox_min[axis];
+        assert!(
+            (after_span - before_span - 10.0).abs() < 0.2,
+            "face 1 push/pull should grow the bbox by 10 mm, before {before_span} after {after_span} normal {normal:?}"
+        );
+    }
+
+    #[test]
+    fn imported_step_face_push_pull_grows_bbox_by_ten_mm() {
+        let mut app = AppState::new();
+        let box_id = app.add_box(Some("src".into()), 40.0, 30.0, 20.0, [0.0, 0.0, 0.0]).unwrap();
+        let bodies = app.export_bodies(Some(&box_id)).unwrap();
+        let refs: Vec<&solidcraft_kernel::Body> = bodies.iter().map(|(_, b)| *b).collect();
+        let step = crate::io::export_step(&refs, "rack").unwrap();
+        let ids = app.import_step(&step, "rack.step").unwrap();
+        let id = ids[0].clone();
+        let before = app.state_dto().parts.into_iter().find(|p| p.id == id).unwrap();
+        let face = before.faces.get(1).expect("imported face 1");
+        let normal = face.normal.expect("face normal");
+        let op_id = app.project.alloc_id("op");
+        app.apply_op(
+            &id,
+            PartOp::PushPull {
+                id: op_id,
+                face_point: face.centroid,
+                normal,
+                distance: 10.0,
+            },
+        )
+        .unwrap();
+        let after = app.state_dto().parts.into_iter().find(|p| p.id == id).unwrap();
+        let axis = if normal[0].abs() > 0.9 { 0 } else if normal[1].abs() > 0.9 { 1 } else { 2 };
+        let before_span = before.bbox_max[axis] - before.bbox_min[axis];
+        let after_span = after.bbox_max[axis] - after.bbox_min[axis];
+        assert!(
+            (after_span - before_span - 10.0).abs() < 0.2,
+            "imported face 1 push/pull should grow the bbox by 10 mm, before {before_span} after {after_span} normal {normal:?}"
+        );
     }
 }

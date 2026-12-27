@@ -553,6 +553,11 @@ export function validateExprInput(el, opts = {}) {
   if (!kind) return { ok: true, kind: null };
   const raw = String(el.value ?? '').trim();
   if (!raw) return { ok: false, kind, error: 'Enter a value' };
+  const assign = kind === 'len' ? /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(raw) : null;
+  if (assign) {
+    const r = evalLengthMm(assign[2], opts);
+    return r.ok ? { ok: true, kind, valueMm: r.valueMm } : { ok: false, kind, error: r.error };
+  }
   if (kind === 'len' && raw.includes(',')) {
     const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
     if (parts.length >= 2) {
