@@ -509,6 +509,7 @@ pub fn evaluate_mesh_part(
             tri_faces,
             edges: im.edges,
             groups: Vec::new(),
+            mesh_bin: None,
         },
     })
 }
@@ -1815,13 +1816,14 @@ impl AppState {
 
     pub fn import_mesh_bytes(&mut self, bytes: &[u8], filename: &str) -> Result<String, String> {
         let lower = filename.to_ascii_lowercase();
-        let mesh = if lower.ends_with(".obj") {
+        let mut mesh = if lower.ends_with(".obj") {
             let text = std::str::from_utf8(bytes)
                 .map_err(|_| "OBJ file must be valid UTF-8".to_string())?;
             mesh_io::parse_obj(text)?
         } else {
             mesh_io::parse_stl(bytes)?
         };
+        crate::mesh_bin::optimize_imported_mesh(&mut mesh.positions, &mut mesh.normals, &mut mesh.indices);
         let stem = filename
             .rsplit(['/', '\\'])
             .next()
@@ -1850,6 +1852,7 @@ impl AppState {
                 normals: mesh.normals,
                 indices: mesh.indices,
                 source_name: name,
+                mesh_bin: None,
             },
             steps: Vec::new(),
             replica_group: None,

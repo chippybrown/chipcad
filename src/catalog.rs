@@ -359,7 +359,7 @@ fn insert_skp_result(state: &mut AppState, res: skp::SkpImportResult, filename: 
         res.parts.clone()
     };
     for part in &parts {
-        if part.mesh.indices.len() < 3 {
+        if part.mesh.indices.len() < 3 && part.mesh.positions.len() < 9 {
             continue;
         }
         let id = state.project.alloc_id("part");
@@ -368,6 +368,13 @@ fn insert_skp_result(state: &mut AppState, res: skp::SkpImportResult, filename: 
         }
         let name = if part.name.trim().is_empty() || part.name == "Model" { fallback.clone() } else { part.name.clone() };
         let color = if part.color.trim().is_empty() { state.project.next_color() } else { part.color.clone() };
+        let mut positions = part.mesh.positions.clone();
+        let mut normals = part.mesh.normals.clone();
+        let mut indices = part.mesh.indices.clone();
+        crate::mesh_bin::optimize_imported_mesh(&mut positions, &mut normals, &mut indices);
+        if indices.len() < 3 {
+            continue;
+        }
         state.project.parts.push(Part {
             id: id.clone(),
             name: name.clone(),
@@ -379,10 +386,11 @@ fn insert_skp_result(state: &mut AppState, res: skp::SkpImportResult, filename: 
             reference_source: None,
             reference_group: None,
             base: PartBase::Mesh {
-                positions: part.mesh.positions.clone(),
-                normals: part.mesh.normals.clone(),
-                indices: part.mesh.indices.clone(),
+                positions,
+                normals,
+                indices,
                 source_name: name,
+                mesh_bin: None,
             },
             steps: Vec::new(),
             replica_group: None,
@@ -394,6 +402,21 @@ fn insert_skp_result(state: &mut AppState, res: skp::SkpImportResult, filename: 
     }
     let first = first_id.ok_or_else(|| "The SketchUp file contained no importable parts.".to_string())?;
     write_skp_hierarchy(state, &res, &parts, &key_to_part);
+    let ids: Vec<String> = key_to_part.values().cloned().collect();
+    if ids.len() > 1 {
+        let stem = filename
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("SketchUp Model")
+            .trim_end_matches(".skp")
+            .trim_end_matches(".SKP")
+            .trim_end_matches(".dae")
+            .trim_end_matches(".DAE");
+        if res.groups.is_empty() {
+            state.group_parts_as_subparts(if stem.is_empty() { "SketchUp Model" } else { stem }, &ids);
+        }
+        state.mark_imported_reference(&ids, Some(filename.to_string()));
+    }
     Ok((first, res))
 }
 
@@ -427,7 +450,7 @@ fn write_skp_hierarchy(
     meta["partHierarchy"] = serde_json::json!({
         "parents": parents,
         "assemblies": groups,
-        "collapsed": {},
+        "collapsed": groups.iter().filter_map(|g| g.get("id").and_then(|v| v.as_str()).map(|id| (format!("a:{id}"), serde_json::json!(true)))).collect::<serde_json::Map<_, _>>(),
         "hidden": {},
     });
     state.project.scene_meta = Some(meta);

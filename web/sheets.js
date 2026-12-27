@@ -397,6 +397,7 @@
     const sheetParts = []; // CC-149: per-part geometry for the Exploded Isometric View
 
     for (const part of parts) {
+      if (part.is_reference) continue;
       const pos = part.mesh.positions;
       let px0 = Infinity, py0 = Infinity, pz0 = Infinity;
       let px1 = -Infinity, py1 = -Infinity, pz1 = -Infinity;

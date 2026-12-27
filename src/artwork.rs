@@ -1239,5 +1239,6 @@ pub fn apply_artwork_ops(ev: &mut EvaluatedPart, steps: &[PartOp]) {
         tri_faces: base_out.tri_faces,
         edges: base_out.edges,
         groups,
+        mesh_bin: None,
     };
 }

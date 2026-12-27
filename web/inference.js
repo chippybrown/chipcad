@@ -84,6 +84,7 @@
     let wakeTimer = null;
 
     function acquireHoverCandidate() {
+      return;
       if (!hoverCandidate) return;
       const now = performance.now();
       if (now - hoverCandidate.since < 250) return;
@@ -351,7 +352,7 @@
           faceIndex: snapObj.faceHit.faceIndex,
         };
       }
-      if (wakeable) {
+      if (false && wakeable) {
         const key = ptKey(snapObj.pos, snapObj.kind + ':');
         if (!hoverCandidate || hoverCandidate.key !== key) {
           hoverCandidate = { key, pos: snapObj.pos.clone(), kind: snapObj.kind, label: snapObj.label, since: now };
@@ -925,7 +926,7 @@
 
       // 5. From Point: dotted axis lines from acquired points, including
       // the crossing of two acquired points and the crossing with the draw axis.
-      if (wokenPoints.length && !rawSnap.locked) {
+      if (false && wokenPoints.length && !rawSnap.locked) {
         const hardPoint = ['origin', 'endpoint', 'midpoint', 'center', 'face_center', 'intersection'].includes(rawSnap.kind);
         const axisLines = [];
         for (const wp of wokenPoints) {
@@ -1192,17 +1193,13 @@
         return;
       }
 
-      renderAcquired(snapObj, true);
+      renderAcquired(snapObj, false);
+      acquiredWrap.innerHTML = '';
 
       if (snapObj.axisLine) {
         addGuideLine(snapObj.axisLine.from, snapObj.axisLine.to, snapObj.axisLine.color, !!snapObj.axisLine.dashed, !!snapObj.axisLine.locked);
       }
-      if (snapObj.fromPointLine) {
-        addGuideLine(snapObj.fromPointLine.from, snapObj.fromPointLine.to, snapObj.fromPointLine.color, true, false);
-      }
-      if (snapObj.fromPointLine2) {
-        addGuideLine(snapObj.fromPointLine2.from, snapObj.fromPointLine2.to, snapObj.fromPointLine2.color, true, false);
-      }
+      // From-Point dashed guides stay off unless they originate at the clicked move base.
       if (extra && extra.diagLine) {
         addGuideLine(extra.diagLine.from, extra.diagLine.to, extra.diagLine.color, true, false);
       }

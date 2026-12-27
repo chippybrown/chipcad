@@ -4100,3 +4100,5 @@ header.toolbar,
   flex: 1; min-width: 110px; padding: 4px 6px; border: 1px solid var(--border, #cbd5e1);
   border-radius: 4px; background: var(--panel, #fff); color: var(--text, #0f172a);
 }
+.cc-ref-badge { display:inline-block; margin-left:6px; padding:0 6px; border-radius:999px; background:#1d4ed8; color:#fff; font-size:10px; font-weight:700; letter-spacing:.04em; }
+.cc125-ref-summary { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }

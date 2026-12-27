@@ -201,7 +201,8 @@
       const parts = (st && st.parts) || [];
       const pm = C.getPartMeshes();
       const H = hierarchy();
-      const sig = parts.map(p => p.id + ':' + (pm.has(p.id) ? 1 : 0)).join(',') + '|' + JSON.stringify(H.parents) + '|' + H.assemblies.map(a => a.id).join(',');
+      const editGroup = window.ChipCADReferenceEdit && window.ChipCADReferenceEdit.group;
+      const sig = parts.map(p => p.id + ':' + (pm.has(p.id) ? 1 : 0) + ':' + (p.is_reference ? 1 : 0) + ':' + (p.reference_group || '')).join(',') + '|' + JSON.stringify(H.parents) + '|' + H.assemblies.map(a => a.id).join(',') + '|edit:' + (editGroup || '');
       if (sig === layout.sig) return layout;
       const info = new Map();
       const model = new THREE.Box3();
@@ -293,16 +294,36 @@
           parentCenter = c;
         });
         inf.dir = off; // offset at 100%
+        inf.reference = !!(parts.find(p => String(p.id) === String(id)) || {}).is_reference;
+        inf.referenceGroup = (parts.find(p => String(p.id) === String(id)) || {}).reference_group || null;
 
         const immParent = parentOf('p:' + id) || '__root__';
         if (!byParent.has(immParent)) byParent.set(immParent, []);
         byParent.get(immParent).push(inf);
       }
 
+      // Reference Parts stay intact unless the user unlocked that group for editing.
+      const refGroups = new Map();
+      for (const inf of info.values()) {
+        if (!inf.reference || !inf.referenceGroup) continue;
+        if (editGroup && inf.referenceGroup === editGroup) continue;
+        if (!refGroups.has(inf.referenceGroup)) refGroups.set(inf.referenceGroup, []);
+        refGroups.get(inf.referenceGroup).push(inf);
+      }
+      for (const members of refGroups.values()) {
+        if (members.length < 2) continue;
+        const avg = new THREE.Vector3();
+        for (const inf of members) avg.add(inf.dir);
+        avg.multiplyScalar(1 / members.length);
+        for (const inf of members) inf.dir.copy(avg);
+      }
+
       // Stage 3a: Within-Subpart collision-aware separation so nested parts (5-piece door
       // stiles/rails/raised panel, drawer boxes, carcass dadoes) pull cleanly past each other.
       for (const [pkey, list] of byParent) {
         if (list.length < 2) continue;
+        const lockedRefs = list.filter(inf => inf.reference && inf.referenceGroup && inf.referenceGroup !== editGroup);
+        if (lockedRefs.length === list.length) continue;
         const gb = groupBox.get(pkey);
         const gSize = gb && !gb.isEmpty() ? gb.getSize(new THREE.Vector3()) : size;
         const gSpan = Math.max(1, gSize.x, gSize.y, gSize.z);
@@ -359,7 +380,14 @@
       const v = new THREE.Vector3();
       if (!inf || f <= 0) return v;
       v.copy(inf.dir).multiplyScalar(f);
-      const c = S.custom[String(id)];
+      const infRef = layout.parts.get(String(id));
+      const editGroup = window.ChipCADReferenceEdit && window.ChipCADReferenceEdit.group;
+      let customKey = String(id);
+      if (infRef && infRef.reference && infRef.referenceGroup && infRef.referenceGroup !== editGroup) {
+        const mate = [...layout.parts.values()].find(p => p.referenceGroup === infRef.referenceGroup);
+        if (mate) customKey = mate.id;
+      }
+      const c = S.custom[customKey] || S.custom[String(id)];
       if (Array.isArray(c)) v.add(new THREE.Vector3(Number(c[0]) || 0, Number(c[1]) || 0, Number(c[2]) || 0).multiplyScalar(Math.min(1, f * 4)));
       return v;
     }

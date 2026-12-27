@@ -50,6 +50,7 @@
           <button class="dd-item fm-item" data-file-action="open" role="menuitem"><span>Open…</span><kbd>Ctrl+O</kbd></button>
           <button class="dd-item fm-item" data-file-action="save" role="menuitem"><span>Save</span><kbd>Ctrl+S</kbd></button>
           <button class="dd-item fm-item" data-file-action="saveas" role="menuitem"><span>Save As…</span><kbd>Ctrl+Shift+S</kbd></button>
+          <button class="dd-item fm-item" data-file-action="savenewver" role="menuitem"><span>Save as New Version</span></button>
           <div class="dd-sep"></div>
           <button class="dd-item fm-item" id="btn-import-step" role="menuitem" title="Import a .step/.stp, .3mf, .stl, .obj, .skp, or .dae file as part(s) (or drag a file onto the 3D view)"><span>Import…</span></button>
           <button class="dd-item fm-item" id="btn-import-refimg" role="menuitem" title="Import a JPG, PNG, or WebP as a reference (trace) image on a plane or face"><span>Import Reference Image…</span></button>
@@ -408,7 +409,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
         </svg>
-        <span id="ver-btn-label">v0.1.58</span>
+        <span id="ver-btn-label">v0.1.59</span>
       </button>
     </div>
   </header>
@@ -664,8 +665,10 @@
   <script src="/shapes-library.js?v=0.1.38-cc110"></script>
   <script src="/catalog.js?v=0.1.46-layers"></script>
   <script src="/tangent-chain.js?v=0.1.38-cc115"></script>
-  <script type="module" src="/app.js?v=0.1.58"></script>
+  <script src="/mesh-bin.js?v=0.1.59"></script>
+  <script type="module" src="/app.js?v=0.1.59"></script>
   <script defer src="/move-0158.js?v=0.1.58"></script>
+  <script defer src="/rotate-0159.js?v=0.1.59"></script>
   <script defer src="/library.js?v=0.1.58"></script>
   <script defer src="/sketch-select.js?v=0.1.56-ppmenu"></script>
   <script type="module" src="/parametric.js?v=0.1.46-pslider"></script>

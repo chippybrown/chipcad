@@ -8,10 +8,20 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Method, Request, Response};
 
+use crate::mesh_bin::PackedMesh;
 use crate::model::AppState;
+use crate::thumbs;
+use crate::versions;
 
 const EXTS: &[&str] = &[
-    "chipcad", "json", "sc", "skp", "step", "stp", "stl", "3mf", "dxf",
+    "chipcad", "sc", "skp", "step", "stp", "stl", "3mf", "dxf",
+];
+
+const SKIP_DIRS: &[&str] = &[
+    "windows", "program files", "program files (x86)", "programdata", "appdata",
+    "node_modules", ".git", "target", "$recycle.bin", "system volume information",
+    "recovery", "perflogs", ".cache", ".npm", ".cargo", ".rustup", "dist", "build",
+    "__pycache__", ".svn", ".hg", "library", "applications",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -20,9 +30,11 @@ struct LibraryStore {
     folders: Vec<String>,
     #[serde(default)]
     starred: Vec<String>,
+    #[serde(default)]
+    scan_disk: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct LibraryItem {
     path: String,
     name: String,
@@ -31,11 +43,32 @@ struct LibraryItem {
     bytes: u64,
     modified_ms: u64,
     starred: bool,
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
+    version_base: Option<String>,
+    #[serde(default)]
+    version_count: Option<usize>,
+    #[serde(default)]
+    version_badge: Option<String>,
+    #[serde(default)]
+    versions: Vec<LibraryVersion>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct LibraryVersion {
+    path: String,
+    name: String,
+    version: u32,
+    modified_ms: u64,
 }
 
 fn store_path() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join(".config").join("chipcad").join("library.json")
+    thumbs::config_dir().join("library.json")
+}
+
+fn index_path() -> PathBuf {
+    thumbs::config_dir().join("library-index.json")
 }
 
 fn load_store() -> LibraryStore {
@@ -61,7 +94,10 @@ fn save_store(store: &LibraryStore) {
 }
 
 fn documents_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     let docs = home.join("Documents");
     if docs.is_dir() { docs } else { home }
 }
@@ -75,7 +111,15 @@ fn default_folders() -> Vec<String> {
             out.push(p.to_string_lossy().into_owned());
         }
     }
+    if out.is_empty() {
+        out.push(docs.to_string_lossy().into_owned());
+    }
     out
+}
+
+fn skip_dir_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with('.') || SKIP_DIRS.iter().any(|s| lower == *s)
 }
 
 fn wanted(path: &Path) -> bool {
@@ -83,14 +127,17 @@ fn wanted(path: &Path) -> bool {
     if name.ends_with(".chipcad.json") || name.ends_with(".chipcam") || name.ends_with(".chipcam.json") {
         return true;
     }
+    if name.ends_with(".json") {
+        return false;
+    }
     path.extension()
         .and_then(|s| s.to_str())
         .map(|ext| EXTS.iter().any(|want| ext.eq_ignore_ascii_case(want)))
         .unwrap_or(false)
 }
 
-fn scan_folder(root: &Path, starred: &[String], out: &mut Vec<LibraryItem>, depth: u8) {
-    if depth > 6 || out.len() > 2000 {
+fn scan_folder(root: &Path, starred: &[String], out: &mut Vec<LibraryItem>, depth: u8, max_depth: u8) {
+    if depth > max_depth || out.len() > 8000 {
         return;
     }
     let Ok(entries) = fs::read_dir(root) else { return };
@@ -98,8 +145,8 @@ fn scan_folder(root: &Path, starred: &[String], out: &mut Vec<LibraryItem>, dept
         let path = entry.path();
         if path.is_dir() {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if name.starts_with('.') { continue; }
-            scan_folder(&path, starred, out, depth + 1);
+            if skip_dir_name(name) { continue; }
+            scan_folder(&path, starred, out, depth + 1, max_depth);
             continue;
         }
         if !wanted(&path) { continue; }
@@ -111,72 +158,215 @@ fn scan_folder(root: &Path, starred: &[String], out: &mut Vec<LibraryItem>, dept
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         let path_s = path.to_string_lossy().into_owned();
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let parsed = versions::parse_version_name(&name);
         out.push(LibraryItem {
-            name: path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
             ext: path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase(),
-            folder: root.to_string_lossy().into_owned(),
+            folder: path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string_lossy().into_owned()),
             bytes: meta.map(|m| m.len()).unwrap_or(0),
             modified_ms,
             starred: starred.iter().any(|s| s == &path_s),
+            version: parsed.as_ref().map(|(_, n)| *n),
+            version_base: parsed.as_ref().map(|(b, _)| b.clone()),
+            version_count: None,
+            version_badge: parsed.as_ref().map(|(_, n)| format!("v{n}")),
+            versions: Vec::new(),
+            name,
             path: path_s,
         });
     }
 }
 
+fn stack_versions(items: Vec<LibraryItem>) -> Vec<LibraryItem> {
+    use std::collections::HashMap;
+    let mut groups: HashMap<(String, String, String), Vec<LibraryItem>> = HashMap::new();
+    let mut singles = Vec::new();
+    for item in items {
+        if let (Some(base), Some(_)) = (item.version_base.clone(), item.version) {
+            groups.entry((item.folder.clone(), base, item.ext.clone())).or_default().push(item);
+        } else {
+            singles.push(item);
+        }
+    }
+    for ((_folder, _base, _ext), mut vers) in groups {
+        vers.sort_by(|a, b| b.version.cmp(&a.version).then(b.modified_ms.cmp(&a.modified_ms)));
+        let count = vers.len();
+        let history: Vec<LibraryVersion> = vers.iter().map(|v| LibraryVersion {
+            path: v.path.clone(),
+            name: v.name.clone(),
+            version: v.version.unwrap_or(0),
+            modified_ms: v.modified_ms,
+        }).collect();
+        let mut latest = vers.remove(0);
+        latest.version_count = Some(count);
+        latest.version_badge = latest.version.map(|n| versions::version_badge(n, count));
+        latest.versions = history;
+        singles.push(latest);
+    }
+    singles.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    singles
+}
+
 fn scan_all(store: &LibraryStore) -> Vec<LibraryItem> {
     let mut items = Vec::new();
     for folder in &store.folders {
-        scan_folder(Path::new(folder), &store.starred, &mut items, 0);
+        scan_folder(Path::new(folder), &store.starred, &mut items, 0, 6);
     }
-    items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
-    items
-}
-
-fn preview_mesh(path: &Path) -> Result<serde_json::Value, String> {
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let mut state = AppState::new();
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("preview").to_string();
-    match ext.as_str() {
-        "stl" => {
-            state.import_mesh_bytes(&bytes, &name)?;
-        }
-        "obj" => {
-            state.import_mesh_bytes(&bytes, &name)?;
-        }
-        "step" | "stp" => {
-            let text = String::from_utf8_lossy(&bytes);
-            state.import_step(&text, &name)?;
-        }
-        "sc" => {
-            let parts = crate::sc_import::import_sc(&bytes)?;
-            for part in parts.into_iter().take(8) {
-                let imported = crate::io::import_step(&part.step, &part.name)?;
-                for ip in imported {
-                    let ev = crate::model::tessellate_body(ip.body)?;
-                    state.insert_cached_solid(part.name.clone(), ev, &name)?;
+    if store.scan_disk {
+        if let Ok(cached) = fs::read_to_string(index_path()) {
+            if let Ok(extra) = serde_json::from_str::<Vec<LibraryItem>>(&cached) {
+                for item in extra {
+                    if !items.iter().any(|i| i.path == item.path) {
+                        items.push(item);
+                    }
                 }
             }
         }
-        "chipcad" | "json" => {
-            let text = String::from_utf8_lossy(&bytes);
-            let proj: crate::model::Project = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            state.project = proj;
-            state.rebuild_all();
+    }
+    stack_versions(items)
+}
+
+fn disk_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(h) = home {
+        roots.push(h.join("Documents"));
+        roots.push(h.join("Desktop"));
+        roots.push(h.join("Downloads"));
+        roots.push(h);
+    }
+    #[cfg(windows)]
+    {
+        for letter in b'C'..=b'Z' {
+            let p = PathBuf::from(format!("{}:\\", letter as char));
+            if p.is_dir() {
+                roots.push(p);
+            }
         }
-        _ => return Err("No 3D preview for this file type".into()),
+    }
+    roots.into_iter().filter(|p| p.is_dir()).collect()
+}
+
+fn run_disk_index(starred: &[String]) -> Vec<LibraryItem> {
+    let mut items = Vec::new();
+    for root in disk_roots() {
+        scan_folder(&root, starred, &mut items, 0, 8);
+    }
+    items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    if let Some(parent) = index_path().parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string(&items) {
+        let _ = fs::write(index_path(), text);
+    }
+    items
+}
+
+fn folder_tree(items: &[LibraryItem]) -> Vec<serde_json::Value> {
+    use std::collections::BTreeMap;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in items {
+        *counts.entry(item.folder.clone()).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(folder, count)| serde_json::json!({ "folder": folder, "count": count }))
+        .collect()
+}
+
+fn meshes_from_path(path: &Path) -> Result<Vec<PackedMesh>, String> {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let name_l = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let mut state = AppState::new();
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("preview").to_string();
+    if name_l.ends_with(".chipcad.json") || ext == "chipcad" || (ext == "json" && name_l.ends_with(".chipcad.json")) {
+        let proj = crate::mesh_bin::parse_project_json(&bytes).or_else(|_| {
+            crate::samples::parse_project_bytes(&bytes)
+        })?;
+        state.project = proj;
+        state.rebuild_all();
+    } else {
+        match ext.as_str() {
+            "stl" | "obj" => { state.import_mesh_bytes(&bytes, &name)?; }
+            "step" | "stp" => {
+                let text = String::from_utf8_lossy(&bytes);
+                state.import_step(&text, &name)?;
+            }
+            "sc" => {
+                let parts = crate::sc_import::import_sc(&bytes)?;
+                for part in parts.into_iter().take(8) {
+                    let imported = crate::io::import_step(&part.step, &part.name)?;
+                    for ip in imported {
+                        let ev = crate::model::tessellate_body(ip.body)?;
+                        state.insert_cached_solid(part.name.clone(), ev, &name)?;
+                    }
+                }
+            }
+            "skp" => {
+                let parsed = crate::skp::parse_skp_or_dae(&bytes, &name)?;
+                for part in parsed.parts.into_iter().take(12) {
+                    if part.mesh.indices.len() < 3 { continue; }
+                    let ev = crate::model::EvaluatedPart {
+                        body: None,
+                        volume: part.mesh.volume,
+                        surface_area: part.mesh.area,
+                        centroid: [0.0; 3],
+                        bbox_min: part.mesh.bbox_min,
+                        bbox_max: part.mesh.bbox_max,
+                        faces: Vec::new(),
+                        mesh: crate::model::MeshDto {
+                            positions: part.mesh.positions,
+                            normals: part.mesh.normals,
+                            indices: part.mesh.indices,
+                            tri_faces: Vec::new(),
+                            edges: part.mesh.edges,
+                            groups: Vec::new(),
+                            mesh_bin: None,
+                        },
+                    };
+                    state.insert_cached_solid(part.name, ev, &name)?;
+                }
+            }
+            "3mf" => {
+                return Err("3MF thumbnails use the cached placeholder until the file is opened".into());
+            }
+            "dxf" => return Err("No 3D preview for DXF".into()),
+            _ => return Err("No 3D preview for this file type".into()),
+        }
     }
     let dto = state.state_dto();
-    let meshes: Vec<serde_json::Value> = dto.parts.iter().take(12).filter_map(|p| {
-        p.mesh.as_ref().map(|m| serde_json::json!({
-            "id": p.id,
-            "name": p.name,
-            "color": p.color,
-            "positions": m.positions,
-            "indices": m.indices,
-        }))
-    }).collect();
-    Ok(serde_json::json!({ "meshes": meshes, "name": name }))
+    Ok(dto.parts.iter().filter_map(|p| p.mesh.as_ref().map(crate::mesh_bin::packed_from_dto)).collect())
+}
+
+fn preview_mesh(path: &Path) -> Result<serde_json::Value, String> {
+    let meshes = meshes_from_path(path)?;
+    let packed: Vec<serde_json::Value> = meshes.iter().take(12).map(|m| serde_json::json!({
+        "positions": m.positions,
+        "indices": m.indices,
+    })).collect();
+    Ok(serde_json::json!({ "meshes": packed, "name": path.file_name().and_then(|s| s.to_str()).unwrap_or("preview") }))
+}
+
+fn thumb_png(path: &Path) -> Vec<u8> {
+    if let Some(cached) = thumbs::read_cached(path) {
+        return cached;
+    }
+    let png = match meshes_from_path(path) {
+        Ok(meshes) if !meshes.is_empty() => thumbs::raster_meshes(&meshes, 160, 100),
+        _ => thumbs::placeholder_png(&path.file_name().and_then(|s| s.to_str()).unwrap_or("file")),
+    };
+    let _ = thumbs::write_cached(path, &png);
+    png
+}
+
+fn png_response(bytes: Vec<u8>) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(bytes)
+        .with_status_code(tiny_http::StatusCode(200))
+        .with_header(crate::header("Content-Type", "image/png"))
+        .with_header(crate::header("Cache-Control", "max-age=60"))
 }
 
 pub fn handle(
@@ -188,27 +378,59 @@ pub fn handle(
     if !path.starts_with("/api/library/") {
         return None;
     }
+    let query = req.url().split_once('?').map(|(_, q)| q).unwrap_or("");
     Some(match (method, path) {
         (Method::Get, "/api/library/folders") => {
             let store = load_store();
-            crate::json_ok(&serde_json::json!({ "folders": store.folders, "starred": store.starred }))
+            crate::json_ok(&serde_json::json!({ "folders": store.folders, "starred": store.starred, "scan_disk": store.scan_disk }))
         }
         (Method::Post, "/api/library/folders") => {
             #[derive(Deserialize)]
-            struct Body { folders: Vec<String> }
+            struct Body {
+                folders: Vec<String>,
+                #[serde(default)]
+                scan_disk: Option<bool>,
+            }
             match crate::read_json::<Body>(req) {
                 Ok(body) => {
                     let mut store = load_store();
                     store.folders = body.folders.into_iter().filter(|f| Path::new(f).is_dir()).collect();
+                    if let Some(flag) = body.scan_disk {
+                        store.scan_disk = flag;
+                    }
                     save_store(&store);
-                    crate::json_ok(&serde_json::json!({ "folders": store.folders }))
+                    crate::json_ok(&serde_json::json!({ "folders": store.folders, "scan_disk": store.scan_disk }))
                 }
                 Err(e) => crate::json_err(400, e),
             }
         }
         (Method::Get, "/api/library/scan") | (Method::Post, "/api/library/scan") => {
             let store = load_store();
-            crate::json_ok(&serde_json::json!({ "folders": store.folders, "items": scan_all(&store) }))
+            let items = scan_all(&store);
+            crate::json_ok(&serde_json::json!({
+                "folders": store.folders,
+                "items": items,
+                "tree": folder_tree(&items),
+                "scan_disk": store.scan_disk,
+            }))
+        }
+        (Method::Post, "/api/library/index") => {
+            let mut store = load_store();
+            store.scan_disk = true;
+            save_store(&store);
+            let starred = store.starred.clone();
+            std::thread::spawn(move || {
+                let _ = run_disk_index(&starred);
+            });
+            crate::json_ok(&serde_json::json!({ "ok": true, "started": true }))
+        }
+        (Method::Get, "/api/library/thumb") => {
+            let file = crate::query_param(query, "path").unwrap_or_default();
+            if file.is_empty() {
+                crate::json_err(400, "path is required")
+            } else {
+                png_response(thumb_png(Path::new(&file)))
+            }
         }
         (Method::Post, "/api/library/star") => {
             #[derive(Deserialize)]
@@ -266,43 +488,128 @@ pub fn handle(
 
 fn insert_path(state: &Arc<Mutex<AppState>>, path: &Path, as_reference: bool) -> Result<Vec<String>, String> {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let name_l = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("part").to_string();
     let source = path.to_string_lossy().into_owned();
     let mut st = state.lock().unwrap();
     let before: Vec<String> = st.project.parts.iter().map(|p| p.id.clone()).collect();
-    match ext.as_str() {
-        "stl" | "obj" => { st.import_mesh_bytes(&bytes, &name)?; }
-        "step" | "stp" => {
-            let text = String::from_utf8_lossy(&bytes);
-            st.import_step(&text, &name)?;
+    if name_l.ends_with(".chipcad.json") || ext == "chipcad" {
+        let proj = crate::mesh_bin::parse_project_json(&bytes)
+            .or_else(|_| crate::samples::parse_project_bytes(&bytes))?;
+        st.push_undo();
+        for mut part in proj.parts {
+            part.id = st.project.alloc_id("part");
+            st.project.parts.push(part);
         }
-        "sc" => {
-            let parts = crate::sc_import::import_sc(&bytes)?;
-            for part in parts {
-                let imported = crate::io::import_step(&part.step, &part.name)?;
-                for ip in imported {
-                    let ev = crate::model::tessellate_body(ip.body)?;
-                    st.insert_cached_solid(part.name.clone(), ev, &name)?;
+        st.rebuild_all();
+    } else {
+        match ext.as_str() {
+            "stl" | "obj" => { st.import_mesh_bytes(&bytes, &name)?; }
+            "step" | "stp" => {
+                let text = String::from_utf8_lossy(&bytes);
+                st.import_step(&text, &name)?;
+            }
+            "sc" => {
+                let parts = crate::sc_import::import_sc(&bytes)?;
+                let mut ids = Vec::new();
+                for part in parts {
+                    let imported = crate::io::import_step(&part.step, &part.name)?;
+                    for ip in imported {
+                        let ev = crate::model::tessellate_body(ip.body)?;
+                        ids.push(st.insert_cached_solid(part.name.clone(), ev, &name)?);
+                    }
+                }
+                if ids.len() > 1 {
+                    st.group_parts_as_subparts(name.trim_end_matches(".sc").trim_end_matches(".SC"), &ids);
+                    st.mark_imported_reference(&ids, Some(source.clone()));
                 }
             }
-        }
-        "chipcad" | "json" => {
-            let text = String::from_utf8_lossy(&bytes);
-            let proj: crate::model::Project = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            st.push_undo();
-            for mut part in proj.parts {
-                part.id = st.project.alloc_id("part");
-                st.project.parts.push(part);
+            "skp" => {
+                drop(st);
+                return insert_skp_bytes(state, &bytes, &name, as_reference, &source);
             }
-            st.rebuild_all();
+            _ => return Err("This file type cannot be inserted yet".into()),
         }
-        _ => return Err("This file type cannot be inserted yet".into()),
     }
     let ids: Vec<String> = st.project.parts.iter().filter(|p| !before.iter().any(|id| id == &p.id)).map(|p| p.id.clone()).collect();
-    if as_reference && !ids.is_empty() {
-        st.set_reference(&ids, true, Some(source))?;
+    let multi = ids.len() > 1;
+    if (as_reference || multi) && !ids.is_empty() {
+        if as_reference {
+            st.set_reference(&ids, true, Some(source))?;
+            st.undo_stack.pop();
+        } else if multi {
+            st.mark_imported_reference(&ids, Some(source));
+        }
     }
+    Ok(ids)
+}
+
+fn insert_skp_bytes(
+    state: &Arc<Mutex<AppState>>,
+    bytes: &[u8],
+    name: &str,
+    as_reference: bool,
+    source: &str,
+) -> Result<Vec<String>, String> {
+    let parsed = crate::skp::parse_skp_or_dae(bytes, name)?;
+    let mut st = state.lock().unwrap();
+    let before: Vec<String> = st.project.parts.iter().map(|p| p.id.clone()).collect();
+    // insert_skp_result is private; import through the same public parse + part insert.
+    st.push_undo();
+    let mut ids = Vec::new();
+    let parts = if parsed.parts.is_empty() {
+        vec![crate::skp_native::SkpScenePart {
+            key: "model".into(),
+            name: name.to_string(),
+            parent_key: None,
+            mesh: parsed.mesh.clone(),
+            color: st.project.next_color(),
+            material_name: None,
+            layer: "Layer0".into(),
+            visible: true,
+            face_count: parsed.face_count,
+            triangle_count: parsed.triangle_count,
+        }]
+    } else {
+        parsed.parts.clone()
+    };
+    for part in &parts {
+        let mut positions = part.mesh.positions.clone();
+        let mut normals = part.mesh.normals.clone();
+        let mut indices = part.mesh.indices.clone();
+        crate::mesh_bin::optimize_imported_mesh(&mut positions, &mut normals, &mut indices);
+        if indices.len() < 3 { continue; }
+        let ev = crate::model::EvaluatedPart {
+            body: None,
+            volume: part.mesh.volume,
+            surface_area: part.mesh.area,
+            centroid: [0.0; 3],
+            bbox_min: part.mesh.bbox_min,
+            bbox_max: part.mesh.bbox_max,
+            faces: Vec::new(),
+            mesh: crate::model::MeshDto {
+                positions,
+                normals,
+                indices,
+                tri_faces: Vec::new(),
+                edges: part.mesh.edges.clone(),
+                groups: Vec::new(),
+                mesh_bin: None,
+            },
+        };
+        ids.push(st.insert_cached_solid(part.name.clone(), ev, name)?);
+        // insert_cached_solid records history but does not push undo; import already did.
+    }
+    if ids.len() > 1 {
+        st.group_parts_as_subparts(name.trim_end_matches(".skp").trim_end_matches(".SKP"), &ids);
+        st.mark_imported_reference(&ids, Some(source.to_string()));
+    }
+    if as_reference && !ids.is_empty() {
+        st.set_reference(&ids, true, Some(source.to_string()))?;
+        st.undo_stack.pop();
+    }
+    let _ = before;
     Ok(ids)
 }
 
@@ -311,15 +618,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scan_finds_step_and_chipcad_files() {
+    fn scan_finds_step_and_chipcad_files_and_skips_random_json() {
         let dir = std::env::temp_dir().join(format!("chipcad-lib-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         fs::write(dir.join("clamp.step"), b"ISO-10303-21;").unwrap();
         fs::write(dir.join("notes.txt"), b"no").unwrap();
+        fs::write(dir.join("package.json"), b"{}").unwrap();
+        fs::write(dir.join("clamp-v1.chipcad.json"), b"{\"name\":\"a\",\"parts\":[],\"next_id\":1}").unwrap();
+        fs::write(dir.join("clamp-v2.chipcad.json"), b"{\"name\":\"b\",\"parts\":[],\"next_id\":1}").unwrap();
         let mut items = Vec::new();
-        scan_folder(&dir, &[], &mut items, 0);
+        scan_folder(&dir, &[], &mut items, 0, 2);
         assert!(items.iter().any(|i| i.name == "clamp.step"));
         assert!(!items.iter().any(|i| i.name == "notes.txt"));
+        assert!(!items.iter().any(|i| i.name == "package.json"));
+        let stacked = stack_versions(items);
+        let clamp = stacked.iter().find(|i| i.version_base.as_deref() == Some("clamp")).unwrap();
+        assert_eq!(clamp.version, Some(2));
+        assert_eq!(clamp.version_count, Some(2));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skip_dirs_include_os_junk() {
+        assert!(skip_dir_name("node_modules"));
+        assert!(skip_dir_name("Windows"));
+        assert!(skip_dir_name(".git"));
+        assert!(!skip_dir_name("ChipCAD"));
     }
 }

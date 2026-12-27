@@ -148,11 +148,17 @@ pub enum PartBase {
         sections: Vec<LoftSectionDto>,
     },
     Mesh {
+        #[serde(default)]
         positions: Vec<f32>,
+        #[serde(default)]
         normals: Vec<f32>,
+        #[serde(default)]
         indices: Vec<u32>,
         #[serde(default)]
         source_name: String,
+        /// Compact packed mesh used on disk. Hydrated into the arrays on load.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mesh_bin: Option<String>,
     },
     /// Parametric PolyPipe: path, profile, wall, and orientation are stored and rebuilt.
     #[serde(rename = "polypipe")]
@@ -720,7 +726,7 @@ fn default_next_id() -> u64 {
 
 impl Project {
     pub fn new_default() -> Self {
-        let mut p = Self {
+        let p = Self {
             name: "Untitled".into(),
             parts: Vec::new(),
             next_id: 1,
@@ -824,6 +830,8 @@ pub struct MeshDto {
     pub edges: Vec<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<MeshGroupDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_bin: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -881,7 +889,7 @@ pub struct StateDto {
     pub sketches: Vec<SketchRecord>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RotateSpec {
     pub pivot: [f64; 3],
     pub axis: [f64; 3],
@@ -1007,6 +1015,7 @@ impl AppState {
     }
 
     pub fn rebuild_all(&mut self) {
+        let _ = crate::mesh_bin::hydrate_project(&mut self.project);
         self.cache.clear();
         for part in &self.project.parts {
             let res = evaluate_part(part);
@@ -1052,6 +1061,40 @@ impl AppState {
 
     pub fn state_dto(&self) -> StateDto {
         self.state_dto_filtered(None)
+    }
+
+    /// Same as `state_dto`, but mesh arrays are replaced with compact `mesh_bin` payloads.
+    pub fn state_dto_binary(&self) -> StateDto {
+        let mut dto = self.state_dto();
+        for part in &mut dto.parts {
+            if let Some(mesh) = part.mesh.as_mut() {
+                mesh.mesh_bin = Some(crate::mesh_bin::pack_mesh_b64(&crate::mesh_bin::packed_from_dto(mesh)));
+                mesh.positions.clear();
+                mesh.normals.clear();
+                mesh.indices.clear();
+                mesh.tri_faces.clear();
+                mesh.edges.clear();
+            }
+        }
+        dto
+    }
+
+    pub fn scene_meshes(&self) -> Vec<(String, MeshDto)> {
+        self.project
+            .parts
+            .iter()
+            .filter_map(|p| match self.cache.get(&p.id) {
+                Some(Ok(ev)) if p.visible => Some((p.id.clone(), ev.mesh.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn part_mesh(&self, id: &str) -> Option<MeshDto> {
+        match self.cache.get(id) {
+            Some(Ok(ev)) => Some(ev.mesh.clone()),
+            _ => None,
+        }
     }
 
     fn state_dto_filtered(&self, ids: Option<&[String]>) -> StateDto {
@@ -1279,6 +1322,7 @@ impl AppState {
                 self.project.parts.iter().find(|p| p.id == *id).map(|p| (p.id.clone(), p.name.clone()))
             }).collect();
             self.apply_import_hierarchy(step_text, filename, &names);
+            self.mark_imported_reference(&ids, Some(filename.to_string()));
         }
         Ok(ids)
     }
@@ -1321,6 +1365,7 @@ impl AppState {
                 normals: ev.mesh.normals.clone(),
                 indices: ev.mesh.indices.clone(),
                 source_name: filename.to_string(),
+                mesh_bin: None,
             },
             steps: Vec::new(),
             replica_group: None,
@@ -1415,10 +1460,25 @@ impl AppState {
         rotate: Option<RotateSpec>,
         copy: bool,
     ) -> Result<Vec<String>, String> {
+        self.transform_batch_ex(ids, dx, dy, dz, rotate, copy, false)
+    }
+
+    pub fn transform_batch_ex(
+        &mut self,
+        ids: &[String],
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        rotate: Option<RotateSpec>,
+        copy: bool,
+        skip_undo: bool,
+    ) -> Result<Vec<String>, String> {
         if ids.is_empty() {
             return Err("No parts to transform".into());
         }
-        self.push_undo();
+        if !skip_undo {
+            self.push_undo();
+        }
         let keep = self.undo_stack.len();
         let mut changed = Vec::new();
         for id in ids {
@@ -1431,6 +1491,7 @@ impl AppState {
         self.undo_stack.truncate(keep);
         changed.sort();
         changed.dedup();
+        self.collapse_reference_history(&changed, if copy { "copy" } else if rotate.is_some() { "rotate" } else { "move" });
         Ok(changed)
     }
 
@@ -1453,6 +1514,95 @@ impl AppState {
             }
         }
         Ok(())
+    }
+
+    /// Mark imported multi-part geometry as one rigid Reference Part group.
+    /// Import already recorded undo, so this does not push another snapshot.
+    pub fn mark_imported_reference(&mut self, ids: &[String], source: Option<String>) {
+        if ids.len() < 2 {
+            return;
+        }
+        let group = self.project.alloc_id("ref");
+        for id in ids {
+            if let Some(part) = self.project.parts.iter_mut().find(|p| p.id == *id) {
+                part.is_reference = true;
+                part.reference_group = Some(group.clone());
+                if let Some(src) = source.clone() {
+                    part.reference_source = Some(src);
+                }
+            }
+        }
+        self.collapse_reference_import_history(ids);
+    }
+
+    pub fn reference_group_title(&self, ids: &[String]) -> String {
+        let parts: Vec<&Part> = ids.iter().filter_map(|id| self.project.parts.iter().find(|p| p.id == *id)).collect();
+        let from_source = parts.iter().find_map(|p| p.reference_source.as_deref()).map(|src| {
+            src.rsplit(['/', '\\']).next().unwrap_or(src)
+                .trim_end_matches(".step").trim_end_matches(".STEP")
+                .trim_end_matches(".stp").trim_end_matches(".STP")
+                .trim_end_matches(".skp").trim_end_matches(".SKP")
+                .trim_end_matches(".sc").trim_end_matches(".SC")
+                .trim_end_matches(".3mf").trim_end_matches(".3MF")
+                .trim_end_matches(".stl").trim_end_matches(".STL")
+                .to_string()
+        });
+        let from_tree = self.project.scene_meta.as_ref()
+            .and_then(|m| m.get("partHierarchy"))
+            .and_then(|h| h.get("assemblies"))
+            .and_then(|a| a.as_array())
+            .and_then(|list| list.iter().find_map(|node| {
+                let parent = node.get("parentId").and_then(|v| v.as_str());
+                if parent.is_none() || parent == Some("") {
+                    node.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
+                } else {
+                    None
+                }
+            }));
+        let name = from_source.or(from_tree).unwrap_or_else(|| {
+            parts.first().map(|p| p.name.clone()).unwrap_or_else(|| "Reference Part".into())
+        });
+        format!("{name} · REF ({} subparts)", parts.len().max(ids.len()))
+    }
+
+    fn collapse_reference_history(&mut self, ids: &[String], tool: &str) {
+        if ids.len() < 2 {
+            return;
+        }
+        let all_ref = ids.iter().all(|id| self.project.parts.iter().any(|p| p.id == *id && p.is_reference));
+        if !all_ref {
+            return;
+        }
+        let idset: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+        while let Some(last) = self.project.history.last() {
+            let hit = last.tool == tool && last.part_id.as_deref().map(|p| idset.contains(p)).unwrap_or(false);
+            if hit {
+                self.project.history.pop();
+            } else {
+                break;
+            }
+        }
+        let label = self.reference_group_title(ids);
+        self.record_history(tool, "transform", label, serde_json::json!({ "ids": ids, "reference": true }), ids.first().cloned(), None, None);
+    }
+
+    fn collapse_reference_import_history(&mut self, ids: &[String]) {
+        if ids.len() < 2 {
+            return;
+        }
+        let idset: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+        let import_tools = ["import_step", "import_skp", "mesh_slicer", "import"];
+        while let Some(last) = self.project.history.last() {
+            let hit = import_tools.iter().any(|t| last.tool == *t)
+                && last.part_id.as_deref().map(|p| idset.contains(p)).unwrap_or(false);
+            if hit {
+                self.project.history.pop();
+            } else {
+                break;
+            }
+        }
+        let label = format!("Import {}", self.reference_group_title(ids));
+        self.record_history("import_step", "import", label, serde_json::json!({ "ids": ids, "reference": true }), ids.first().cloned(), None, None);
     }
 
     pub fn apply_op(&mut self, part_id: &str, op: PartOp) -> Result<(), String> {
@@ -2797,7 +2947,7 @@ impl AppState {
         self.push_undo();
         self.project.parts[idx].steps.push(op.clone());
         let pid = self.project.parts[idx].id.clone();
-        self.rebuild_part(&pid);
+        self.rebuild_part(&pid)?;
         self.record_part_op(&pid, &op);
         Ok(op_id)
     }
@@ -4010,6 +4160,7 @@ pub fn tessellate_body(body: Body) -> Result<EvaluatedPart, String> {
             tri_faces: mesh.tri_face,
             edges,
             groups: Vec::new(),
+            mesh_bin: None,
         },
     })
 }
@@ -5017,6 +5168,43 @@ mod tests {
         let part = st.project.parts.iter().find(|p| p.id == id).unwrap();
         let moved = part.steps.iter().any(|op| matches!(op, PartOp::Transform { dx, .. } if (*dx - 10.0).abs() < 1e-6));
         assert!(moved, "batch move should record a 10 mm transform");
+    }
+
+    #[test]
+    fn reference_import_and_move_collapse_to_one_history_row() {
+        let mut st = AppState::new();
+        st.push_undo();
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let id = st.project.alloc_id("part");
+            st.project.parts.push(Part {
+                id: id.clone(),
+                name: format!("Jaw {i}"),
+                visible: true,
+                color: "#cccccc".into(),
+                material: None,
+                history_enabled: true,
+                is_reference: false,
+                reference_source: None,
+                reference_group: None,
+                base: PartBase::Box { width: 10.0, depth: 10.0, height: 10.0, origin: [0.0; 3] },
+                steps: Vec::new(),
+                replica_group: None,
+                replica_pose: None,
+            });
+            st.rebuild_part(&id).unwrap();
+            st.record_history("import_step", "import", "Import clamp.step", serde_json::json!({ "filename": "clamp.step" }), Some(id.clone()), None, None);
+            ids.push(id);
+        }
+        st.mark_imported_reference(&ids, Some("51755A11_Trigger-Action Bar Clamp-Spreader.step".into()));
+        let import_rows: Vec<_> = st.project.history.iter().filter(|h| h.kind == "import" || h.tool.contains("import")).collect();
+        assert_eq!(import_rows.len(), 1, "import history {:?}", st.project.history.iter().map(|h| h.label.clone()).collect::<Vec<_>>());
+        assert!(import_rows[0].label.contains("REF"));
+        assert!(import_rows[0].label.contains("3 subparts"));
+        st.transform_batch(&ids, 5.0, 0.0, 0.0, None, false).unwrap();
+        let move_rows: Vec<_> = st.project.history.iter().filter(|h| h.tool == "move").collect();
+        assert_eq!(move_rows.len(), 1);
+        assert!(move_rows[0].label.contains("REF"));
     }
 
     #[test]

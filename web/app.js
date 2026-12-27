@@ -344,7 +344,7 @@ if (!window.SketchUpInference) {
           faceIndex: snapObj.faceHit.faceIndex,
         };
       }
-      if (wakeable) {
+      if (false && wakeable) {
         const key = ptKey(snapObj.pos, snapObj.kind + ':');
         if (!hoverCandidate || hoverCandidate.key !== key) {
           hoverCandidate = { key, pos: snapObj.pos.clone(), kind: snapObj.kind, label: snapObj.label, since: now };
@@ -897,7 +897,7 @@ if (!window.SketchUpInference) {
       }
 
       // 5. Hover-to-Wake 'From Point' Dotted Alignment Lines
-      if (!rawSnap.fromPointLine && wokenPoints.length && !rawSnap.locked) {
+      if (false && !rawSnap.fromPointLine && wokenPoints.length && !rawSnap.locked) {
         for (const wp of wokenPoints) {
           if (wp.pos.distanceTo(rawSnap.pos) < 0.5) continue;
           for (const key of ['x', 'y', 'z']) {
@@ -1086,9 +1086,7 @@ if (!window.SketchUpInference) {
       if (snapObj.axisLine) {
         addGuideLine(snapObj.axisLine.from, snapObj.axisLine.to, snapObj.axisLine.color, !!snapObj.axisLine.dashed, !!snapObj.axisLine.locked);
       }
-      if (snapObj.fromPointLine) {
-        addGuideLine(snapObj.fromPointLine.from, snapObj.fromPointLine.to, snapObj.fromPointLine.color, true, false);
-      }
+      // Hover-memory From-Point dashed lines are disabled.
       if (extra && extra.diagLine) {
         addGuideLine(extra.diagLine.from, extra.diagLine.to, extra.diagLine.color, true, false);
       }
@@ -7829,7 +7827,62 @@ function axisConstrainMeasure(start, pt) {
 }
 
 function moveSnapIsPrecise(snap) {
-  return !!snap && ['endpoint', 'midpoint', 'center', 'face_center', 'face', 'edge', 'guide_point', 'guide'].includes(snap.kind);
+  return !!snap && ['endpoint', 'midpoint', 'center', 'bbox_corner', 'corner'].includes(snap.kind);
+}
+
+function screenDistToAxisPx(e, basePt, axisDir) {
+  const s0 = projectToScreen(basePt);
+  const s1 = projectToScreen(basePt.clone().add(axisDir));
+  if (!s0 || !s1) return Infinity;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const dx = s1.x - s0.x, dy = s1.y - s0.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 2) return Infinity;
+  return Math.abs((mx - s0.x) * dy - (my - s0.y) * dx) / len;
+}
+
+function closestPointOnAxisToMouseRay(e, lineOrigin, lineDir) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const rO = raycaster.ray.origin;
+  const rD = raycaster.ray.direction;
+  const w0 = lineOrigin.clone().sub(rO);
+  const a = lineDir.dot(lineDir), b = lineDir.dot(rD), c = rD.dot(rD);
+  const d = lineDir.dot(w0), eDot = rD.dot(w0);
+  const den = a * c - b * b;
+  if (Math.abs(den) < 1e-8) return null;
+  let t = (b * eDot - c * d) / den;
+  if (!Number.isFinite(t)) return null;
+  const maxT = Math.max(1e5, (camera.position.distanceTo(lineOrigin) || 100) * 80);
+  if (t > maxT) t = maxT;
+  if (t < -maxT) t = -maxT;
+  return lineOrigin.clone().addScaledVector(lineDir, t);
+}
+
+function inferMoveAxisFromScreen(e, basePt, force = false) {
+  const axes = [
+    { key: 'x', v: new THREE.Vector3(1, 0, 0) },
+    { key: 'y', v: new THREE.Vector3(0, 1, 0) },
+    { key: 'z', v: new THREE.Vector3(0, 0, 1) },
+  ];
+  let best = null;
+  for (const a of axes) {
+    const d = screenDistToAxisPx(e, basePt, a.v);
+    if (!best || d < best.d) best = { key: a.key, d };
+  }
+  if (best && (force || best.d <= 20)) return best.key;
+  return null;
+}
+
+function cameraFacingPlaneNormal() {
+  return camera.getWorldDirection(new THREE.Vector3()).normalize();
 }
 
 // Axis inference captures only within about 2°. Shift forces the nearest axis.
@@ -7886,43 +7939,35 @@ function updateMoveFromEvent(e) {
   // In Copy/Replica mode the original stays put, so it remains a valid inference target.
   const movingIds = new Set(moveState.sketchMove ? [] : selectedMovePartIds(moveState.partId));
   const snap = findSnap(e, moveState.copy ? {} : { excludePartIds: movingIds });
-  let targetPt = snap ? snap.pos.clone() : rayIntersectPlane(e, moveState.basePt, new THREE.Vector3(0, 0, 1));
-  if (!targetPt) return;
-  let delta = targetPt.clone().sub(moveState.basePt);
-  let axisKey = null;
-  let axisTag = '';
+  const precise = moveSnapIsPrecise(snap) || !!(snap && (snap.kind === 'bbox_corner' || snap.label === 'Box Corner'));
   const engLock = ensureInferenceEngine()?.getLockState?.()?.axisLock;
   const lock = moveState.axisLock || ((engLock === 'x' || engLock === 'y' || engLock === 'z') ? engLock : null);
-  if (lock) {
-    // Project the target snap onto the locked axis so the grab point aligns along that axis.
-    const axis = lock === 'x' ? new THREE.Vector3(1, 0, 0) : lock === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
-    delta = axis.multiplyScalar(targetPt.clone().sub(moveState.basePt).dot(axis));
-    axisKey = lock;
-    axisTag = ` · ${MOVE_AXIS_INFO[lock].label} (locked)`;
+  const inferred = lock || inferMoveAxisFromScreen(e, moveState.basePt, !!e.shiftKey);
+  let targetPt = null;
+  let axisKey = null;
+  if (inferred && !precise) {
+    const axis = inferred === 'x' ? new THREE.Vector3(1, 0, 0) : inferred === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+    // Closest point on the 3D axis to the mouse ray. Face hits behind the cursor never set depth.
+    targetPt = closestPointOnAxisToMouseRay(e, moveState.basePt, axis);
+    axisKey = inferred;
+  } else if (precise && snap) {
+    targetPt = snap.pos.clone();
   } else {
-    // Face/edge hover must not block the tight axis magnet. Only a point snap wins over the axis.
-    const precise = !!snap && ['endpoint', 'midpoint', 'center', 'face_center'].includes(snap.kind);
-    const inferred = inferMoveAxis(moveState.basePt, targetPt, delta, !!e.shiftKey);
-    if (inferred && !precise) {
-      if (inferred === 'x') { delta.y = 0; delta.z = 0; }
-      else if (inferred === 'y') { delta.x = 0; delta.z = 0; }
-      else { delta.x = 0; delta.y = 0; }
-      axisKey = inferred;
-    } else if (inferred && precise) {
-      // Precise point snap wins, but still report the axis if the snapped point lies on it.
-      const d2 = delta.clone();
-      if (inferred === 'x') { d2.y = 0; d2.z = 0; }
-      else if (inferred === 'y') { d2.x = 0; d2.z = 0; }
-      else { d2.x = 0; d2.y = 0; }
-      if (d2.distanceTo(delta) < 0.05) { delta.copy(d2); axisKey = inferred; }
-    }
-    if (axisKey) axisTag = ` · ${MOVE_AXIS_INFO[axisKey].label}`;
-    if (!precise && !e.altKey) {
-      const step = prefs.units === 'in' ? 3.175 : 1.0;
-      delta.x = Math.round(delta.x / step) * step;
-      delta.y = Math.round(delta.y / step) * step;
-      delta.z = Math.round(delta.z / step) * step;
-    }
+    // Free move: stay on a camera-facing plane through the clicked base point.
+    targetPt = rayIntersectPlane(e, moveState.basePt, cameraFacingPlaneNormal())
+      || rayIntersectPlane(e, moveState.basePt, new THREE.Vector3(0, 0, 1));
+  }
+  if (!targetPt) return;
+  let delta = targetPt.clone().sub(moveState.basePt);
+  if (axisKey) {
+    if (axisKey === 'x') { delta.y = 0; delta.z = 0; }
+    else if (axisKey === 'y') { delta.x = 0; delta.z = 0; }
+    else { delta.x = 0; delta.y = 0; }
+  } else if (!precise && !e.altKey) {
+    const step = prefs.units === 'in' ? 3.175 : 1.0;
+    delta.x = Math.round(delta.x / step) * step;
+    delta.y = Math.round(delta.y / step) * step;
+    delta.z = Math.round(delta.z / step) * step;
   }
   moveState.curDelta.copy(delta);
   if (moveState.stretch && window.ChipCADSketchSelect && moveState.stretchSnap) {
@@ -7935,14 +7980,16 @@ function updateMoveFromEvent(e) {
     }
   }
   moveState.axisKey = axisKey;
-  moveState.alignLabel = (snap && snap.partId && !movingIds.has(snap.partId) && (snap.kind === 'face' || snap.kind === 'face_center' || snap.kind === 'center' || snap.kind === 'endpoint' || snap.kind === 'midpoint' || snap.kind === 'edge'))
+  moveState.alignLabel = (precise && snap && snap.partId && !movingIds.has(snap.partId))
     ? ('Aligned to ' + (snap.label || snap.kind))
     : null;
-  showSnapVisual(snap, e);
+  const badge = axisKey ? MOVE_AXIS_INFO[axisKey].label : null;
+  const visual = axisKey
+    ? { pos: moveState.basePt.clone().add(delta), kind: 'axis', label: badge, color: MOVE_AXIS_INFO[axisKey].color, axisLine: { from: moveState.basePt.clone(), to: moveState.basePt.clone().add(delta), color: MOVE_AXIS_INFO[axisKey].color, dashed: false, locked: !!lock } }
+    : snap;
+  showSnapVisual(visual, e, badge ? { badgeOverride: badge } : null);
   const axisColor = axisKey ? MOVE_AXIS_INFO[axisKey].color : 0x94a3b8;
   renderMovePreview(moveState.basePt, delta, axisColor, axisKey);
-  const copyTag = moveState.copy ? ' · + Copy / Replica' : '';
-  void copyTag;
   setDragReadout(null);
   clearLiveDrawDims();
   if (window.ChipCADMove0158) window.ChipCADMove0158.showDistance(delta.length());
@@ -8008,6 +8055,24 @@ function selectedSubtreePartIds(partId) {
   return [...ids];
 }
 
+function referencePartDisplayName(parts) {
+  const list = (parts || []).filter(Boolean);
+  const src = list.find(p => p.reference_source)?.reference_source || '';
+  const stem = src ? String(src).split(/[\\/]/).pop().replace(/\.(step|stp|skp|sc|3mf|stl|chipcad\.json|chipcad)$/i, '') : '';
+  const hierName = (() => {
+    const ph = appState?.scene_meta?.partHierarchy;
+    const assemblies = ph && Array.isArray(ph.assemblies) ? ph.assemblies : [];
+    const top = assemblies.find(a => a && (!a.parentId || a.parentId === ''));
+    return top && top.name ? top.name : '';
+  })();
+  return stem || hierName || (list[0] && list[0].name) || 'Reference Part';
+}
+
+function referencePartTitle(parts) {
+  const list = (parts || []).filter(Boolean);
+  return `${referencePartDisplayName(list)} · REF (${list.length} subparts)`;
+}
+
 function referenceMemberIds(partId) {
   const part = appState?.parts?.find(p => p.id === partId);
   if (!part || !part.is_reference) return null;
@@ -8031,7 +8096,54 @@ function referenceEditAllows(partId) {
   return window.ChipCADReferenceEdit && window.ChipCADReferenceEdit.group === part.reference_group;
 }
 
+function applyTransformDelta(data) {
+  if (!data || !data.transform_delta) return false;
+  const delta = data.transform_delta;
+  const ids = delta.ids || data.ids || [];
+  const metaById = new Map((data.parts_meta || []).map(p => [p.id, p]));
+  if (appState && Array.isArray(appState.parts)) {
+    for (const part of appState.parts) {
+      if (!ids.includes(part.id)) continue;
+      if (part.mesh && window.ChipCADMeshBin) window.ChipCADMeshBin.applyRigid(part.mesh, delta);
+      const meta = metaById.get(part.id);
+      if (meta) {
+        part.bbox_min = meta.bbox_min;
+        part.bbox_max = meta.bbox_max;
+        part.faces = meta.faces;
+        part.volume = meta.volume;
+      }
+      const entry = partMeshes.get(part.id);
+      if (entry && part.mesh) {
+        if (entry.mesh && entry.mesh.geometry) {
+          entry.mesh.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(part.mesh.positions), 3));
+          if (part.mesh.normals && part.mesh.normals.length) entry.mesh.geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(part.mesh.normals), 3));
+          entry.mesh.geometry.computeBoundingSphere();
+        }
+        entry.positions = part.mesh.positions;
+        if (entry.edges && part.mesh.edges && part.mesh.edges.length) {
+          entry.edges.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(part.mesh.edges), 3));
+        }
+        entry.mesh.position.set(0, 0, 0);
+        entry.mesh.quaternion.identity();
+        if (entry.edges) {
+          entry.edges.position.set(0, 0, 0);
+          entry.edges.quaternion.identity();
+        }
+      }
+    }
+  }
+  if (typeof data.can_undo === 'boolean') appState.can_undo = data.can_undo;
+  if (typeof data.can_redo === 'boolean') appState.can_redo = data.can_redo;
+  if (Array.isArray(data.history)) appState.history = data.history;
+  renderPartsList();
+  renderInspector();
+  updateDimensionOverlays();
+  cc153ScheduleSnapCacheRefresh();
+  return true;
+}
+
 function applyPartsDelta(data) {
+  if (data && data.transform_delta) return applyTransformDelta(data);
   if (!data || !Array.isArray(data.parts_delta)) return false;
   const base = appState && Array.isArray(appState.parts) ? appState : { parts: [] };
   const parts = base.parts.slice();
@@ -8384,21 +8496,142 @@ async function commitRotate(angleDeg) {
     return;
   }
   const rotateIds = selectedMovePartIds(st.partId);
-  let res = null;
-  for (const id of rotateIds) {
-    res = await apiCall(`/api/parts/${id}/transform`, {
-      method: 'POST',
-      body: {
-        dx: 0, dy: 0, dz: 0,
-        rotate: {
-          pivot: [st.pivot.x, st.pivot.y, st.pivot.z],
-          axis: [st.axis.x, st.axis.y, st.axis.z],
-          angle_deg: angleDeg,
-        },
+  const res = await fetch('/api/parts/transform-batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ids: rotateIds,
+      dx: 0, dy: 0, dz: 0,
+      rotate: {
+        pivot: [st.pivot.x, st.pivot.y, st.pivot.z],
+        axis: [st.axis.x, st.axis.y, st.axis.z],
+        angle_deg: angleDeg,
       },
-    });
+      copy: false,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { showToast(data.error || 'Rotate failed', true); return; }
+  applyPartsDelta(data);
+  showToast(`Rotated ${angleDeg.toFixed(1)}°`);
+}
+
+function selectionWorldBox(partId) {
+  const ids = selectedMovePartIds(partId || selectedPartId);
+  const box = new THREE.Box3();
+  for (const id of ids) {
+    const part = appState?.parts.find(p => p.id === id);
+    if (!part || !part.bbox_min || !part.bbox_max) continue;
+    box.expandByPoint(new THREE.Vector3(...part.bbox_min));
+    box.expandByPoint(new THREE.Vector3(...part.bbox_max));
   }
-  if (res) showToast(`Rotated ${angleDeg.toFixed(1)}°`);
+  return box;
+}
+
+function bboxSnapCandidates(box) {
+  if (!box || box.isEmpty()) return [];
+  const min = box.min, max = box.max;
+  const mid = min.clone().add(max).multiplyScalar(0.5);
+  const pts = [];
+  for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
+    pts.push({ pos: new THREE.Vector3(x, y, z), kind: 'bbox_corner', label: 'Bounding Box Corner' });
+  }
+  const edges = [
+    [new THREE.Vector3(min.x, min.y, min.z), new THREE.Vector3(max.x, min.y, min.z)],
+    [new THREE.Vector3(min.x, max.y, min.z), new THREE.Vector3(max.x, max.y, min.z)],
+    [new THREE.Vector3(min.x, min.y, max.z), new THREE.Vector3(max.x, min.y, max.z)],
+    [new THREE.Vector3(min.x, max.y, max.z), new THREE.Vector3(max.x, max.y, max.z)],
+    [new THREE.Vector3(min.x, min.y, min.z), new THREE.Vector3(min.x, max.y, min.z)],
+    [new THREE.Vector3(max.x, min.y, min.z), new THREE.Vector3(max.x, max.y, min.z)],
+    [new THREE.Vector3(min.x, min.y, max.z), new THREE.Vector3(min.x, max.y, max.z)],
+    [new THREE.Vector3(max.x, min.y, max.z), new THREE.Vector3(max.x, max.y, max.z)],
+    [new THREE.Vector3(min.x, min.y, min.z), new THREE.Vector3(min.x, min.y, max.z)],
+    [new THREE.Vector3(max.x, min.y, min.z), new THREE.Vector3(max.x, min.y, max.z)],
+    [new THREE.Vector3(min.x, max.y, min.z), new THREE.Vector3(min.x, max.y, max.z)],
+    [new THREE.Vector3(max.x, max.y, min.z), new THREE.Vector3(max.x, max.y, max.z)],
+  ];
+  for (const [a, b] of edges) pts.push({ pos: a.clone().add(b).multiplyScalar(0.5), kind: 'midpoint', label: 'Bounding Box Midpoint' });
+  pts.push({ pos: mid, kind: 'center', label: 'Bounding Box Center' });
+  return pts;
+}
+
+let hoveredBoxCorner = null;
+
+function screenSizedWorldRadius(px) {
+  const dist = Math.max(1, camera.position.distanceTo(controls.target));
+  const vFov = (camera.fov || 45) * Math.PI / 180;
+  const worldH = 2 * Math.tan(vFov / 2) * dist;
+  const h = Math.max(1, renderer.domElement.clientHeight || 800);
+  return Math.max(0.6, worldH * (px / h) * 0.5);
+}
+
+function selectedBoxCorners() {
+  if (!selectedPartId && !(hierGroupSel && hierGroupSel.size)) return [];
+  const box = selectionWorldBox(selectedPartId);
+  if (!box || box.isEmpty()) return [];
+  const corners = [];
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
+    }
+  }
+  return corners;
+}
+
+function pickSelectedBoxCorner(e, pxTol = 12) {
+  const corners = selectedBoxCorners();
+  if (!corners.length) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  let best = null;
+  let bestD = pxTol;
+  for (const c of corners) {
+    const scr = projectToScreen(c);
+    if (!scr) continue;
+    const d = Math.hypot(scr.x - mx, scr.y - my);
+    if (d < bestD) { bestD = d; best = c; }
+  }
+  return best;
+}
+
+function addSelectionCornerHandles() {
+  const tool = activeTool;
+  if (tool !== 'select' && tool !== 'move' && tool !== 'rotate') return;
+  const corners = selectedBoxCorners();
+  if (!corners.length) return;
+  const r = screenSizedWorldRadius(hoveredBoxCorner ? 13 : 10);
+  for (const c of corners) {
+    const hot = hoveredBoxCorner && hoveredBoxCorner.distanceTo(c) < 0.05;
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(hot ? r * 1.25 : r, 14, 10),
+      new THREE.MeshBasicMaterial({ color: hot ? 0xfacc15 : 0xfde047, depthTest: true })
+    );
+    mesh.position.copy(c);
+    mesh.userData.boxCorner = true;
+    highlightGroup.add(mesh);
+  }
+}
+
+function findRotatePivotSnap(e) {
+  const hover = pickFaceAtEvent(e);
+  const pid = selectedPartId || hover?.partId;
+  const box = selectionWorldBox(pid);
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  let best = null;
+  let bestDist = 14;
+  for (const cand of bboxSnapCandidates(box)) {
+    const scr = projectToScreen(cand.pos);
+    if (!scr) continue;
+    const d = Math.hypot(scr.x - mx, scr.y - my);
+    if (d < bestDist) {
+      bestDist = d;
+      best = { pos: cand.pos, kind: cand.kind, label: cand.label, partId: pid, faceHit: hover };
+    }
+  }
+  return best || findSnap(e);
 }
 
 // ---- Tape Measure (T) State ----
@@ -10064,6 +10297,25 @@ function refreshHighlights() {
       if (ov) highlightGroup.add(ov);
     }
   }
+  const boxIds = (hierGroupSel && hierGroupSel.size) ? [...hierGroupSel] : (selectedPartId ? selectedMovePartIds(selectedPartId) : []);
+  if (boxIds.length) {
+    const box = new THREE.Box3();
+    for (const id of boxIds) {
+      const part = appState?.parts.find(p => p.id === id);
+      if (!part || !part.bbox_min || !part.bbox_max) continue;
+      box.expandByPoint(new THREE.Vector3(...part.bbox_min));
+      box.expandByPoint(new THREE.Vector3(...part.bbox_max));
+    }
+    if (!box.isEmpty()) {
+      const size = box.getSize(new THREE.Vector3());
+      const mid = box.getCenter(new THREE.Vector3());
+      const geom = new THREE.EdgesGeometry(new THREE.BoxGeometry(Math.max(size.x, 0.1), Math.max(size.y, 0.1), Math.max(size.z, 0.1)));
+      const line = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: true, transparent: true, opacity: 0.95 }));
+      line.position.copy(mid);
+      highlightGroup.add(line);
+    }
+  }
+  addSelectionCornerHandles();
   if (typeof syncFitButtonTitle === 'function') syncFitButtonTitle();
 }
 
@@ -10337,6 +10589,24 @@ window.addEventListener('keydown', (e) => {
 
 // ---- Pointer Move Handler for All Tools ----
 renderer.domElement.addEventListener('pointermove', (e) => {
+  if ((activeTool === 'select' || activeTool === 'move' || activeTool === 'rotate') && !moveState && !rotState) {
+    const corner = pickSelectedBoxCorner(e);
+    const changed = (!!corner !== !!hoveredBoxCorner) || (corner && hoveredBoxCorner && corner.distanceTo(hoveredBoxCorner) > 0.05);
+    hoveredBoxCorner = corner;
+    if (corner) {
+      if (snapBadgeEl) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        snapBadgeEl.innerHTML = '<span class="snap-dot-pip" style="background:#facc15"></span>Box Corner';
+        snapBadgeEl.style.left = (e.clientX - rect.left) + 'px';
+        snapBadgeEl.style.top = (e.clientY - rect.top) + 'px';
+        snapBadgeEl.classList.remove('hidden');
+      }
+    }
+    if (changed) refreshHighlights();
+  } else if (hoveredBoxCorner) {
+    hoveredBoxCorner = null;
+    refreshHighlights();
+  }
   if (window.ChipCADInteract && window.ChipCADInteract.handlePointerMove(e)) return;
   if (typeof handleV013PointerMove === 'function' && handleV013PointerMove(e)) return;
   const drawingLive = !!(drawState || lineState || (typeof rotRectState !== 'undefined' && rotRectState) || moveState || rotState || tapeState || offsetState);
@@ -10446,7 +10716,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 
   if (activeTool === 'rotate') {
     if (!rotState) {
-      const snap = findSnap(e);
+      const snap = findRotatePivotSnap(e);
       showSnapVisual(snap, e);
       if (snap) {
         const n = snap.faceHit?.face?.normal
@@ -10737,14 +11007,12 @@ function selectSubEntityAtEvent(e) {
       renderPartsList();
       renderInspector();
       refreshHighlights();
-      openFaceCaddy(e.clientX, e.clientY, sketchHit.sketch);
       return;
     }
     selectSketchFace(sketchHit.sketch);
     hideHuds();
     renderPartsList();
     renderInspector();
-    openFaceCaddy(e.clientX, e.clientY, sketchHit.sketch);
     if (statusHintEl) statusHintEl.textContent = 'Face selected. Use the tool menu, or right-click for Push/Pull and more.';
     return;
   }
@@ -10848,7 +11116,6 @@ function selectSubEntityAtEvent(e) {
       selectedFace = null;
       selectedFaces = [];
       selectedEdges = [edgeRec];
-      openEdgeCaddy(e.clientX, e.clientY, edgeRec);
     }
   } else if (sub.kind === 'face') {
     selectedVertex = null;
@@ -10882,14 +11149,12 @@ function selectSubEntityAtEvent(e) {
       selectedEdges = [];
       selectedFace = faceRec;
       selectedFaces = [faceRec];
-      openSolidFaceCaddy(e.clientX, e.clientY, faceRec);
     }
   }
 
   renderPartsList();
   renderInspector();
   refreshHighlights();
-  if (selectedVertex) openVertexCaddy(e.clientX, e.clientY, selectedVertex);
 }
 
 function openEdgeCaddy(clientX, clientY, edgeRec) {
@@ -11181,6 +11446,17 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
 
   if (window.ChipCADInteract && window.ChipCADInteract.handlePointerUp(e)) return;
 
+  if ((activeTool === 'select' || activeTool === 'move') && !moveState) {
+    const corner = pickSelectedBoxCorner(e);
+    if (corner && selectedPartId) {
+      if (activeTool !== 'move') setTool('move');
+      moveState = { partId: selectedPartId, basePt: corner.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: !!e.ctrlKey };
+      if (statusHintEl) statusHintEl.textContent = 'Move: Click destination, type distance + Enter, Arrow keys lock X/Y/Z, Ctrl = Copy.';
+      showToast('Point-to-Point Move from Box Corner');
+      return;
+    }
+  }
+
   if (await cc70HandleCanvasClickAway(e)) return;
   if (ppDrag) {
     if (ppDrag.sticky && Math.abs(ppDrag.deltaMm) >= 0.05) {
@@ -11368,7 +11644,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
           : 'Move: Click destination, type distance + Enter, Ctrl = Copy, then x5 for a row.';
         return;
       }
-      const snap = findSnap(e);
+      const corner = pickSelectedBoxCorner(e);
+      const snap = corner ? { pos: corner, partId: selectedPartId, kind: 'bbox_corner', label: 'Box Corner' } : findSnap(e);
       const picked = pickFaceAtEvent(e);
       const hoverSketch = pickDrawnSketchAtEvent(e) || pickSketchFaceAtEvent(e, 8)?.sketch || null;
       const pid = selectedPartId
@@ -11408,7 +11685,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
 
   if (activeTool === 'rotate') {
     if (!rotState) {
-      const snap = findSnap(e);
+      const snap = findRotatePivotSnap(e);
       const sketchHit = pickDrawnSketchAtEvent(e) || pickSketchFaceAtEvent(e, 8)?.sketch || null;
       const selectedSketches = (window.ChipCADSketchSelect && window.ChipCADSketchSelect.getSelection)
         ? window.ChipCADSketchSelect.getSelection().map((s) => drawnSketches.find((sk) => sk && sk.id === s.id)).filter(Boolean)
@@ -11416,6 +11693,11 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       const sketchTargets = selectedSketches.length ? selectedSketches : (sketchHit ? [sketchHit] : []);
       const pid = snap?.partId || pickFaceAtEvent(e)?.partId || selectedPartId;
       if ((!pid && !sketchTargets.length) || !snap) { showToast('Click a pivot point on a part or sketch'); return; }
+      const refIds = pid ? referenceMemberIds(pid) : null;
+      if (refIds && refIds.length && !(window.ChipCADReferenceEdit && window.ChipCADReferenceEdit.group)) {
+        hierGroupSel = new Set(refIds);
+        selectedPartId = refIds[0];
+      }
       const axis = sketchTargets.length
         ? asVec3(sketchTargets[0].normal || [0, 0, 1]).normalize()
         : (snap.faceHit?.face?.normal
@@ -12247,8 +12529,11 @@ function rebuildScene() {
     mesh.userData.partId = part.id;
     partsGroup.add(mesh);
 
-    let edgesObj = makeFeatureEdgeLines(part, m);
-    if (edgesObj) partsGroup.add(edgesObj);
+    let edgesObj = null;
+    if (!window.__chipcadDeferEdges) {
+      edgesObj = makeFeatureEdgeLines(part, m);
+      if (edgesObj) partsGroup.add(edgesObj);
+    }
 
     partMeshes.set(part.id, {
       mesh,
@@ -12263,13 +12548,38 @@ function rebuildScene() {
     }
   }
 
-  rebuildSnapCache();
+  if (window.__chipcadDeferEdges) scheduleDeferredSceneWork();
+  else rebuildSnapCache();
   refreshHighlights();
   if (typeof refreshV013SceneOverlays === 'function') refreshV013SceneOverlays();
   if (!hasFittedOnce && appState.parts.length > 0) {
     hasFittedOnce = true;
     snapView('home');
   }
+}
+
+function scheduleDeferredSceneWork() {
+  const parts = (appState && appState.parts) || [];
+  let i = 0;
+  const step = () => {
+    const slice = parts.slice(i, i + 4);
+    i += 4;
+    for (const part of slice) {
+      const entry = partMeshes.get(part.id);
+      if (!entry || entry.edges || !part.mesh) continue;
+      const edgesObj = makeFeatureEdgeLines(part, part.mesh);
+      if (edgesObj) {
+        partsGroup.add(edgesObj);
+        entry.edges = edgesObj;
+      }
+    }
+    if (i < parts.length) requestAnimationFrame(step);
+    else {
+      window.__chipcadDeferEdges = false;
+      try { rebuildSnapCache(); } catch (_) {}
+    }
+  };
+  requestAnimationFrame(step);
 }
 
 // ---- Sidebar UI (with Inline Rename!) ----
@@ -14149,7 +14459,14 @@ function renderInspector() {
   let cc125SummaryHtml = '';
   if (cc125Multi.length > 1) {
     const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-    cc125SummaryHtml = `<div class="cc125-multi-summary"><b>${cc125Multi.length} parts selected</b>${cc125Multi.map(p => esc(p.name)).join(', ')}<br><span style="opacity:.75">Shown together in the viewport and Parts tree. Shift/Ctrl + box adds to the selection.</span></div>`;
+    const refGroup = cc125Multi[0] && cc125Multi[0].reference_group;
+    const allSameRef = !!(refGroup && cc125Multi.every(p => p.is_reference && p.reference_group === refGroup));
+    if (allSameRef) {
+      const name = referencePartDisplayName(cc125Multi);
+      cc125SummaryHtml = `<div class="cc125-multi-summary cc125-ref-summary"><b>Reference Part · ${esc(name)} (${cc125Multi.length} subparts)</b><span class="cc-ref-badge">REF</span></div>`;
+    } else {
+      cc125SummaryHtml = `<div class="cc125-multi-summary"><b>${cc125Multi.length} parts selected</b>${cc125Multi.map(p => esc(p.name)).join(', ')}<br><span style="opacity:.75">Shown together in the viewport and Parts tree. Shift/Ctrl + box adds to the selection.</span></div>`;
+    }
   }
   if (part.base.kind === 'box' || part.base.kind === 'cylinder') {
     // CC-118: compact single-line size summary; the full dimension inputs live in a floating pop-out editor
@@ -14579,6 +14896,10 @@ async function apiCall(url, opts = {}) {
     }
     const res = await fetch(url, fetchOpts);
     const data = await res.json();
+    if (window.ChipCADMeshBin) {
+      if (data.state) await window.ChipCADMeshBin.hydrateStateFromScene(data.state);
+      else if (data.parts) await window.ChipCADMeshBin.hydrateStateFromScene(data);
+    }
     if (!res.ok) {
       showToast(data.error || `Error ${res.status}`, true);
       return null;
@@ -14596,6 +14917,7 @@ async function apiCall(url, opts = {}) {
 }
 
 function applyState(state, focusPartId = null) {
+  if (window.ChipCADMeshBin) window.ChipCADMeshBin.hydrateState(state);
   if (window.ChipCADHistory) window.ChipCADHistory.clearRollback(false);
   const prevDimParts = snapshotPartsForDims();
   appState = state;
@@ -15087,6 +15409,14 @@ async function importCadFile(file) {
         if (res) count++;
       }
       if (count) {
+        const ids = (appState && appState.parts || []).slice(-count).map(p => p.id);
+        if (ids.length > 1) {
+          try {
+            const grouped = await fetch('/api/parts/group-import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, name: stem }) });
+            const gst = await grouped.json();
+            if (grouped.ok) applyState(gst);
+          } catch (_) {}
+        }
         const unitNote = parsed.unit !== 'millimeter' ? ` (${parsed.unit} converted to mm)` : '';
         showToast(`Imported ${count} part(s) from ${file.name}${unitNote}`);
         fitView();
@@ -15451,7 +15781,27 @@ window.addEventListener('keydown', (e) => {
   }
 }, true);
 
+function chipcadNativeTextUndoTarget(el) {
+  if (!el) return false;
+  const tag = (el.tagName || '').toUpperCase();
+  if (tag === 'TEXTAREA' || el.isContentEditable) return true;
+  if (tag !== 'INPUT') return false;
+  const type = (el.type || 'text').toLowerCase();
+  if (type === 'search' || type === 'password') return true;
+  const key = `${el.id || ''} ${el.className || ''} ${el.getAttribute('placeholder') || ''}`;
+  return /rename|search|save-name|open-path|open-dir|fx-name|fx-expr|fx-new|part-rename/i.test(key);
+}
+
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
+    if (!chipcadNativeTextUndoTarget(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key.toLowerCase() === 'y' || e.shiftKey) apiCall('/api/redo', { method: 'POST' });
+      else apiCall('/api/undo', { method: 'POST' });
+      return;
+    }
+  }
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
 
   const vcbActive = drawState || activeSketch || (activeTool === 'push_pull' && selectedFace) || moveState || activeTool === 'move' || lastMoveCopy || (rotState && rotState.phase === 'angle') || (tapeState && tapeState.kind === 'guide') || (activeTool === 'tape' && !tapeState && lastPlacedGuide) || (typeof isV013VcbActive === 'function' && isV013VcbActive());
@@ -15553,10 +15903,17 @@ document.addEventListener('keydown', (e) => {
     }
     selectedFace = null;
     selectedSketch = null;
+    selectedPartId = null;
+    hierGroupSel = new Set();
+    selectedFaces = [];
+    selectedEdges = [];
+    selectedVertex = null;
     clearActiveSketch();
     cancelActiveToolOp();
     hideHuds();
     hideRectHintBar();
+    renderPartsList();
+    renderInspector();
     refreshHighlights();
     setTool('select');
   } else if (window.ChipCADHotkeys) {
@@ -19622,11 +19979,19 @@ async function liveRebuildEditedSketch() {
 window.ChipCAD = {
   applyState: (st) => applyState(st),
   applyPartsDelta: (data) => applyPartsDelta(data),
+  applyTransformDelta: (data) => applyTransformDelta(data),
+  referencePartTitle: (parts) => referencePartTitle(parts),
   getActiveTool: () => activeTool,
   setTool: (tool) => setTool(tool),
   getAppState: () => appState,
   getSelectedPartId: () => selectedPartId,
   selectedMovePartIds: (id) => selectedMovePartIds(id),
+  commitRotateAngle: async (angleDeg, pivot, axis, partId) => {
+    rotState = { phase: 'angle', partId: partId || selectedPartId, sketchSnaps: null, pivot: asVec3(pivot), axis: asVec3(axis).normalize(), refArm: null, angleDeg };
+    await commitRotate(angleDeg);
+  },
+  findRotatePivotSnap: (e) => findRotatePivotSnap(e),
+  selectionWorldBox: (id) => selectionWorldBox(id),
   findSnap: (e, opts) => findSnap(e, opts),
   pickFaceAtEvent: (e) => pickFaceAtEvent(e),
   parseLenMm: (s) => parseLenMm(s),
@@ -20148,7 +20513,8 @@ ensureInferenceEngine();
 initPaintBucketUi();
 syncPrefsUi();
 setTool('select'); // v0.1.5a: clean slate starts in Select (SketchUp default)
-apiCall('/api/state');
+window.__chipcadDeferEdges = true;
+apiCall('/api/state?binary=1');
 
 // ============================================================================
 // ChipCAD v0.1.28 — File menu, Default Projects Folder (Documents/ChipCAD),
@@ -20275,6 +20641,7 @@ const ChipCADFiles = (() => {
         else if (a === 'open') openProjectPicker();
         else if (a === 'save') saveProject(false);
         else if (a === 'saveas') saveProject(true);
+        else if (a === 'savenewver') { window.__chipcadSaveNewVersion = true; saveProject(false); }
         else if (a === 'sheet') window.ChipCADSheets?.openDrawingSheet?.();
         else if (a === 'labels') window.ChipCADLabels?.openLabelsModal?.();
         else if (a === 'sharelan') window.ChipCADSheets?.openShareLan?.();
@@ -20342,8 +20709,8 @@ const ChipCADFiles = (() => {
     const list = (r.ok && r.data.projects) || [];
     const rows = list.length ? `<div class="cc-proj-grid">${list.map((p) => `
       <button type="button" class="cc-proj-card cc-proj-row${(p.filename === currentFile || (currentPath && !isAbsPath(currentFile || '') && p.filename === baseName(currentPath))) ? ' current' : ''}" data-filename="${escHtml(p.filename)}" data-path="${escHtml(p.path || '')}" title="Open ${escHtml(p.filename)}">
-        ${p.thumbnail ? `<img class="cc-proj-thumb" alt="" src="${escHtml(p.thumbnail)}" />` : `<span class="cc-proj-thumb cc-proj-thumb-fallback">${escHtml((p.name || 'Part').slice(0, 1))}</span>`}
-        <span class="cc-proj-main"><span class="cc-proj-name">${escHtml(p.name)}</span><span class="cc-proj-file">${escHtml(p.filename)}</span></span>
+        ${(p.thumb_url || p.thumbnail) ? `<img class="cc-proj-thumb" alt="" src="${escHtml(p.thumb_url || p.thumbnail)}" />` : `<span class="cc-proj-thumb cc-proj-thumb-fallback">${escHtml((p.name || 'Part').slice(0, 1))}</span>`}
+        <span class="cc-proj-main"><span class="cc-proj-name">${escHtml(p.name)}${p.version_badge ? ` <em class="cc-ver-badge">${escHtml(p.version_badge)}</em>` : ''}</span><span class="cc-proj-file">${escHtml(p.filename)}</span></span>
         <span class="cc-proj-meta"><span>${escHtml(fmtWhen(p.modified_ms))}</span><span>${p.parts} part${p.parts === 1 ? '' : 's'}</span></span>
       </button>`).join('')}</div>`
       : '<div class="cc-proj-empty">No saved projects in this folder yet.<br>Use <b>Save</b> (Ctrl+S) to save the current project here.</div>';
@@ -20439,6 +20806,8 @@ const ChipCADFiles = (() => {
     const body = {};
     if (name) body.name = name;
     if (overwrite) body.overwrite = true;
+    if (window.__chipcadSaveNewVersion) body.new_version = true;
+    window.__chipcadSaveNewVersion = false;
     return jfetch('/api/projects/save', { method: 'POST', body });
   }
 
