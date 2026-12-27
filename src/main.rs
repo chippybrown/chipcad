@@ -21,6 +21,7 @@ mod labels_js;
 mod history;
 mod updater;
 mod ref_images;
+mod library;
 
 use std::env;
 use std::fs;
@@ -480,6 +481,28 @@ struct TransformReq {
 }
 
 #[derive(Deserialize)]
+struct TransformBatchReq {
+    ids: Vec<String>,
+    #[serde(default)]
+    dx: f64,
+    #[serde(default)]
+    dy: f64,
+    #[serde(default)]
+    dz: f64,
+    rotate: Option<RotateReq>,
+    #[serde(default)]
+    copy: bool,
+}
+
+#[derive(Deserialize)]
+struct ReferenceReq {
+    ids: Vec<String>,
+    is_reference: bool,
+    #[serde(default)]
+    reference_source: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct PatchStepReq {
     distance: Option<f64>,
     radius: Option<f64>,
@@ -856,6 +879,9 @@ fn handle_request(
         return resp;
     }
     if let Some(resp) = samples::handle(req, &method, path, query, web_dir, state) {
+        return resp;
+    }
+    if let Some(resp) = library::handle(req, &method, path, state) {
         return resp;
     }
 
@@ -1934,6 +1960,50 @@ fn handle_request(
             let rest = &p["/api/parts/".len()..];
             let segs: Vec<&str> = rest.split('/').collect();
             match (m, segs.as_slice()) {
+                (Method::Post, ["transform-batch"]) => {
+                    let body: TransformBatchReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let rot = body.rotate.map(|r| RotateSpec {
+                        pivot: r.pivot,
+                        axis: r.axis,
+                        angle_deg: r.angle_deg,
+                    });
+                    let mut st = state.lock().unwrap();
+                    match st.transform_batch(&body.ids, body.dx, body.dy, body.dz, rot, body.copy) {
+                        Ok(ids) => {
+                            let dto = st.state_dto_for_parts(&ids);
+                            json_ok(&serde_json::json!({
+                                "ids": ids,
+                                "can_undo": dto.can_undo,
+                                "can_redo": dto.can_redo,
+                                "parts_delta": dto.parts,
+                                "history": dto.history,
+                            }))
+                        }
+                        Err(e) => json_err(400, e),
+                    }
+                }
+                (Method::Post, ["reference"]) => {
+                    let body: ReferenceReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    match st.set_reference(&body.ids, body.is_reference, body.reference_source) {
+                        Ok(()) => {
+                            let dto = st.state_dto_for_parts(&body.ids);
+                            json_ok(&serde_json::json!({
+                                "can_undo": dto.can_undo,
+                                "can_redo": dto.can_redo,
+                                "parts_delta": dto.parts,
+                                "history": dto.history,
+                            }))
+                        }
+                        Err(e) => json_err(400, e),
+                    }
+                }
                 (Method::Post, [part_id, "convert-solid"]) => {
                     let mut st = state.lock().unwrap();
                     match st.convert_part_to_solid(part_id) {

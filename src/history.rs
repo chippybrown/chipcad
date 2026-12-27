@@ -562,6 +562,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: crate::model::PartBase::Mesh {
                 positions: vec![0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0],
                 normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],

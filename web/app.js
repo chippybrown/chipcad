@@ -10,7 +10,7 @@ import {
 import { pickNiceStepMm, snapToStep } from '/wheel-step.js';
 import { inferSketchConstraints, constraintStatus, renderConstraintGlyphs } from '/sketch-constraints.js';
 import { createHudDims } from '/hud-dims.js?v=0.1.46';
-import { resolvePushPullCommitMm, pushPullCommitReady } from '/push-pull-commit.js?v=0.1.57-pp';
+import { resolvePushPullCommitMm, pushPullCommitReady } from '/push-pull-commit.js?v=0.1.58';
 let v014Ctrl = null;
 let lastFacePickV014 = null;
 import { OrbitControls } from '/vendor/OrbitControls.js';
@@ -7945,11 +7945,7 @@ function updateMoveFromEvent(e) {
   void copyTag;
   setDragReadout(null);
   clearLiveDrawDims();
-  const moveDir = delta.lengthSq() > 1e-8 ? delta.clone().normalize() : new THREE.Vector3(1, 0, 0);
-  const moveOff = defaultPerpOffset(moveDir, 12);
-  if (delta.length() > 0.2) drawLiveDim(moveState.basePt, moveState.basePt.clone().add(delta), moveOff);
-  const mAt = liveDimAnchor(moveState.basePt, moveState.basePt.clone().add(delta), moveOff);
-  if (typeof hudDims !== 'undefined' && hudDims) hudDims.show('move', [{ id: 'distance', label: 'Distance', text: fmtLen(delta.length()), value: delta.length(), x: mAt.x, y: mAt.y }], mAt.x, mAt.y);
+  if (window.ChipCADMove0158) window.ChipCADMove0158.showDistance(delta.length());
 }
 
 let moveState = null;
@@ -8012,8 +8008,66 @@ function selectedSubtreePartIds(partId) {
   return [...ids];
 }
 
+function referenceMemberIds(partId) {
+  const part = appState?.parts?.find(p => p.id === partId);
+  if (!part || !part.is_reference) return null;
+  const group = part.reference_group;
+  if (!group) return [partId];
+  return (appState.parts || []).filter(p => p.is_reference && p.reference_group === group).map(p => p.id);
+}
+
 function selectedMovePartIds(partId) {
-  return selectedSubtreePartIds(partId);
+  const ids = new Set(selectedSubtreePartIds(partId));
+  for (const id of [...ids]) {
+    const members = referenceMemberIds(id);
+    if (members) for (const m of members) ids.add(m);
+  }
+  return [...ids];
+}
+
+function referenceEditAllows(partId) {
+  const part = appState?.parts?.find(p => p.id === partId);
+  if (!part || !part.is_reference) return true;
+  return window.ChipCADReferenceEdit && window.ChipCADReferenceEdit.group === part.reference_group;
+}
+
+function applyPartsDelta(data) {
+  if (!data || !Array.isArray(data.parts_delta)) return false;
+  const base = appState && Array.isArray(appState.parts) ? appState : { parts: [] };
+  const parts = base.parts.slice();
+  for (const updated of data.parts_delta) {
+    const i = parts.findIndex(p => p.id === updated.id);
+    if (i >= 0) parts[i] = updated;
+    else parts.push(updated);
+  }
+  appState = Object.assign({}, base, {
+    parts,
+    can_undo: typeof data.can_undo === 'boolean' ? data.can_undo : base.can_undo,
+    can_redo: typeof data.can_redo === 'boolean' ? data.can_redo : base.can_redo,
+  });
+  if (Array.isArray(data.history)) appState.history = data.history;
+  if (partMeshes.size > 0) {
+    for (const updated of data.parts_delta) {
+      if (updated.mesh && updated.mesh.positions && updated.mesh.positions.length) isoMeshCache.set(updated.id, updated.mesh);
+      const oldEntry = partMeshes.get(updated.id);
+      if (oldEntry) {
+        for (const obj of [oldEntry.mesh, oldEntry.edges]) {
+          if (!obj) continue;
+          partsGroup.remove(obj);
+          obj.traverse?.(o => { o.geometry?.dispose(); o.material?.dispose(); });
+        }
+        partMeshes.delete(updated.id);
+      }
+      if (partShown(updated) || isoIsContext(updated.id)) cc153CreatePartMesh(updated);
+    }
+    renderPartsList();
+    renderInspector();
+    updateDimensionOverlays();
+    cc153ScheduleSnapCacheRefresh();
+    return true;
+  }
+  applyState(appState);
+  return true;
 }
 
 function resetMovePreview() {
@@ -8107,11 +8161,16 @@ async function applyLastMoveArray(arr) {
     rebuildSnapCache();
     await commitClientScene('copy', 'Sketch array');
   } else {
+    const ids = selectedMovePartIds(lastMoveCopy.partId);
     for (let i = 1; i < offsets.length; i++) {
-      await apiCall(`/api/parts/${lastMoveCopy.partId}/transform`, {
+      const res = await fetch('/api/parts/transform-batch', {
         method: 'POST',
-        body: { dx: offsets[i][0], dy: offsets[i][1], dz: offsets[i][2], copy: true },
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, dx: offsets[i][0], dy: offsets[i][1], dz: offsets[i][2], copy: true }),
       });
+      const data = await res.json();
+      if (!res.ok) { showToast(data.error || 'Array copy failed', true); return; }
+      applyPartsDelta(data);
     }
   }
   showToast((arr.kind === 'internal' ? 'Internal' : 'External') + ' array ' + arr.count);
@@ -8165,23 +8224,24 @@ async function commitMove(delta) {
     return;
   }
   const moveIds = selectedMovePartIds(st.partId);
-  let res = null;
-  for (const id of moveIds) {
-    res = await apiCall(`/api/parts/${id}/transform`, {
-      method: 'POST',
-      body: { dx: delta.x, dy: delta.y, dz: delta.z, copy: st.copy },
-    });
+  const body = { ids: moveIds, dx: delta.x, dy: delta.y, dz: delta.z, copy: !!st.copy };
+  if (st.rot) body.rotate = st.rot;
+  const res = await fetch('/api/parts/transform-batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { showToast(data.error || 'Move failed', true); return; }
+  applyPartsDelta(data);
+  if (st.copy && v014Ctrl) {
+    v014Ctrl.recordMoveCopy({ partId: st.partId, dx: delta.x, dy: delta.y, dz: delta.z });
   }
-  if (res) {
-    if (st.copy && v014Ctrl) {
-      v014Ctrl.recordMoveCopy({ partId: res.id || st.partId, dx: delta.x, dy: delta.y, dz: delta.z });
-    }
-    if (st.copy) lastMoveCopy = { partId: st.partId, dx: delta.x, dy: delta.y, dz: delta.z };
-    const snapNote = st.alignLabel ? (' · ' + st.alignLabel) : '';
-    showToast(`${st.copy ? 'Copied' : 'Moved'} ${fmtLenUnit(delta.length())}${snapNote}`);
-    if (!st.copy) {
-      for (const id of moveIds) await propagateUpToLinks(id, null);
-    }
+  if (st.copy) lastMoveCopy = { partId: st.partId, dx: delta.x, dy: delta.y, dz: delta.z };
+  const snapNote = st.alignLabel ? (' · ' + st.alignLabel) : '';
+  showToast(`${st.copy ? 'Copied' : 'Moved'} ${fmtLenUnit(delta.length())}${snapNote}`);
+  if (!st.copy) {
+    for (const id of moveIds) await propagateUpToLinks(id, null);
   }
 }
 
@@ -10734,6 +10794,16 @@ function selectSubEntityAtEvent(e) {
   lastSelectClick = { time: now, x: e.clientX, y: e.clientY, count: clickCount, partId: sub.partId, faceIndex: sub.faceIndex ?? null, edgeKey: sub.edgeKey ?? null };
 
   selectedPartId = sub.partId;
+  const refIds = referenceMemberIds(sub.partId);
+  if (refIds && refIds.length && !(window.ChipCADReferenceEdit && window.ChipCADReferenceEdit.group)) {
+    hierGroupSel = new Set(refIds);
+    selectedPartId = refIds[0];
+    if (clickCount === 2) {
+      const part = appState?.parts?.find(p => p.id === sub.partId);
+      window.ChipCADReferenceEdit = { group: part && part.reference_group };
+      showToast('Editing Reference Part — use Done to return');
+    }
+  }
   hideHuds();
 
   if (sub.kind === 'vertex' && clickCount < 3) {
@@ -11520,8 +11590,12 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   }
 
   if (activeTool === 'push_pull') {
-    const sketchHit = pickSketchFaceAtEvent(e, 8);
     const solidHit = pickFaceAtEvent(e);
+    if (solidHit && !referenceEditAllows(solidHit.partId)) {
+      showToast('Reference Part — right-click or double-click to edit');
+      return;
+    }
+    const sketchHit = pickSketchFaceAtEvent(e, 8);
     const sketchCloser = sketchHit && (!solidHit || camera.position.distanceTo(sketchHit.point) <= camera.position.distanceTo(solidHit.point) + 0.4);
     if (sketchCloser) {
       startPushPullOnSketch(sketchHit.sketch);
@@ -11542,6 +11616,11 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
 
   clearActiveSketch();
   selectedPartId = hit.partId;
+  const refIds = referenceMemberIds(hit.partId);
+  if (refIds && refIds.length) {
+    hierGroupSel = new Set(refIds);
+    selectedPartId = refIds[0];
+  }
   renderPartsList();
   renderInspector();
 
@@ -19542,6 +19621,23 @@ async function liveRebuildEditedSketch() {
 
 window.ChipCAD = {
   applyState: (st) => applyState(st),
+  applyPartsDelta: (data) => applyPartsDelta(data),
+  getActiveTool: () => activeTool,
+  setTool: (tool) => setTool(tool),
+  getAppState: () => appState,
+  getSelectedPartId: () => selectedPartId,
+  selectedMovePartIds: (id) => selectedMovePartIds(id),
+  findSnap: (e, opts) => findSnap(e, opts),
+  pickFaceAtEvent: (e) => pickFaceAtEvent(e),
+  parseLenMm: (s) => parseLenMm(s),
+  showToast: (msg, err) => showToast(msg, err),
+  commitMoveDelta: async (delta, opts) => {
+    const pid = selectedPartId || (hierGroupSel && [...hierGroupSel][0]);
+    if (!pid) { showToast('Select a Part to move', true); return; }
+    moveState = { partId: pid, basePt: new THREE.Vector3(), curDelta: delta.clone(), axisLock: null, copy: !!(opts && opts.copy), rot: opts && opts.rot };
+    await commitMove(delta);
+  },
+  referenceEditAllows: (id) => referenceEditAllows(id),
   reloadPlacedDims: () => { if (Array.isArray(appState?.scene_meta?.placedDims)) hydratePlacedDims(appState.scene_meta.placedDims); },
   refreshDimensions: () => { try { refreshPlacedDimAnchors(); updateDimensionOverlays(); } catch (_) {} },
   getPlacedDims: () => placedDims.map(d => ({ id: d.id, paramName: d.paramName || null, partId: d.partId, sketchId: d.sketchId || null, mode: dimModeOf(d), p1: [d.p1.x, d.p1.y, d.p1.z], p2: [d.p2.x, d.p2.y, d.p2.z] })),

@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "chipcad"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "base64 0.22.1",
  "earcutr",

@@ -535,6 +535,13 @@ pub struct Part {
     #[serde(default)]
     pub material: Option<String>,
     pub history_enabled: bool,
+    /// Lightweight imported hardware. Clicking a Subpart selects the whole Reference Part.
+    #[serde(default)]
+    pub is_reference: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_group: Option<String>,
     pub base: PartBase,
     #[serde(default)]
     pub steps: Vec<PartOp>,
@@ -839,6 +846,12 @@ pub struct PartStateDto {
     pub color: String,
     pub material: Option<String>,
     pub history_enabled: bool,
+    #[serde(default)]
+    pub is_reference: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_group: Option<String>,
     pub base: PartBaseSummary,
     pub steps: Vec<PartOp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -906,6 +919,9 @@ impl AppState {
             color: PALETTE[0].into(),
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Box {
                 width: 100.0,
                 depth: 60.0,
@@ -1052,6 +1068,9 @@ impl AppState {
                     color: p.color.clone(),
                     material: p.material.clone(),
                     history_enabled: p.history_enabled,
+                    is_reference: p.is_reference,
+                    reference_source: p.reference_source.clone(),
+                    reference_group: p.reference_group.clone(),
                     base: p.base.summary(),
                     steps: p.steps.clone(),
                     replica_group: p.replica_group.clone(),
@@ -1075,6 +1094,9 @@ impl AppState {
                     color: p.color.clone(),
                     material: p.material.clone(),
                     history_enabled: p.history_enabled,
+                    is_reference: p.is_reference,
+                    reference_source: p.reference_source.clone(),
+                    reference_group: p.reference_group.clone(),
                     base: p.base.summary(),
                     steps: p.steps.clone(),
                     replica_group: p.replica_group.clone(),
@@ -1098,6 +1120,9 @@ impl AppState {
                     color: p.color.clone(),
                     material: p.material.clone(),
                     history_enabled: p.history_enabled,
+                    is_reference: p.is_reference,
+                    reference_source: p.reference_source.clone(),
+                    reference_group: p.reference_group.clone(),
                     base: p.base.summary(),
                     steps: p.steps.clone(),
                     replica_group: p.replica_group.clone(),
@@ -1143,6 +1168,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Box { width, depth, height, origin },
             steps: Vec::new(),
             replica_group: None,
@@ -1171,6 +1199,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Cylinder { diameter, height, origin },
             steps: Vec::new(),
             replica_group: None,
@@ -1224,6 +1255,9 @@ impl AppState {
                 color,
                 material: None,
                 history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
                 base: PartBase::ImportedStep {
                     step_data: std::sync::Arc::clone(&shared_step),
                     body_index,
@@ -1279,6 +1313,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Mesh {
                 positions: ev.mesh.positions.clone(),
                 normals: ev.mesh.normals.clone(),
@@ -1364,6 +1401,57 @@ impl AppState {
             self.transform_part_inner(id, dx, dy, dz, rotate.clone(), false)?;
         }
         self.undo_stack.truncate(keep);
+        Ok(())
+    }
+
+    /// Move or copy many parts under one undo entry. Returns the ids that changed,
+    /// including newly created copies.
+    pub fn transform_batch(
+        &mut self,
+        ids: &[String],
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        rotate: Option<RotateSpec>,
+        copy: bool,
+    ) -> Result<Vec<String>, String> {
+        if ids.is_empty() {
+            return Err("No parts to transform".into());
+        }
+        self.push_undo();
+        let keep = self.undo_stack.len();
+        let mut changed = Vec::new();
+        for id in ids {
+            let target = self.transform_part(id, dx, dy, dz, rotate.clone(), copy)?;
+            changed.push(id.clone());
+            if copy && target != *id {
+                changed.push(target);
+            }
+        }
+        self.undo_stack.truncate(keep);
+        changed.sort();
+        changed.dedup();
+        Ok(changed)
+    }
+
+    pub fn set_reference(&mut self, ids: &[String], is_reference: bool, source: Option<String>) -> Result<(), String> {
+        if ids.is_empty() {
+            return Err("No parts to mark".into());
+        }
+        self.push_undo();
+        let group = if is_reference { Some(self.project.alloc_id("ref")) } else { None };
+        for id in ids {
+            let Some(part) = self.project.parts.iter_mut().find(|p| p.id == *id) else {
+                return Err(format!("Part not found: {id}"));
+            };
+            part.is_reference = is_reference;
+            part.reference_group = group.clone();
+            if is_reference {
+                if let Some(src) = source.clone() {
+                    part.reference_source = Some(src);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1864,6 +1952,9 @@ impl AppState {
                     color,
                     material: None,
                     history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
                     base,
                     steps: Vec::new(),
                     replica_group: None,
@@ -2425,6 +2516,9 @@ impl AppState {
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Sweep {
                 shape,
                 plane_origin,
@@ -4910,6 +5004,35 @@ mod tests {
         assert!(proj.scene_meta.as_ref().unwrap().get("layers").is_none());
         let round = serde_json::to_value(&proj).unwrap();
         assert!(round.get("scene_meta").is_some());
+    }
+
+    #[test]
+    fn transform_batch_moves_parts_under_one_undo() {
+        let mut st = AppState::new_with_starter_box();
+        let id = st.project.parts[0].id.clone();
+        let before = st.undo_stack.len();
+        let changed = st.transform_batch(&[id.clone()], 10.0, 0.0, 0.0, None, false).unwrap();
+        assert!(changed.contains(&id));
+        assert_eq!(st.undo_stack.len(), before + 1);
+        let part = st.project.parts.iter().find(|p| p.id == id).unwrap();
+        let moved = part.steps.iter().any(|op| matches!(op, PartOp::Transform { dx, .. } if (*dx - 10.0).abs() < 1e-6));
+        assert!(moved, "batch move should record a 10 mm transform");
+    }
+
+    #[test]
+    fn reference_flag_defaults_off_on_legacy_part() {
+        let json = r##"{
+            "id": "part_1",
+            "name": "Clamp",
+            "visible": true,
+            "color": "#cccccc",
+            "history_enabled": true,
+            "base": { "kind": "box", "width": 10.0, "depth": 10.0, "height": 10.0, "origin": [0.0, 0.0, 0.0] },
+            "steps": []
+        }"##;
+        let part: Part = serde_json::from_str(json).expect("legacy part");
+        assert!(!part.is_reference);
+        assert!(part.reference_source.is_none());
     }
 
     #[test]

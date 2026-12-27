@@ -375,6 +375,9 @@ fn insert_skp_result(state: &mut AppState, res: skp::SkpImportResult, filename: 
             color,
             material: None,
             history_enabled: true,
+            is_reference: false,
+            reference_source: None,
+            reference_group: None,
             base: PartBase::Mesh {
                 positions: part.mesh.positions.clone(),
                 normals: part.mesh.normals.clone(),
