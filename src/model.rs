@@ -128,7 +128,7 @@ pub enum PartBase {
         path: Vec<PathSegDto>,
     },
     ImportedStep {
-        step_data: String,
+        step_data: std::sync::Arc<str>,
         #[serde(default)]
         body_index: usize,
         #[serde(default)]
@@ -966,7 +966,28 @@ impl AppState {
             };
             tmp.apply_op(part_id, op)?;
         }
-        Ok(tmp.state_dto())
+        Ok(tmp.state_dto_for_parts(&[part_id.to_string()]))
+    }
+
+    /// State payload containing only the requested parts. Push/Pull preview and
+    /// commit use this so a multi-body import does not resend every other mesh.
+    pub fn state_dto_for_parts(&self, ids: &[String]) -> StateDto {
+        self.state_dto_filtered(Some(ids))
+    }
+
+    /// The edited part, plus linked replicas that apply_op may have rewritten.
+    pub fn push_pull_changed_ids(&self, part_id: &str) -> Vec<String> {
+        let mut ids = vec![part_id.to_string()];
+        if let Some(part) = self.project.parts.iter().find(|p| p.id == part_id) {
+            if let Some(gid) = part.replica_group.as_ref() {
+                for other in &self.project.parts {
+                    if other.id != part_id && other.replica_group.as_ref() == Some(gid) {
+                        ids.push(other.id.clone());
+                    }
+                }
+            }
+        }
+        ids
     }
 
     pub fn rebuild_all(&mut self) {
@@ -1014,10 +1035,15 @@ impl AppState {
     }
 
     pub fn state_dto(&self) -> StateDto {
+        self.state_dto_filtered(None)
+    }
+
+    fn state_dto_filtered(&self, ids: Option<&[String]>) -> StateDto {
         let parts = self
             .project
             .parts
             .iter()
+            .filter(|p| ids.map(|ids| ids.iter().any(|id| id == &p.id)).unwrap_or(true))
             .map(|p| match self.cache.get(&p.id) {
                 Some(Ok(ev)) => PartStateDto {
                     id: p.id.clone(),
@@ -1186,6 +1212,7 @@ impl AppState {
         group_multi: bool,
     ) -> Result<Vec<String>, String> {
         self.push_undo();
+        let shared_step: std::sync::Arc<str> = std::sync::Arc::from(step_text);
         let mut ids = Vec::with_capacity(prepared.len());
         for (name, body_index, ev) in prepared {
             let id = self.project.alloc_id("part");
@@ -1198,7 +1225,7 @@ impl AppState {
                 material: None,
                 history_enabled: true,
                 base: PartBase::ImportedStep {
-                    step_data: step_text.to_string(),
+                    step_data: std::sync::Arc::clone(&shared_step),
                     body_index,
                     source_name: filename.to_string(),
                 },
@@ -1206,6 +1233,9 @@ impl AppState {
                 replica_group: None,
                 replica_pose: None,
             });
+            if let Some(body) = ev.body.as_ref() {
+                remember_imported_step_body(step_text, body_index, body);
+            }
             self.cache.insert(id.clone(), Ok(ev));
             ids.push(id.clone());
             self.record_history("import_step", "import", format!("Import {filename}"), serde_json::json!({ "filename": filename, "body_index": body_index }), Some(id), None, None);
@@ -1580,8 +1610,27 @@ impl AppState {
             }
 
             let before_bbox = self.cache.get(part_id).and_then(|r| r.as_ref().ok()).map(|ev| (ev.bbox_min, ev.bbox_max));
+            let incremental_body = if !matches!(self.project.parts[idx].base, PartBase::Mesh { .. })
+                && !matches!(op, PartOp::Artwork { .. })
+            {
+                self.cache.get(part_id).and_then(|r| r.as_ref().ok()).and_then(|ev| ev.body.clone())
+            } else {
+                None
+            };
             self.project.parts[idx].steps.push(op.clone());
-            if let Err(e) = self.rebuild_part(part_id) {
+            let apply_res = if let Some(cur_body) = incremental_body {
+                match apply_single_op(&cur_body, &op).and_then(tessellate_body) {
+                    Ok(mut ev) => {
+                        crate::artwork::apply_artwork_ops(&mut ev, &self.project.parts[idx].steps);
+                        self.cache.insert(part_id.to_string(), Ok(ev));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                self.rebuild_part(part_id)
+            };
+            if let Err(e) = apply_res {
                 self.undo().ok();
                 return Err(e);
             }
@@ -1637,7 +1686,7 @@ impl AppState {
             let step_data = io::export_step(&[&next_body], &name)?;
             let ev = tessellate_body(next_body)?;
             self.project.parts[idx].base = PartBase::ImportedStep {
-                step_data,
+                step_data: step_data.into(),
                 body_index: 0,
                 source_name: "Direct Solid".into(),
             };
@@ -2110,7 +2159,7 @@ impl AppState {
                 let step_data = io::export_step(&[&next_body], &name)?;
                 let ev = tessellate_body(next_body)?;
                 self.project.parts[target_idx].base = PartBase::ImportedStep {
-                    step_data,
+                    step_data: step_data.into(),
                     body_index: 0,
                     source_name: "Direct Solid".into(),
                 };
@@ -2305,7 +2354,7 @@ impl AppState {
             let step_data = io::export_step(&[&current_body], &name)?;
             self.project.parts[idx].history_enabled = false;
             self.project.parts[idx].base = PartBase::ImportedStep {
-                step_data,
+                step_data: step_data.into(),
                 body_index: 0,
                 source_name: "Frozen Solid".into(),
             };
@@ -3148,6 +3197,51 @@ fn build_sweep_body(
     sweep(&plane, &region, &spans).map_err(|e| format!("Follow Me / Sweep failed: {e:?}"))
 }
 
+
+/// Imported STEP files are stored in full on every body of a multi-body import.
+/// Re-parsing that file on every rebuild made Push/Pull re-read all bodies.
+/// Cache each imported base body after the first parse (or after import).
+fn imported_base_cache() -> &'static std::sync::Mutex<HashMap<(u64, usize, usize), Body>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, usize, usize), Body>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn imported_step_key(step_data: &str) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    step_data.hash(&mut hasher);
+    (hasher.finish(), step_data.len())
+}
+
+pub(crate) fn remember_imported_step_body(step_data: &str, body_index: usize, body: &Body) {
+    let (hash, len) = imported_step_key(step_data);
+    let mut cache = imported_base_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.entry((hash, len, body_index)).or_insert_with(|| body.clone());
+}
+
+fn imported_step_body(step_data: &str, body_index: usize) -> Result<Body, String> {
+    let (hash, len) = imported_step_key(step_data);
+    {
+        let cache = imported_base_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(body) = cache.get(&(hash, len, body_index)) {
+            return Ok(body.clone());
+        }
+    }
+    let imported = solidcraft_kernel::step_import(step_data)
+        .map_err(|e| format!("STEP reload failed: {e:?}"))?;
+    let mut found = None;
+    {
+        let mut cache = imported_base_cache().lock().unwrap_or_else(|e| e.into_inner());
+        for (i, ib) in imported.bodies.into_iter().enumerate() {
+            if i == body_index {
+                found = Some(ib.body.clone());
+            }
+            cache.entry((hash, len, i)).or_insert(ib.body);
+        }
+    }
+    found.ok_or_else(|| format!("STEP body index {body_index} missing"))
+}
+
 fn build_base(base: &PartBase) -> Result<Body, String> {
     match base {
         PartBase::Box { width, depth, height, origin } => {
@@ -3182,16 +3276,7 @@ fn build_base(base: &PartBase) -> Result<Body, String> {
             normal,
             path,
         } => build_sweep_body(shape, *plane_origin, *u_axis, *v_axis, *normal, path),
-        PartBase::ImportedStep { step_data, body_index, .. } => {
-            let imported = solidcraft_kernel::step_import(step_data)
-                .map_err(|e| format!("STEP reload failed: {e:?}"))?;
-            imported
-                .bodies
-                .into_iter()
-                .nth(*body_index)
-                .map(|ib| ib.body)
-                .ok_or_else(|| format!("STEP body index {body_index} missing"))
-        }
+        PartBase::ImportedStep { step_data, body_index, .. } => imported_step_body(step_data, *body_index),
         PartBase::Revolve {
             shape,
             plane_origin,

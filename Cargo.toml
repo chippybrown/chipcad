@@ -10,7 +10,7 @@ solidcraft-kernel = { git = "https://github.com/tangency-labs/solidcraft", rev =
 solidcraft-sketch = { git = "https://github.com/tangency-labs/solidcraft", rev = "e9b7d4e95d5f8b7b14340bd4392707bfa109b595" }
 solidcraft-geom   = { git = "https://github.com/tangency-labs/solidcraft", rev = "e9b7d4e95d5f8b7b14340bd4392707bfa109b595" }
 solidcraft-io     = { git = "https://github.com/tangency-labs/solidcraft", rev = "e9b7d4e95d5f8b7b14340bd4392707bfa109b595", default-features = false, features = ["solidcore"] }
-serde             = { version = "1", features = ["derive"] }
+serde             = { version = "1", features = ["derive", "rc"] }
 serde_json        = "1"
 flate2            = "1.1"
 base64            = "0.22"

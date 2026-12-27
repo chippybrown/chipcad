@@ -1033,7 +1033,7 @@ impl AppState {
                         let step_data = solidcraft_kernel::step_export(&[&result], &name).map_err(|e| format!("STEP bake failed: {e:?}"))?;
                         let ev = tessellate_body(result)?;
                         self.project.parts[idx].base = PartBase::ImportedStep {
-                            step_data,
+                            step_data: step_data.into(),
                             body_index: 0,
                             source_name: name,
                         };

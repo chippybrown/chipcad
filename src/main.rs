@@ -2112,7 +2112,17 @@ fn handle_request(
                         distance: body.distance,
                     };
                     match st.apply_op(part_id, op) {
-                        Ok(()) => json_ok(&st.state_dto()),
+                        Ok(()) => {
+                            let ids = st.push_pull_changed_ids(part_id);
+                            let dto = st.state_dto_for_parts(&ids);
+                            json_ok(&serde_json::json!({
+                                "project_name": dto.project_name,
+                                "can_undo": dto.can_undo,
+                                "can_redo": dto.can_redo,
+                                "parts_delta": dto.parts,
+                                "history": dto.history,
+                            }))
+                        }
                         Err(e) => json_err(400, e),
                     }
                 }

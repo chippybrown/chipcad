@@ -807,7 +807,7 @@ fn bake_body_part(
         material,
         history_enabled: true,
         base: PartBase::ImportedStep {
-            step_data,
+            step_data: step_data.into(),
             body_index: 0,
             source_name: name,
         },
@@ -831,7 +831,7 @@ fn replace_part_with_baked_body(st: &mut AppState, part_id: &str, body: Body) ->
         .map_err(|e| format!("STEP bake failed: {e:?}"))?;
     let ev = tessellate_body(body)?;
     st.project.parts[idx].base = PartBase::ImportedStep {
-        step_data,
+        step_data: step_data.into(),
         body_index: 0,
         source_name: name,
     };

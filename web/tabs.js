@@ -578,6 +578,11 @@
     persistTimer = setTimeout(() => {
       const t = active();
       if (!t || serverSyncPromise) return;
+      // Background /api/project/save serializes every imported STEP copy and can
+      // hold the server lock for a long time, blocking Push/Pull commits.
+      const st = currentClientState();
+      const heavyImport = !!(st && Array.isArray(st.parts) && st.parts.length > 4 && st.parts.some(p => p.base && p.base.kind === 'imported_step'));
+      if (heavyImport) return;
       getProject().then((p) => {
         if (active() !== t || serverSyncPromise) return;
         t.project = p;
@@ -759,6 +764,7 @@
     if (/^\/api\/(settings|projects\/current|dialog\/|params\/eval|measure\/)/.test(p)) return false;
     if (p === '/api/undo' || p === '/api/redo') return false;
     if (p === '/api/projects/open' || p === '/api/projects/new' || p === '/api/projects/save') return false;
+    if (p === '/api/import/sc' || p === '/api/import/step') return false;
     return true;
   }
 

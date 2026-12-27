@@ -4406,6 +4406,24 @@ async function ppBrepRequest(partId, facePoint, normal, deltaMm) {
 
 function schedulePpBrepPreview(drag, deltaMm) {
   if (!drag || drag.isSketch) return;
+  // Imported multi-body STEP previews re-evaluate on the server and hold the
+  // request lock, so the commit POST sits behind them. Use the instant client
+  // stretch for imported or heavy parts and do not call /push_pull_preview.
+  const previewPart = appState?.parts?.find(p => p.id === drag.partId);
+  const previewFaces = previewPart ? (previewPart.face_count || (previewPart.faces && previewPart.faces.length) || 0) : 0;
+  if (previewPart && ((previewPart.base && previewPart.base.kind === 'imported_step') || previewFaces > 30)) {
+    if (ppBrep.timer) { clearTimeout(ppBrep.timer); ppBrep.timer = null; }
+    ppBrep.pending = null;
+    clearPpBrepPreview();
+    if (!Number.isFinite(deltaMm) || Math.abs(deltaMm) < 0.01) {
+      if (drag.stretch) applyLiveMeshStretch(drag.stretch, drag.normal, 0);
+      clearPpPreviewMeshOnly();
+      return;
+    }
+    if (drag.stretch) applyLiveMeshStretch(drag.stretch, drag.normal, deltaMm);
+    else buildDragPreview(drag.partId, drag.faceIndex, drag.normal, deltaMm);
+    return;
+  }
   // Make sure client-side live stretch never deforms the original underneath.
   if (drag.stretch) applyLiveMeshStretch(drag.stretch, drag.normal, 0);
   clearPpPreviewMeshOnly();
@@ -4600,10 +4618,69 @@ async function ppApplyFaceDistance(f, distMm) {
     return null;
   }
   if (data.state) applyState(data.state, data.id || (data.ids && data.ids[0]) || null);
+  else if (Array.isArray(data.parts_delta)) applyPushPullDelta(data);
   else if (data.parts) applyState(data);
   ppBrep.failed = null;
   ppHidePinchWarning();
   return data;
+}
+
+// Push/Pull returns only the edited part (and any linked replicas) so a large
+// import does not resend every unchanged mesh. Merge that delta into appState.
+function applyPushPullDelta(data) {
+  const base = appState && Array.isArray(appState.parts) ? appState : { parts: [] };
+  const parts = base.parts.slice();
+  for (const updated of data.parts_delta) {
+    const i = parts.findIndex(p => p.id === updated.id);
+    if (i >= 0) parts[i] = updated;
+    else parts.push(updated);
+  }
+  const merged = Object.assign({}, base, {
+    parts,
+    can_undo: typeof data.can_undo === 'boolean' ? data.can_undo : base.can_undo,
+    can_redo: typeof data.can_redo === 'boolean' ? data.can_redo : base.can_redo,
+  });
+  if (data.project_name) merged.project_name = data.project_name;
+  if (Array.isArray(data.history)) merged.history = data.history;
+
+  // Fast path: when meshes are already built, replace only the edited part(s)
+  // instead of rebuilding all 48 parts twice via applyState() -> rebuildScene().
+  if (partMeshes.size > 0 && parts.length > 4) {
+    const prevDimParts = snapshotPartsForDims();
+    appState = merged;
+    if (window.ChipCADHistory) window.ChipCADHistory.clearRollback(false);
+    for (const updated of data.parts_delta) {
+      if (updated.mesh && updated.mesh.positions && updated.mesh.positions.length) {
+        isoMeshCache.set(updated.id, updated.mesh);
+      }
+      const oldEntry = partMeshes.get(updated.id);
+      if (oldEntry) {
+        for (const obj of [oldEntry.mesh, oldEntry.edges]) {
+          if (!obj) continue;
+          partsGroup.remove(obj);
+          obj.traverse?.(o => { o.geometry?.dispose(); o.material?.dispose(); });
+        }
+        partMeshes.delete(updated.id);
+      }
+      if (partShown(updated) || isoIsContext(updated.id)) {
+        cc153CreatePartMesh(updated);
+      }
+    }
+    const fmUndo = document.getElementById('fm-undo');
+    const fmRedo = document.getElementById('fm-redo');
+    const healUndo = !!window.ChipCADSketchHeal?.canUndo?.();
+    const healRedo = !!window.ChipCADSketchHeal?.canRedo?.();
+    if (fmUndo) { fmUndo.disabled = !(appState.can_undo || healUndo); fmUndo.classList.toggle('fm-disabled', !(appState.can_undo || healUndo)); }
+    if (fmRedo) { fmRedo.disabled = !(appState.can_redo || healRedo); fmRedo.classList.toggle('fm-disabled', !(appState.can_redo || healRedo)); }
+    reconcileDimsForParts(prevDimParts);
+    renderPartsList();
+    renderInspector();
+    updateDimensionOverlays();
+    cc153ScheduleSnapCacheRefresh();
+    setTimeout(() => { try { window.ChipCADHistoryOps?.renderSceneHistory?.(); } catch (_) {} }, 0);
+    return;
+  }
+  applyState(merged);
 }
 
 function clearPpPreviewMeshOnly() {
