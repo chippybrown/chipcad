@@ -167,7 +167,11 @@
     panel.querySelector('#insp-xray').onclick = () => { preview.xray = !preview.xray; applyInspector(); };
     panel.querySelector('#insp-color').onclick = () => { preview.color = !preview.color; applyInspector(); };
     panel.querySelector('#insp-bg').onclick = () => { preview.bg = preview.bg === 'white' ? 'gray' : preview.bg === 'gray' ? 'dark' : 'white'; applyInspector(); };
-    panel.querySelector('#insp-reset').onclick = () => { preview = freshPreview(); openInspect(it); };
+    panel.querySelector('#insp-reset').onclick = () => {
+      preview = freshPreview();
+      preview.explode = 0;
+      openInspect(it);
+    };
     panel.querySelector('#insp-flip').onclick = () => { preview.section.flipX = !preview.section.flipX; preview.section.flipY = !preview.section.flipY; preview.section.flipZ = !preview.section.flipZ; applyInspector(); };
     for (const axis of ['x', 'y', 'z']) {
       panel.querySelector('#insp-' + axis).oninput = (e) => { preview.section[axis] = Number(e.target.value) / 100; applyInspector(); };
@@ -178,6 +182,37 @@
     panel.querySelector('#insp-version').onclick = () => document.querySelector('[data-file-action="savenewver"]')?.click();
     panel.querySelector('#insp-export').onclick = () => document.querySelector('[data-export="step"]')?.click();
     showInspectPreview(it);
+  }
+
+  function paintStageImage(box, src, readyImg) {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'width:100%;height:100%;display:block';
+    const draw = (img) => {
+      const w = Math.max(box.clientWidth || 2, 2);
+      const h = Math.max(box.clientHeight || 2, 2);
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      const probe = document.createElement('canvas');
+      probe.width = 1; probe.height = 1;
+      const pctx = probe.getContext('2d');
+      pctx.drawImage(img, 0, 0, 1, 1);
+      const px = pctx.getImageData(0, 0, 1, 1).data;
+      ctx.fillStyle = `rgb(${px[0]},${px[1]},${px[2]})`;
+      ctx.fillRect(0, 0, w, h);
+      const scale = Math.min(w / img.width, h / img.height);
+      const dw = img.width * scale;
+      const dh = img.height * scale;
+      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    };
+    box.innerHTML = '';
+    box.appendChild(canvas);
+    if (readyImg && readyImg.complete) draw(readyImg);
+    else {
+      const img = new Image();
+      img.onload = () => draw(img);
+      img.src = src;
+    }
   }
 
   function bgColor() {
@@ -192,19 +227,20 @@
     if (it.ext === 'fusion' && preview.mode === '2d') {
       let frame = 0;
       const img = document.createElement('img');
-      img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block';
-      const paint = () => { img.src = '/api/library/orbit?path=' + encodeURIComponent(it.path) + '&frame=' + frame; };
+      img.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0';
+      const paint = () => {
+        img.onload = () => paintStageImage(box, img.src, img);
+        img.onerror = () => paintStageImage(box, thumbUrl(it));
+        img.src = '/api/library/orbit?path=' + encodeURIComponent(it.path) + '&frame=' + frame;
+      };
       paint();
-      box.innerHTML = '';
-      box.appendChild(img);
-      img.onerror = () => { img.src = thumbUrl(it); };
       orbitTimer = setInterval(() => { frame = (frame + 1) % 12; paint(); }, 180);
       box.onwheel = (e) => { e.preventDefault(); frame = (frame + (e.deltaY > 0 ? 1 : 11)) % 12; paint(); };
       return;
     }
     if (preview.mode === '2d') {
       box.style.background = bgColor();
-      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:100%;object-fit:contain;display:block;background:${bgColor()}">`;
+      paintStageImage(box, thumbUrl(it));
       return;
     }
     let data = previewCache.get(it.path);
@@ -218,6 +254,16 @@
       return;
     }
     draw3d(box, data.meshes);
+  }
+
+  function isPictureMesh(m, box) {
+    const name = String(m.name || '');
+    if (/^image\b/i.test(name) || /picture/i.test(name)) return true;
+    if (!box) return false;
+    const size = new (cad().THREE.Vector3)();
+    box.getSize(size);
+    const dims = [size.x, size.y, size.z].sort((a, b) => a - b);
+    return dims[0] < 1.5 && dims[2] > 5000;
   }
 
   function disposeInspector() {
@@ -239,12 +285,16 @@
     renderer.localClippingEnabled = true;
     const scene = new T.Scene();
     const camera = new T.PerspectiveCamera(40, 1, 0.1, 1e7);
-    scene.add(new T.AmbientLight(0xffffff, 0.85));
-    const light = new T.DirectionalLight(0xffffff, 0.7);
+    scene.add(new T.AmbientLight(0xffffff, 0.55));
+    const light = new T.DirectionalLight(0xffffff, 0.95);
     light.position.set(40, -30, 80);
     scene.add(light);
+    const fill = new T.DirectionalLight(0xffffff, 0.35);
+    fill.position.set(-30, 40, 20);
+    scene.add(fill);
     const bounds = new T.Box3();
     const partMeshes = [];
+    const fitBounds = new T.Box3();
     meshes.forEach((m) => {
       if (m.visible === false) return;
       const geo = new T.BufferGeometry();
@@ -254,18 +304,27 @@
       if (m.indices && m.indices.length >= 3) geo.setIndex(m.indices);
       geo.computeVertexNormals();
       geo.computeBoundingBox();
+      const picture = isPictureMesh(m, geo.boundingBox);
+      if (geo.boundingBox && !picture) fitBounds.union(geo.boundingBox);
       if (geo.boundingBox) bounds.union(geo.boundingBox);
+      const raw = String(m.color || '#f4f1ea');
+      const white = /^#f{3,6}$/i.test(raw) || raw.toLowerCase() === '#ffffff';
       const mat = new T.MeshStandardMaterial({
-        color: m.color || '#94a3b8',
+        color: white ? '#f3f0e8' : raw,
+        roughness: 0.72,
+        metalness: 0.02,
         side: T.DoubleSide,
         clippingPlanes: [],
         clipShadows: false,
       });
       const mesh = new T.Mesh(geo, mat);
-      mesh.userData.baseColor = m.color || '#94a3b8';
+      mesh.userData.baseColor = white ? '#f3f0e8' : raw;
       scene.add(mesh);
+      const edges = new T.LineSegments(new T.EdgesGeometry(geo, 25), new T.LineBasicMaterial({ color: 0x334155 }));
+      mesh.add(edges);
       partMeshes.push(mesh);
     });
+    if (!fitBounds.isEmpty()) bounds.copy(fitBounds);
     if (bounds.isEmpty()) bounds.set(new T.Vector3(-10, -10, -10), new T.Vector3(10, 10, 10));
     const size = new T.Vector3();
     bounds.getSize(size);

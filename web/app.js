@@ -9421,8 +9421,16 @@ const AXIS_IDX = { x: 0, y: 1, z: 2 };
 
 function dimWorldPerPx(pt) {
   const h = renderer.domElement.clientHeight || 800;
+  if (camera.isOrthographicCamera) {
+    const zoom = camera.zoom || 1;
+    const world = Math.abs((camera.top - camera.bottom) / zoom);
+    const per = world / h;
+    return Number.isFinite(per) && per > 0 ? per : 1;
+  }
   const dist = camera.position.distanceTo(pt);
-  return (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * dist) / h;
+  const fov = Number.isFinite(camera.fov) ? camera.fov : 38;
+  const per = (2 * Math.tan(THREE.MathUtils.degToRad(fov * 0.5)) * dist) / h;
+  return Number.isFinite(per) && per > 0 ? per : 1;
 }
 
 function dimLine(a, b, mat, order = 960) {
@@ -9451,11 +9459,13 @@ function dimLine(a, b, mat, order = 960) {
     const view = camera.position.clone().sub(mid);
     let side = new THREE.Vector3().crossVectors(dir, view);
     if (side.lengthSq() < 1e-10) side = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 0, 1));
-    side.normalize().multiplyScalar(dimWorldPerPx(mid) * 0.45); // CC-223: razor-thin drafting lines
+    const width = dimWorldPerPx(mid) * 0.45;
+    side.normalize().multiplyScalar(Number.isFinite(width) ? width : 0.4); // CC-223: razor-thin drafting lines
     const geo = new THREE.BufferGeometry().setFromPoints([
       p.clone().add(side), q.clone().add(side), q.clone().sub(side),
       p.clone().add(side), q.clone().sub(side), p.clone().sub(side),
     ]);
+    safeComputeBoundingSphere(geo);
     const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
       color, depthTest: false, depthWrite: false, side: THREE.DoubleSide, transparent: opacity < 0.999, opacity,
     }));

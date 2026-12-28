@@ -362,7 +362,8 @@ fn meshes_from_path(path: &Path) -> Result<Vec<PackedMesh>, String> {
                 }
             }
             "3mf" => {
-                return Err("3MF thumbnails use the cached placeholder until the file is opened".into());
+                let mesh = mesh_from_3mf(&bytes)?;
+                return Ok(vec![mesh]);
             }
             "dxf" => return Err("No 3D preview for DXF".into()),
             _ => return Err("No 3D preview for this file type".into()),
@@ -370,6 +371,88 @@ fn meshes_from_path(path: &Path) -> Result<Vec<PackedMesh>, String> {
     }
     let dto = state.state_dto();
     Ok(dto.parts.iter().filter_map(|p| p.mesh.as_ref().map(crate::mesh_bin::packed_from_dto)).collect())
+}
+
+fn slim_preview_meshes(meshes: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    let mut tri_budget = 180_000usize;
+    meshes.into_iter().map(|mut mesh| {
+        if let Some(pos) = mesh.get_mut("positions").and_then(|v| v.as_array_mut()) {
+            for n in pos.iter_mut() {
+                if let Some(v) = n.as_f64() {
+                    *n = serde_json::json!((v * 10.0).round() / 10.0);
+                }
+            }
+        }
+        let indices = mesh.get("indices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let tris = indices.len() / 3;
+        if tris > 0 && tri_budget < tris {
+            let step = ((tris + tri_budget.max(1) - 1) / tri_budget.max(1)).max(1);
+            let mut kept = Vec::new();
+            for (i, tri) in indices.chunks(3).enumerate() {
+                if i % step == 0 && tri.len() == 3 {
+                    kept.extend_from_slice(tri);
+                }
+            }
+            mesh["indices"] = serde_json::json!(kept);
+        }
+        tri_budget = tri_budget.saturating_sub((mesh.get("indices").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0)) / 3);
+        mesh
+    }).collect()
+}
+
+fn png_looks_blank(png: &[u8]) -> bool {
+    if png.len() < 64 {
+        return true;
+    }
+    // Uniform or empty Fusion thumbnails compress to a tiny PNG.
+    png.len() < 2500
+}
+
+fn mesh_from_3mf(bytes: &[u8]) -> Result<PackedMesh, String> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let mut xml = String::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = file.name().to_ascii_lowercase();
+        if name.ends_with(".model") {
+            use std::io::Read;
+            file.read_to_string(&mut xml).map_err(|e| e.to_string())?;
+            break;
+        }
+    }
+    if xml.is_empty() {
+        return Err("3MF had no model".into());
+    }
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    let mut rest = xml.as_str();
+    while let Some(at) = rest.find("<vertex ") {
+        rest = &rest[at + 8..];
+        let x = xml_attr(rest, "x").unwrap_or(0.0);
+        let y = xml_attr(rest, "y").unwrap_or(0.0);
+        let z = xml_attr(rest, "z").unwrap_or(0.0);
+        positions.extend_from_slice(&[x as f32, y as f32, z as f32]);
+    }
+    let mut rest = xml.as_str();
+    while let Some(at) = rest.find("<triangle ") {
+        rest = &rest[at + 10..];
+        let v1 = xml_attr(rest, "v1").unwrap_or(0.0) as u32;
+        let v2 = xml_attr(rest, "v2").unwrap_or(0.0) as u32;
+        let v3 = xml_attr(rest, "v3").unwrap_or(0.0) as u32;
+        indices.extend_from_slice(&[v1, v2, v3]);
+    }
+    if indices.len() < 3 {
+        return Err("3MF had no triangles".into());
+    }
+    Ok(crate::mesh_bin::packed_from_base(&positions, &[], &indices))
+}
+
+fn xml_attr(tag: &str, key: &str) -> Option<f64> {
+    let pat = format!("{key}=\"");
+    let at = tag.find(&pat)?;
+    let rest = &tag[at + pat.len()..];
+    let end = rest.find('"')?;
+    rest[..end].parse().ok()
 }
 
 fn preview_cache_path(path: &Path) -> PathBuf {
@@ -420,7 +503,7 @@ fn preview_mesh_uncached(path: &Path) -> Result<serde_json::Value, String> {
         if meshes.is_empty() {
             return Err("Fusion preview had no part meshes".into());
         }
-        return Ok(serde_json::json!({ "meshes": meshes, "name": path.file_name().and_then(|s| s.to_str()).unwrap_or("preview") }));
+        return Ok(serde_json::json!({ "meshes": slim_preview_meshes(meshes), "name": path.file_name().and_then(|s| s.to_str()).unwrap_or("preview") }));
     }
     if path.extension().and_then(|s| s.to_str()).unwrap_or("").eq_ignore_ascii_case("skp") {
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
@@ -441,7 +524,7 @@ fn preview_mesh_uncached(path: &Path) -> Result<serde_json::Value, String> {
         if meshes.is_empty() {
             return Err("SketchUp preview had no part meshes".into());
         }
-        return Ok(serde_json::json!({ "meshes": meshes, "name": name }));
+        return Ok(serde_json::json!({ "meshes": slim_preview_meshes(meshes), "name": name }));
     }
     let meshes = meshes_from_path(path)?;
     let packed: Vec<serde_json::Value> = meshes.iter().map(|m| serde_json::json!({
@@ -466,13 +549,23 @@ fn thumb_png(path: &Path) -> Vec<u8> {
     if path.is_dir() {
         let thumb = path.join("thumbs").join("thumbnail.png");
         if let Ok(png) = fs::read(&thumb) {
-            if png.starts_with(&[0x89, b'P', b'N', b'G']) {
+            if png.starts_with(&[0x89, b'P', b'N', b'G']) && !png_looks_blank(&png) {
+                return png;
+            }
+        }
+    }
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "dxf" {
+        if let Ok(text) = fs::read_to_string(path) {
+            if let Ok(shapes) = crate::dxf_svg::parse_dxf(&text) {
+                let png = thumbs::raster_dxf(&shapes, 320, 200);
+                let _ = thumbs::write_cached(path, &png);
                 return png;
             }
         }
     }
     let png = match meshes_from_path(path) {
-        Ok(meshes) if !meshes.is_empty() => thumbs::raster_meshes(&meshes, 160, 100),
+        Ok(meshes) if !meshes.is_empty() => thumbs::raster_meshes(&meshes, 320, 200),
         _ => thumbs::placeholder_png(&path.file_name().and_then(|s| s.to_str()).unwrap_or("file")),
     };
     let _ = thumbs::write_cached(path, &png);

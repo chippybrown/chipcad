@@ -509,10 +509,16 @@ fn write_skp_layers(
         let layer_id = name_to_id.get(&key).cloned().unwrap_or_else(|| "layer_default".to_string());
         assign.insert(pid.clone(), serde_json::json!(layer_id));
     }
+    let mut subparts = serde_json::Map::new();
+    for group in &res.groups {
+        let key = group.layer.trim().to_ascii_lowercase();
+        let layer_id = name_to_id.get(&key).cloned().unwrap_or_else(|| "layer_default".to_string());
+        subparts.insert(group.key.clone(), serde_json::json!(layer_id));
+    }
     meta["layers"] = serde_json::json!({
         "items": items,
         "active": "layer_default",
-        "assign": { "parts": assign, "subparts": {}, "faces": {} }
+        "assign": { "parts": assign, "subparts": subparts, "faces": {} }
     });
 }
 

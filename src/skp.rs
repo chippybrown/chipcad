@@ -643,6 +643,70 @@ mod tests {
     }
 
     #[test]
+    fn tagged_component_layer0_faces_keep_the_instance_tag() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/skp/tagged_layer0_2017.skp");
+        if !path.exists() {
+            write_tagged_layer0_fixture(&path);
+        }
+        let res = parse_skp(&fs::read(&path).unwrap()).expect("fixture parses");
+        assert!(
+            res.parts.iter().any(|p| p.layer == "Wall Framing"),
+            "Layer0 faces inside a tagged 2017 instance must inherit Wall Framing, got {:?}",
+            res.parts.iter().map(|p| (&p.name, &p.layer)).collect::<Vec<_>>()
+        );
+        assert!(res.layers.iter().any(|l| l.name == "Wall Framing"));
+        assert!(
+            res.groups.iter().any(|g| g.layer == "Floor Framing"),
+            "group tag must be written on the group, got {:?}",
+            res.groups.iter().map(|g| (&g.name, &g.layer)).collect::<Vec<_>>()
+        );
+    }
+
+    fn write_tagged_layer0_fixture(path: &std::path::Path) {
+        let mut builder = openskp::create();
+        let wall = builder.add_layer("Wall Framing", &Default::default()).expect("layer");
+        let floor = builder.add_layer("Floor Framing", &Default::default()).expect("floor layer");
+        let mut def = builder
+            .add_component_definition("Stud", &Default::default())
+            .expect("definition");
+        def.add_face(
+            &[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 8.0], [0.0, 0.0, 8.0]],
+            &Default::default(),
+        )
+        .expect("face");
+        let handle = def.close().expect("close");
+        let mut group = builder
+            .add_group(&openskp::GroupOptions {
+                layer: Some(floor),
+                translation: [0.0, 20.0, 0.0],
+                ..Default::default()
+            })
+            .expect("group");
+        group
+            .add_face(
+                &[[0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [8.0, 8.0, 0.0], [0.0, 8.0, 0.0]],
+                &Default::default(),
+            )
+            .expect("group face");
+        group
+            .add_instance(
+                handle,
+                &openskp::InstanceOptions {
+                    layer: Some(wall),
+                    translation: [20.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+            )
+            .expect("nested instance");
+        group.close().expect("close group");
+        let bytes = builder.to_bytes().expect("bytes");
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(path, bytes).expect("write fixture");
+    }
+
+    #[test]
     fn embedded_preview_scan_finds_png_bytes() {
         let mut bytes = b"SketchUp fake".to_vec();
         // Minimal PNG signature plus IHDR/IEND is enough for the scanner's bounds check

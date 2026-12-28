@@ -180,8 +180,10 @@ pub fn raster_meshes(meshes: &[PackedMesh], width: u32, height: u32) -> Vec<u8> 
         max[0] = max[0].max(q[0]);
         max[1] = max[1].max(q[1]);
     }
-    let sx = (width as f32 - 16.0) / (max[0] - min[0]).max(1.0);
-    let sy = (height as f32 - 16.0) / (max[1] - min[1]).max(1.0);
+    let span_x = (max[0] - min[0]).max(1.0);
+    let span_y = (max[1] - min[1]).max(1.0);
+    let sx = (width as f32 - 24.0) / span_x;
+    let sy = (height as f32 - 24.0) / span_y;
     let s = sx.min(sy);
     let map = |p: [f32; 3]| -> [f32; 2] {
         let q = project(p);
@@ -190,7 +192,7 @@ pub fn raster_meshes(meshes: &[PackedMesh], width: u32, height: u32) -> Vec<u8> 
     let palette = [[71, 85, 105], [37, 99, 235], [15, 118, 110], [180, 83, 9], [126, 34, 206]];
     for (mi, mesh) in meshes.iter().enumerate() {
         let rgb = palette[mi % palette.len()];
-        let step = ((mesh.indices.len() / 3) / 4000).max(1);
+        let step = if mesh.indices.len() / 3 < 8000 { 1 } else { ((mesh.indices.len() / 3) / 4000).max(1) };
         for (ti, tri) in mesh.indices.chunks_exact(3).enumerate() {
             if ti % step != 0 {
                 continue;
@@ -215,6 +217,54 @@ pub fn raster_meshes(meshes: &[PackedMesh], width: u32, height: u32) -> Vec<u8> 
         }
     }
     encode_png_rgba(width, height, &rgba).unwrap_or_default()
+}
+
+pub fn raster_dxf(shapes: &[crate::dxf_svg::ImportedSketch2D], width: u32, height: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = 248; px[1] = 250; px[2] = 252; px[3] = 255;
+    }
+    let mut min = [f64::MAX; 2];
+    let mut max = [f64::MIN; 2];
+    for shape in shapes {
+        for p in &shape.points {
+            min[0] = min[0].min(p[0]); min[1] = min[1].min(p[1]);
+            max[0] = max[0].max(p[0]); max[1] = max[1].max(p[1]);
+        }
+    }
+    if !min[0].is_finite() {
+        return encode_png_rgba(width, height, &rgba).unwrap_or_default();
+    }
+    let sx = (width as f64 - 24.0) / (max[0] - min[0]).max(1.0);
+    let sy = (height as f64 - 24.0) / (max[1] - min[1]).max(1.0);
+    let s = sx.min(sy);
+    let map = |p: [f64; 2]| -> (i32, i32) {
+        let x = 12.0 + (p[0] - min[0]) * s;
+        let y = height as f64 - 12.0 - (p[1] - min[1]) * s;
+        (x.round() as i32, y.round() as i32)
+    };
+    for shape in shapes {
+        for pair in shape.points.windows(2) {
+            draw_line(&mut rgba, width, height, map(pair[0]), map(pair[1]));
+        }
+    }
+    encode_png_rgba(width, height, &rgba).unwrap_or_default()
+}
+
+fn draw_line(buf: &mut [u8], w: u32, h: u32, a: (i32, i32), b: (i32, i32)) {
+    let steps = (a.0 - b.0).abs().max((a.1 - b.1).abs()).max(1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = a.0 as f32 + (b.0 - a.0) as f32 * t;
+        let y = a.1 as f32 + (b.1 - a.1) as f32 * t;
+        let px = x.round() as i32;
+        let py = y.round() as i32;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                put_pixel(buf, w, h, px + dx, py + dy, [30, 64, 110]);
+            }
+        }
+    }
 }
 
 pub fn placeholder_png(label: &str) -> Vec<u8> {

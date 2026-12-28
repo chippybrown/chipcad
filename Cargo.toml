@@ -18,7 +18,7 @@ tiny_http         = "0.12"
 ttf-parser        = "0.25"
 earcutr           = "0.4"
 zip               = { version = "2", default-features = false, features = ["deflate"] }
-openskp           = "1.11"
+openskp           = { path = "vendor/openskp" }
 
 [profile.dev]
 opt-level = 1
