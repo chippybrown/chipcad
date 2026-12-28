@@ -339,6 +339,36 @@
       const globalGap = Math.max(14, Math.min(diag * 0.016, 26));
       resolveClearance(allItems, globalGap, { maxIter: 22, flatAx: -1 });
 
+      // CC-221: after every clearance pass, lock each Reference Part group to ONE offset
+      // computed from the group's combined centroid, so all its subparts move as one rigid prop.
+      {
+        const groups = new Map();
+        for (const inf of info.values()) {
+          let g = (inf.reference && inf.referenceGroup) ? String(inf.referenceGroup) : null;
+          if (!g) {
+            const par = parentOf('p:' + inf.id);
+            if (par && par.startsWith('a:ref_')) g = par.slice(2);
+          }
+          if (!g) continue;
+          if (editGroup && g === editGroup) continue;
+          if (!groups.has(g)) groups.set(g, []);
+          groups.get(g).push(inf);
+        }
+        for (const members of groups.values()) {
+          if (members.length < 2) continue;
+          const gb = new THREE.Box3();
+          for (const inf of members) gb.union(inf.box);
+          const gc = gb.getCenter(new THREE.Vector3());
+          let off = gc.clone().sub(mc).multiplyScalar(GROUP_GAIN);
+          if (off.length() < diag * 0.01) {
+            const avg = new THREE.Vector3();
+            for (const inf of members) avg.add(inf.dir);
+            off = avg.multiplyScalar(1 / members.length);
+          }
+          for (const inf of members) inf.dir.copy(off);
+        }
+      }
+
       layout = { sig, parts: info, modelCenter: mc, radius, diag };
       return layout;
     }

@@ -38,7 +38,7 @@
           <div id="lib-chips" style="display:flex;gap:4px;flex-wrap:wrap"></div>
           <button id="lib-close">Close</button>
         </div>
-        <div id="lib-grid" style="padding:10px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;flex:1"></div>
+        <div id="lib-grid" style="padding:10px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;flex:1;align-items:start;align-content:start"></div>
         <div id="lib-studio" style="display:none;position:absolute;inset:48px 16px 16px 16px;background:#fff;border:1px solid #cbd5e1;border-radius:12px;box-shadow:0 16px 40px rgba(15,23,42,.18);padding:12px;z-index:2">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
             <strong id="lib-detail-name"></strong>
@@ -149,7 +149,7 @@
     const list = filter.view === 'recent' ? visible().slice(0, 40) : visible();
     for (const it of list) {
       const card = document.createElement('div');
-      card.style.cssText = 'background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:8px;cursor:pointer;position:relative';
+      card.style.cssText = 'background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:8px;cursor:pointer;position:relative;align-self:start;height:auto';
       const badge = it.version_badge ? `<span data-ver style="position:absolute;left:10px;top:10px;background:#1d4ed8;color:#fff;border-radius:999px;padding:1px 6px;font-size:11px">${it.version_badge}</span>` : '';
       card.innerHTML = `${badge}<img alt="" src="${thumbUrl(it)}" style="width:100%;height:88px;object-fit:cover;border-radius:8px;background:#e2e8f0"><div style="margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.name}</div><button data-star style="position:absolute;top:6px;right:6px;border:0;background:transparent;cursor:pointer">${it.starred ? '★' : '☆'}</button>`;
       card.onclick = (e) => {
@@ -302,6 +302,15 @@
     cad().applyPartsDelta(data);
     cad().showToast(asReference ? 'Inserted Reference Part' : 'Imported into current project');
   }
+
+  // CC-221: Escape closes My Library when it is open.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const root = document.getElementById('my-library');
+    if (!root || root.style.display === 'none' || getComputedStyle(root).display === 'none') return;
+    root.style.display = 'none';
+    e.stopPropagation();
+  }, true);
 
   function boot() {
     const btn = document.getElementById('btn-tb-library');

@@ -3962,7 +3962,7 @@ html:is([data-theme="dark"], [data-theme="slate-blue"]) .hist-sort-btn.desc { co
 
 /* Rectangle kind toggle, face tool caddy, Push/Pull distance pill */
 .rect-hint-bar {
-  position: absolute; left: 50%; top: 52px; transform: translateX(-50%);
+  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); white-space: nowrap;
   z-index: 40; display: flex; align-items: center; gap: 6px;
   background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 999px; padding: 4px 8px; box-shadow: 0 6px 16px rgba(15,23,42,.16);
@@ -4102,3 +4102,58 @@ header.toolbar,
 }
 .cc-ref-badge { display:inline-block; margin-left:6px; padding:0 6px; border-radius:999px; background:#1d4ed8; color:#fff; font-size:10px; font-weight:700; letter-spacing:.04em; }
 .cc125-ref-summary { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+
+
+/* ---- CC-223: Fusion 360 style dimensions - plain dark text, no pill bubbles ---- */
+.placed-dim-badge,
+.placed-dim-badge.dim-driving,
+.placed-dim-badge.dim-reference,
+.live-dim-pill {
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 3px;
+  box-shadow: none !important;
+  padding: 0 3px;
+  color: #111827 !important;
+  font-weight: 500;
+  font-size: 12px;
+  text-shadow: 0 0 2px rgba(255,255,255,0.9), 0 0 3px rgba(255,255,255,0.8);
+}
+.placed-dim-badge.dim-reference { font-style: italic; color: #374151 !important; }
+.placed-dim-badge:hover,
+.placed-dim-badge.dim-hot,
+.placed-dim-badge.dim-reference:hover,
+.placed-dim-badge.dim-reference.dim-hot,
+.live-dim-pill:hover,
+.live-dim-pill.dim-hot {
+  background: rgba(219, 234, 254, 0.75) !important;
+  border-color: rgba(96, 165, 250, 0.55) !important;
+  box-shadow: none !important;
+  color: #0f172a !important;
+}
+.placed-dim-badge.dim-selected {
+  background: rgba(255, 237, 213, 0.8) !important;
+  border-color: rgba(234, 88, 12, 0.6) !important;
+  box-shadow: none !important;
+  color: #9a3412 !important;
+}
+.placed-dim-badge.editing,
+.live-dim-pill.editing {
+  background: #ffffff !important;
+  border: 1px solid #2563eb !important;
+  box-shadow: none !important;
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge.dim-driving,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge.dim-reference,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .live-dim-pill {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: #e5e7eb !important;
+  text-shadow: 0 0 2px rgba(0,0,0,0.9), 0 0 3px rgba(0,0,0,0.8);
+}
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge:hover,
+html:is([data-theme="dark"], [data-theme="slate-blue"]) .placed-dim-badge.dim-hot {
+  background: rgba(30, 58, 138, 0.55) !important;
+  color: #f8fafc !important;
+}

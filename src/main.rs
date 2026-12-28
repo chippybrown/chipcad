@@ -2156,10 +2156,22 @@ fn handle_request(
                         }
                     }
                     if let Some(mat_opt) = body.material {
-                        st.project.parts[idx].material = mat_opt.and_then(|s| {
+                        let new_mat = mat_opt.and_then(|s| {
                             let t = s.trim().to_string();
                             if t.is_empty() { None } else { Some(t) }
                         });
+                        st.project.parts[idx].material = new_mat.clone();
+                        let mat_label = new_mat.as_deref().unwrap_or("None");
+                        let part_name = st.project.parts[idx].name.clone();
+                        st.record_history(
+                            "material",
+                            "material",
+                            &format!("Material: {} ({})", mat_label, part_name),
+                            serde_json::json!({ "part_id": part_id, "material": new_mat }),
+                            Some(part_id.to_string()),
+                            None,
+                            None,
+                        );
                     }
                     let old_base = st.project.parts[idx].base.clone();
                     let base_changed = body.base.is_some();

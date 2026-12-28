@@ -34,8 +34,10 @@
       const Ops = window.ChipCADOps;
       const arr = Ops && Ops.parseMoveArray(raw);
       if (arr) {
-        const input = document.getElementById('hud-input') || document.querySelector('#hud input');
-        if (input) { input.value = raw; input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); }
+        if (cad() && typeof cad().applyLastMoveArray === 'function') {
+          await cad().applyLastMoveArray(arr);
+        }
+        e.target.value = '';
         return;
       }
       const mm = cad().parseLenMm(raw);
@@ -230,6 +232,27 @@
     rot.pivot = [align.from.centroid.x, align.from.centroid.y, align.from.centroid.z];
     const ids = c.selectedMovePartIds(align.from.partId);
     const target = align.to.centroid.clone().add(align.to.normal.clone().multiplyScalar(Number.isFinite(offset) ? offset : 0));
+    if (ids.length === 1) {
+      const resA = await fetch('/api/parts/align', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_id: ids[0],
+          source_point: [align.from.centroid.x, align.from.centroid.y, align.from.centroid.z],
+          source_normal: [align.from.normal.x, align.from.normal.y, align.from.normal.z],
+          target_point: [target.x, target.y, target.z],
+          target_normal: [align.to.normal.x, align.to.normal.y, align.to.normal.z],
+          flip: !!align.flip,
+        }),
+      });
+      const dataA = await resA.json().catch(() => ({}));
+      if (!resA.ok) { c.showToast(dataA.error || 'Align failed', true); return; }
+      if (typeof c.applyState === 'function') c.applyState(dataA);
+      else c.applyPartsDelta(dataA);
+      c.showToast('Aligned faces');
+      align = { from: null, to: null, flip: align.flip };
+      return;
+    }
     // Rotation is applied about the From centroid; translation then seats that centroid on the To face.
     const res = await fetch('/api/parts/transform-batch', {
       method: 'POST',
@@ -417,15 +440,13 @@
     });
     window.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
-      const menu = document.getElementById('ref-part-menu');
-      if (menu && !menu.contains(e.target)) menu.style.display = 'none';
+      document.querySelectorAll('#ref-part-menu, #ref-ctx-menu').forEach((menu) => { if (!menu.contains(e.target)) menu.style.display = 'none'; }); // CC-221
     }, true);
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        const menu = document.getElementById('ref-part-menu');
-        if (menu) menu.style.display = 'none';
+        document.querySelectorAll('#ref-part-menu, #ref-ctx-menu').forEach((menu) => { menu.style.display = 'none'; }); // CC-221
       }
-    });
+    }, true);
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Control') { copyOn = true; const badge = document.getElementById('move-0158-copy'); if (badge) badge.style.display = ''; }
       if (e.key === 'm' || e.key === 'M') setTimeout(() => { ensureHud().style.display = 'flex'; syncTriad(); }, 0);

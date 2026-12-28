@@ -3150,16 +3150,30 @@ function commitOffsetSplitLoop(src, newPts, distMm) {
     distMm,
   };
   faceSplitLoops.push(loop);
+  // CC-221: Persist offset profile in drawnSketches & record Offset in Scene History
+  drawnSketches.push({
+    id: 'sk_' + (nextLocalId++),
+    kind: 'polygon',
+    closed: true,
+    planeOrigin: src.planeOrigin.clone(),
+    uAxis: src.uAxis.clone(),
+    vAxis: src.vAxis.clone(),
+    normal: src.normal.clone(),
+    targetPartId: src.targetPartId || null,
+    points: newPts.map(p => [p[0], p[1]]),
+  });
   selectedFace = null;
   selectedFaces = [];
   renderFaceSplitLoops();
+  renderDrawnSketches();
   rebuildSnapCache();
   refreshHighlights();
   if (window.ChipCADInteract) window.ChipCADInteract.applyAllTransforms();
   clearGroup(sketchGroup);
   clearGroup(toolPreviewGroup);
   setDragReadout(null);
-  showToast('Offset split loop created (' + (distMm >= 0 ? '+' : '') + fmtLenUnit(distMm) + ') — switch to Push/Pull (P) to extrude inner or outer face');
+  commitClientScene('offset', 'Offset');
+  showToast('Offset profile created (' + (distMm >= 0 ? '+' : '') + fmtLenUnit(distMm) + ')');
   return loop;
 }
 
@@ -5273,12 +5287,31 @@ function ppStickyHint(drag) {
     ' — Drag arrows, hover the distance pill and scroll ±' + st + ', or type a distance • Enter to apply · Esc cancels';
 }
 
+function ppEndOnScreenDelta(e, drag) {
+  // CC-223: looking straight at a face (|normal . view| > 0.85) makes the ray/axis
+  // projection blow up (small drag -> huge distance). Use screen-vertical drag instead.
+  if (!e || e.clientY == null || !drag || !drag.normal) return null;
+  const view = new THREE.Vector3();
+  camera.getWorldDirection(view);
+  const n = asVec3(drag.normal).clone().normalize();
+  if (Math.abs(n.dot(view)) <= 0.85) return null;
+  if (!Number.isFinite(drag.screenStartY)) drag.screenStartY = Number.isFinite(drag.downY) ? drag.downY : e.clientY;
+  const dyPx = drag.screenStartY - e.clientY; // up = positive
+  const wpp = dimWorldPerPx(asVec3(drag.origin));
+  const towardCam = n.dot(camera.position.clone().sub(asVec3(drag.origin))) >= 0 ? 1 : -1;
+  return dyPx * wpp * towardCam;
+}
+
 function ppUpdateFromArrowDrag(e) {
   const drag = ppDrag;
   if (!drag) return;
-  const t = rayAxisParamStable(e, drag.origin, drag.normal);
-  if (!Number.isFinite(t)) return;
-  let delta = (drag.dragBaseDeltaMm || 0) + (t - (drag.dragStartT || 0));
+  const screenD = ppEndOnScreenDelta(e, drag);
+  let t = 0;
+  if (screenD == null) {
+    t = rayAxisParamStable(e, drag.origin, drag.normal);
+    if (!Number.isFinite(t)) return;
+  }
+  let delta = screenD != null ? (drag.dragBaseDeltaMm || 0) + screenD : (drag.dragBaseDeltaMm || 0) + (t - (drag.dragStartT || 0));
   const step = computeAutoWheelStep({ e, worldPt: drag.origin }).mm;
   if (!e.altKey && step > 0) delta = snapToStep(delta, step);
   drag.deltaMm = delta;
@@ -5297,12 +5330,25 @@ function ppUpdateFromArrowDrag(e) {
   }
 }
 
+function ppPointerOnUi(e) {
+  const t = e && e.target;
+  if (!t || !t.closest) return false;
+  if (t === renderer.domElement) return false;
+  return !!t.closest('.float-hud, .hud, button, input, select, textarea, .sidebar, .inspector, #parts-list, .modal, .dialog, .cc-flyout, .ctx-menu, .cc-ctx-menu, .cc-ctx-popover, #part-ctx-menu, .cad-dropdown-panel, .topbar, .toolbar, #status-bar, .status-bar, .view-panel, #view-panel');
+}
+
 function ppUpdateFromHover(e) {
   const drag = ppDrag;
   if (!drag || drag.freezeCommit) return;
-  const t = rayAxisParamStable(e, drag.origin, drag.normal);
-  if (!Number.isFinite(t)) return;
-  let delta = (drag.dragBaseDeltaMm || 0) + (t - (drag.dragStartT ?? drag.startT ?? 0));
+  // CC-224: moving the cursor onto the Push/Pull HUD (e.g. to click New Part) must not change the distance.
+  if (ppPointerOnUi(e)) return;
+  const screenD = ppEndOnScreenDelta(e, drag);
+  let t = 0;
+  if (screenD == null) {
+    t = rayAxisParamStable(e, drag.origin, drag.normal);
+    if (!Number.isFinite(t)) return;
+  }
+  let delta = screenD != null ? (drag.dragBaseDeltaMm || 0) + screenD : (drag.dragBaseDeltaMm || 0) + (t - (drag.dragStartT ?? drag.startT ?? 0));
   const step = computeAutoWheelStep({ e, worldPt: drag.origin }).mm;
   if (!e.altKey && step > 0) delta = snapToStep(delta, step);
   drag.deltaMm = delta;
@@ -5597,6 +5643,8 @@ window.addEventListener('pointerup', async (e) => {
     return;
   }
   if (drag.sticky) {
+    // CC-224: a click on the Push/Pull HUD (mode buttons, close) is not a second click in the viewport.
+    if (ppPointerOnUi(e)) return;
     const commitMm = pushPullCommitReady(drag.frozenCommitMm) ? drag.frozenCommitMm
       : (pushPullCommitReady(drag.deltaMm) ? drag.deltaMm : drag.lastNonZeroDeltaMm);
     drag.freezeCommit = false;
@@ -5657,6 +5705,8 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ctxMenuEl) {
     e.preventDefault(); e.stopImmediatePropagation();
     closePartContextMenu();
+    document.getElementById('cad-context-bar')?.classList.add('hidden'); window.__cc221CtxClosed = true; // CC-221
+    document.querySelectorAll('#ref-part-menu, #ref-ctx-menu').forEach((m) => { m.style.display = 'none'; }); // CC-221
     return;
   }
   const ppOpen = !!ppDrag || (ppGizmoGroup.visible && !!getActivePpTarget());
@@ -5833,6 +5883,8 @@ function finishRectangleFace(sk) {
   selectedSketch = sk;
   activeSketch = null;
   clearGroup(sketchGroup);
+  clearLiveDrawDims();
+  if (typeof hudDims !== 'undefined' && hudDims) hudDims.hide();
   maybeAutoDimensionSketch(sk);
   applyAutoSketchConstraints(sk);
   renderDrawnSketches();
@@ -5844,6 +5896,9 @@ function finishRectangleFace(sk) {
   if (statusHintEl) statusHintEl.textContent = hint;
   showToast(hint);
   commitClientScene('rect', 'Rectangle');
+  // CC-224: the typed "w,h" must not linger in the measurement box for the next tool.
+  vcbBuffer = '';
+  updateVcbPill();
 }
 
 function allPickableSketches() {
@@ -6385,9 +6440,57 @@ function lockSketchPlaneFromFace(hit) {
   return true;
 }
 
-function sketchPlaneSnapOpts() {
-  if (!sketchDrawPlane) return {};
-  return { planeOrigin: sketchDrawPlane.planeOrigin, planeNormal: sketchDrawPlane.normal };
+// CC-222: SketchUp-style Auto plane. Looking down at the ground (> ~25 deg) draws on Ground XY;
+// looking mostly horizontally picks the vertical plane most facing the camera (Front XZ or Side YZ).
+function autoWorldSketchPlane(origin) {
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  const o = origin ? asVec3(origin).clone() : new THREE.Vector3(0, 0, 0);
+  if (Math.abs(dir.z) >= 0.42) {
+    return { planeOrigin: o, uAxis: new THREE.Vector3(1, 0, 0), vAxis: new THREE.Vector3(0, 1, 0), normal: new THREE.Vector3(0, 0, 1), targetPartId: null, label: 'Ground' };
+  }
+  if (Math.abs(dir.y) >= Math.abs(dir.x)) {
+    return { planeOrigin: o, uAxis: new THREE.Vector3(1, 0, 0), vAxis: new THREE.Vector3(0, 0, 1), normal: new THREE.Vector3(0, dir.y >= 0 ? -1 : 1, 0), targetPartId: null, label: 'Front' };
+  }
+  return { planeOrigin: o, uAxis: new THREE.Vector3(0, 1, 0), vAxis: new THREE.Vector3(0, 0, 1), normal: new THREE.Vector3(dir.x >= 0 ? -1 : 1, 0, 0), targetPartId: null, label: 'Side' };
+}
+
+function isPlanarAutoTool(tool = activeTool) {
+  return tool === 'rect' || tool === 'center_rect' || tool === 'circle' || tool === 'circle_2pt' || tool === 'circle_3pt'
+    || tool === 'polygon' || tool === 'arc' || tool === 'rot_rect';
+}
+
+// CC-222: basis for a new planar sketch started with no locked sketch plane.
+// Existing face under the cursor wins; otherwise Auto follows the camera (SketchUp).
+function autoStartPlaneBasis(snap, e) {
+  let fh = snap && snap.faceHit;
+  if ((!fh || !fh.face || !fh.face.normal) && e && typeof pickFaceAtEvent === 'function') {
+    try {
+      const hit = pickFaceAtEvent(e);
+      if (hit && hit.face && hit.face.normal) fh = hit;
+    } catch (_) {}
+  }
+  if (fh && fh.face && fh.face.normal) return { basis: makePlaneBasis(fh.face.normal), fh };
+  if (sketchPlaneMode === 'auto' && isPlanarAutoTool()) {
+    const p = autoWorldSketchPlane(snap && snap.pos);
+    return { basis: { u: p.uAxis.clone(), v: p.vAxis.clone(), n: p.normal.clone() }, fh: fh || null };
+  }
+  return { basis: makePlaneBasis((fh && fh.face && fh.face.normal) || [0, 0, 1]), fh: fh || null };
+}
+
+function sketchPlaneSnapOpts(e) {
+  if (sketchDrawPlane) return { planeOrigin: sketchDrawPlane.planeOrigin, planeNormal: sketchDrawPlane.normal };
+  if (sketchPlaneMode === 'auto' && isPlanarAutoTool()) {
+    if (e && typeof pickFaceAtEvent === 'function') {
+      try {
+        const fh = pickFaceAtEvent(e);
+        if (fh && fh.face && fh.face.normal) return {};
+      } catch (_) {}
+    }
+    const p = autoWorldSketchPlane(new THREE.Vector3(0, 0, 0));
+    return { planeOrigin: p.planeOrigin, planeNormal: p.normal };
+  }
+  return {};
 }
 
 function sketchExtrudeMakesNewPart() {
@@ -6696,7 +6799,7 @@ async function commitHudDims() {
     if (!pushPullCommitReady(d)) { showToast('Invalid expression', true); return true; }
     ppDistInput.value = fmtLen(d);
     hudDims.hide();
-    await applyPushPull();
+    await applyPushPull(d);
     return true;
   }
   if (kind === 'offset' && offsetState) {
@@ -6774,12 +6877,41 @@ function applyAutoSketchConstraints(sk) {
   refreshConstraintGlyphs();
 }
 
+function cc223ConstraintAnchor(c) {
+  const sk = drawnSketches.find((s) => s && s.id === c.sketchId);
+  if (!sk || c.edge == null || c.type === 'coincident') return c.anchor;
+  try {
+    let a = null, b = null;
+    if (sk.kind === 'rect') {
+      const o = asVec3(sk.planeOrigin), u = asVec3(sk.uAxis), v = asVec3(sk.vAxis);
+      const corner = (uu, vv) => o.clone().addScaledVector(u, uu).addScaledVector(v, vv);
+      const cs = [corner(sk.uMin, sk.vMin), corner(sk.uMax, sk.vMin), corner(sk.uMax, sk.vMax), corner(sk.uMin, sk.vMax)];
+      a = cs[c.edge % 4]; b = cs[(c.edge + 1) % 4];
+    } else {
+      const pts = (sk.worldPoints || []).map(asVec3);
+      if (pts.length > c.edge + 1) { a = pts[c.edge]; b = pts[c.edge + 1]; }
+      else if (sk.closed && pts.length > 2 && c.edge === pts.length - 1) { a = pts[pts.length - 1]; b = pts[0]; }
+    }
+    if (a && b) { const m = a.clone().add(b).multiplyScalar(0.5); return { x: m.x, y: m.y, z: m.z }; }
+  } catch (_) {}
+  return c.anchor;
+}
+
+let cc223GlyphCamSig = '';
+function cc223SyncConstraintGlyphsToCamera() {
+  if (!sketchConstraints.length) return;
+  const sig = camera.matrixWorld.elements.map((v) => v.toFixed(4)).join(',') + '|' + camera.projectionMatrix.elements[5].toFixed(4) + '|' + renderer.domElement.clientWidth + 'x' + renderer.domElement.clientHeight;
+  if (sig === cc223GlyphCamSig) return;
+  cc223GlyphCamSig = sig;
+  try { refreshConstraintGlyphs(); } catch (_) {}
+}
+
 function refreshConstraintGlyphs() {
   const host = document.getElementById('viewport-wrap') || document.getElementById('viewport');
   const driving = (typeof placedDims !== 'undefined' ? placedDims : []).filter((d) => d && d.sketchId && dimModeOf(d) === 'driving').length;
   renderConstraintGlyphs({
     host,
-    constraints: sketchConstraints.filter((c) => drawnSketches.some((sk) => sk.id === c.sketchId)),
+    constraints: sketchConstraints.filter((c) => drawnSketches.some((sk) => sk.id === c.sketchId && !sk.hidden)).map((c) => ({ ...c, anchor: cc223ConstraintAnchor(c) })),
     selectedId: selectedConstraintId,
     status: constraintStatus(drawnSketches, sketchConstraints, driving),
     interactive: activeTool === 'select',
@@ -7061,9 +7193,28 @@ function maybeAutoDimensionSketch(sk) {
     const a = uvToWorld(sk, sk.uMin, sk.vMin, 0);
     const b = uvToWorld(sk, sk.uMax, sk.vMin, 0);
     const c = uvToWorld(sk, sk.uMin, sk.vMax, 0);
-    const off = Math.max(12, Math.abs(sk.uMax - sk.uMin) * 0.08);
-    addDim(a, b, sk.vAxis.clone().multiplyScalar(-off), 'u');
-    addDim(a, c, sk.uAxis.clone().multiplyScalar(-off), 'v');
+    // CC-222: offset auto dims clearly outside the edges (past the H/V constraint badges).
+    // Dim endpoints are anchored on the uMin/vMin edges, so offsets are measured from those edges.
+    // A vertical rectangle sitting near the ground would put its width dim below the ground (lost in the grid),
+    // so push that dim past the TOP edge instead; likewise for a height dim that would fall below ground.
+    const off = Math.max(22, Math.min(40, Math.max(Math.abs(sk.uMax - sk.uMin), Math.abs(sk.vMax - sk.vMin)) * 0.18));
+    const uAx = asVec3(sk.uAxis).clone().normalize();
+    const vAx = asVec3(sk.vAxis).clone().normalize();
+    const vSpan = Math.abs(sk.vMax - sk.vMin);
+    const uSpan = Math.abs(sk.uMax - sk.uMin);
+    const vSign = sk.vMax >= sk.vMin ? 1 : -1;
+    const uSign = sk.uMax >= sk.uMin ? 1 : -1;
+    let offW = vAx.clone().multiplyScalar(-vSign * off);
+    let offH = uAx.clone().multiplyScalar(-uSign * off);
+    const n = sk.normal ? asVec3(sk.normal) : new THREE.Vector3(0, 0, 1);
+    if (Math.abs(n.z) < 0.5) {
+      const wMid = a.clone().add(b).multiplyScalar(0.5);
+      if (offW.z < -0.3 && wMid.z - off < 1.0) offW = vAx.clone().multiplyScalar(vSign * (vSpan + off));
+      const hMid = a.clone().add(c).multiplyScalar(0.5);
+      if (offH.z < -0.3 && hMid.z - off < 1.0) offH = uAx.clone().multiplyScalar(uSign * (uSpan + off));
+    }
+    addDim(a, b, offW, 'u');
+    addDim(a, c, offH, 'v');
     if (sk.centered) {
       const center = uvToWorld(sk, (sk.uMin + sk.uMax) * 0.5, (sk.vMin + sk.vMax) * 0.5, 0);
       sk.centerWorld = [center.x, center.y, center.z];
@@ -7810,7 +7961,8 @@ function finalizeSketch(sk) {
   if (statusHintEl) statusHintEl.textContent = hint;
   showToast(hint);
   maybeAutoDimensionSketch(sk);
-  commitClientScene(activeTool || sk?.kind || 'rect', 'Closed sketch face');
+  const skHistLabel = (sk?.kind === 'arc' || activeTool === 'arc') ? 'Arc' : 'Closed sketch face';
+  commitClientScene(activeTool || sk?.kind || 'rect', skHistLabel);
 }
 
 // ---- Move (M) State ----
@@ -7934,6 +8086,61 @@ const MOVE_AXIS_INFO = {
   z: { color: 0x3b82f6, label: 'On Blue Axis' },
 };
 
+// ---- CC-221 (port of CC-220): SketchUp-style axis snap by screen distance + ray-to-axis closest point ----
+function cc221MouseRay(e) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  return { origin: raycaster.ray.origin.clone(), dir: raycaster.ray.direction.clone().normalize() };
+}
+const CC221_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+function cc221ClosestOnAxis(e, base, key) {
+  const A = new THREE.Vector3(...CC221_AXES[key]);
+  const { origin: O, dir: D } = cc221MouseRay(e);
+  const w0 = O.clone().sub(base);
+  const b = D.dot(A), d = D.dot(w0), ee = A.dot(w0);
+  const denom = 1 - b * b;
+  if (denom < 1e-6) return null;
+  const t = (ee - b * d) / denom;
+  return { pt: base.clone().addScaledVector(A, t), t };
+}
+function cc221ScreenAxisNear(e, base, tolPx = 20) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const s0 = projectToScreen(base);
+  if (!s0) return null;
+  let best = null;
+  for (const key of ['x', 'y', 'z']) {
+    const A = new THREE.Vector3(...CC221_AXES[key]);
+    let vx = 0, vy = 0;
+    for (const sgn of [1, -1]) {
+      const sp = projectToScreen(base.clone().addScaledVector(A, sgn * 50));
+      if (!sp) continue;
+      const dx = sp.x - s0.x, dy = sp.y - s0.y;
+      if (Math.hypot(dx, dy) > Math.hypot(vx, vy)) { vx = dx; vy = dy; }
+    }
+    const len = Math.hypot(vx, vy);
+    if (len < 4) continue;
+    const wx = mx - s0.x, wy = my - s0.y;
+    const dist = Math.abs(wx * vy - wy * vx) / len;
+    // Only count the cursor as near the axis once it has moved along it (not while still at the base point).
+    const along = (wx * vx + wy * vy) / len;
+    if (dist <= tolPx && Math.abs(along) >= 3 && (!best || dist < best.dist)) best = { key, dist };
+  }
+  return best ? best.key : null;
+}
+function cc221PlaneTarget(e, base) {
+  const { dir } = cc221MouseRay(e);
+  let pt = null;
+  if (Math.abs(dir.z) > 0.12) pt = rayIntersectPlane(e, base, new THREE.Vector3(0, 0, 1));
+  if (!pt) {
+    const camDir = new THREE.Vector3();
+    camera.getWorldDirection(camDir);
+    pt = rayIntersectPlane(e, base, camDir);
+  }
+  return pt;
+}
+
 function updateMoveFromEvent(e) {
   if (!moveState) return;
   // In Copy/Replica mode the original stays put, so it remains a valid inference target.
@@ -7942,20 +8149,31 @@ function updateMoveFromEvent(e) {
   const precise = moveSnapIsPrecise(snap) || !!(snap && (snap.kind === 'bbox_corner' || snap.label === 'Box Corner'));
   const engLock = ensureInferenceEngine()?.getLockState?.()?.axisLock;
   const lock = moveState.axisLock || ((engLock === 'x' || engLock === 'y' || engLock === 'z') ? engLock : null);
-  const inferred = lock || inferMoveAxisFromScreen(e, moveState.basePt, !!e.shiftKey);
+  // CC-221: axis snap decided in screen space against the R/G/B guides through the base point;
+  // the 3D target is the closest point on that axis line to the mouse ray. Face hits never set depth.
+  const inferred = lock || (e.shiftKey ? inferMoveAxisFromScreen(e, moveState.basePt, true) : cc221ScreenAxisNear(e, moveState.basePt, 20));
   let targetPt = null;
   let axisKey = null;
-  if (inferred && !precise) {
-    const axis = inferred === 'x' ? new THREE.Vector3(1, 0, 0) : inferred === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
-    // Closest point on the 3D axis to the mouse ray. Face hits behind the cursor never set depth.
-    targetPt = closestPointOnAxisToMouseRay(e, moveState.basePt, axis);
+  if (inferred) {
+    const A = new THREE.Vector3(...CC221_AXES[inferred]);
+    let t = null;
+    if (precise && snap && snap.pos) {
+      const off = snap.pos.clone().sub(moveState.basePt);
+      const ts = off.dot(A);
+      const onAxis = off.clone().addScaledVector(A, -ts).length() < 0.05;
+      if (onAxis) t = ts;
+    }
+    if (t == null) {
+      const c = cc221ClosestOnAxis(e, moveState.basePt, inferred);
+      t = c ? c.t : 0;
+    }
+    targetPt = moveState.basePt.clone().addScaledVector(A, t);
     axisKey = inferred;
   } else if (precise && snap) {
     targetPt = snap.pos.clone();
   } else {
-    // Free move: stay on a camera-facing plane through the clicked base point.
-    targetPt = rayIntersectPlane(e, moveState.basePt, cameraFacingPlaneNormal())
-      || rayIntersectPlane(e, moveState.basePt, new THREE.Vector3(0, 0, 1));
+    // Free move: ground plane through the clicked base point (camera plane fallback).
+    targetPt = cc221PlaneTarget(e, moveState.basePt);
   }
   if (!targetPt) return;
   let delta = targetPt.clone().sub(moveState.basePt);
@@ -8059,13 +8277,33 @@ function referencePartDisplayName(parts) {
   const list = (parts || []).filter(Boolean);
   const src = list.find(p => p.reference_source)?.reference_source || '';
   const stem = src ? String(src).split(/[\\/]/).pop().replace(/\.(step|stp|skp|sc|3mf|stl|chipcad\.json|chipcad)$/i, '') : '';
+  // CC-221: name the Reference Part group that the given parts actually belong to
+  // (their reference_group / tree parent), never simply the first assembly in the list.
   const hierName = (() => {
+    const first = list[0];
+    if (!first) return '';
     const ph = appState?.scene_meta?.partHierarchy;
     const assemblies = ph && Array.isArray(ph.assemblies) ? ph.assemblies : [];
-    const top = assemblies.find(a => a && (!a.parentId || a.parentId === ''));
-    return top && top.name ? top.name : '';
+    const byId = (id) => assemblies.find(a => a && String(a.id) === String(id));
+    if (first.reference_group) {
+      const a = byId(first.reference_group);
+      if (a && a.name) return a.name;
+    }
+    try {
+      let parent = hierParent(pk(first.id));
+      let guard = 0;
+      let topAsm = null;
+      while (parent && isAsmKey(parent) && guard++ < 32) {
+        topAsm = parent;
+        const up = hierParent(parent);
+        parent = up && isAsmKey(up) ? up : null;
+      }
+      if (topAsm) { const nm = hierName(topAsm); if (nm) return nm; }
+    } catch (_) {}
+    return '';
   })();
-  return stem || hierName || (list[0] && list[0].name) || 'Reference Part';
+  const baseName = (list[0] && list[0].name) ? String(list[0].name).replace(/\s*\(\d+\)\s*$/, '') : '';
+  return stem || hierName || baseName || 'Reference Part';
 }
 
 function referencePartTitle(parts) {
@@ -8273,7 +8511,7 @@ async function applyLastMoveArray(arr) {
     rebuildSnapCache();
     await commitClientScene('copy', 'Sketch array');
   } else {
-    const ids = selectedMovePartIds(lastMoveCopy.partId);
+    const ids = (lastMoveCopy.ids && lastMoveCopy.ids.length) ? lastMoveCopy.ids : selectedMovePartIds(lastMoveCopy.partId);
     for (let i = 1; i < offsets.length; i++) {
       const res = await fetch('/api/parts/transform-batch', {
         method: 'POST',
@@ -8349,7 +8587,7 @@ async function commitMove(delta) {
   if (st.copy && v014Ctrl) {
     v014Ctrl.recordMoveCopy({ partId: st.partId, dx: delta.x, dy: delta.y, dz: delta.z });
   }
-  if (st.copy) lastMoveCopy = { partId: st.partId, dx: delta.x, dy: delta.y, dz: delta.z };
+  if (st.copy) lastMoveCopy = { partId: st.partId, ids: moveIds.slice(), dx: delta.x, dy: delta.y, dz: delta.z };
   const snapNote = st.alignLabel ? (' · ' + st.alignLabel) : '';
   showToast(`${st.copy ? 'Copied' : 'Moved'} ${fmtLenUnit(delta.length())}${snapNote}`);
   if (!st.copy) {
@@ -8359,9 +8597,19 @@ async function commitMove(delta) {
 
 // ---- Rotate (Q) State ----
 let rotState = null;
+let cc221RotateAxisLock = null; // CC-221
+function cc221RotateAxisLockVec() {
+  if (!cc221RotateAxisLock) return null;
+  return cc221RotateAxisLock === 'x' ? new THREE.Vector3(1, 0, 0) : (cc221RotateAxisLock === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1));
+}
 
 function buildProtractorVisual(pivot, axis, radius, refArm, angleDeg) {
   clearGroup(toolPreviewGroup);
+  if (window.ChipCADProtractor0159 && typeof window.ChipCADProtractor0159.draw === 'function') {
+    // CC-221: SketchUp tick-marked axis-colored protractor.
+    window.ChipCADProtractor0159.draw(toolPreviewGroup, pivot, axis, refArm, angleDeg);
+    return;
+  }
   const basis = makePlaneBasis([axis.x, axis.y, axis.z]);
   const ringPts = [];
   for (let i = 0; i <= 64; i++) {
@@ -8920,6 +9168,7 @@ let dimState = null; // { phase: 'second'|'pull', p1, p2?, partId, offsetVec? }
 let dimOffsetSnapGuide = null;
 let lastPushPullDistance = null;
 let lastMoveCopy = null;
+let moveCopyArmed = false;
 const liveDimEls = [];
 const placedDimEls = new Map(); // placed dim object -> label record
 const liveDimOffsets = new Map(); // "partId:axis" -> THREE.Vector3 custom offset
@@ -9073,7 +9322,7 @@ function dimLine(a, b, mat, order = 960) {
     const view = camera.position.clone().sub(mid);
     let side = new THREE.Vector3().crossVectors(dir, view);
     if (side.lengthSq() < 1e-10) side = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 0, 1));
-    side.normalize().multiplyScalar(dimWorldPerPx(mid) * 1.05);
+    side.normalize().multiplyScalar(dimWorldPerPx(mid) * 0.45); // CC-223: razor-thin drafting lines
     const geo = new THREE.BufferGeometry().setFromPoints([
       p.clone().add(side), q.clone().add(side), q.clone().sub(side),
       p.clone().add(side), q.clone().sub(side), p.clone().sub(side),
@@ -10197,6 +10446,7 @@ function animate() {
   updateCircleRadiusPill();
   updateNavWidget();
   updateDimensionOverlays();
+  cc223SyncConstraintGlyphsToCamera();
   if (window.ChipCADInteract) window.ChipCADInteract.tick();
   renderer.render(scene, camera);
 }
@@ -10396,9 +10646,15 @@ function initPaintBucketUi() {
     const lbl = document.createElement('span');
     lbl.textContent = def.name;
     btn.append(chip, lbl);
+    btn.dataset.matId = def.id;
     btn.onclick = () => {
+      paintState.tab = 'materials';
       paintState.material = def.id;
       paintState.clearMat = false;
+      document.getElementById('paint-tab-colors')?.classList.remove('active');
+      document.getElementById('paint-tab-materials')?.classList.add('active');
+      document.getElementById('paint-colors-pane')?.classList.add('hidden');
+      document.getElementById('paint-materials-pane')?.classList.remove('hidden');
       mGrid.querySelectorAll('.mat-swatch-btn').forEach(b => b.classList.toggle('active', b === btn));
     };
     mGrid.appendChild(btn);
@@ -10719,9 +10975,9 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       const snap = findRotatePivotSnap(e);
       showSnapVisual(snap, e);
       if (snap) {
-        const n = snap.faceHit?.face?.normal
+        const n = cc221RotateAxisLockVec() || (snap.faceHit?.face?.normal
           ? new THREE.Vector3(...snap.faceHit.face.normal).normalize()
-          : new THREE.Vector3(0, 0, 1);
+          : new THREE.Vector3(0, 0, 1));
         const rad = Math.max(camera.position.distanceTo(snap.pos) * 0.08, 12);
         buildProtractorVisual(snap.pos, n, rad, null, 0);
       }
@@ -10811,7 +11067,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   }
 
   if (['rect', 'center_rect', 'circle', 'circle_2pt', 'circle_3pt', 'move', 'tape', 'dim', 'polygon', 'rot_rect'].includes(activeTool)) {
-    const snap = findSnap(e, sketchPlaneSnapOpts());
+    const snap = findSnap(e, sketchPlaneSnapOpts(e));
     showSnapVisual(snap, e);
     if (activeTool === 'dim' && dimState) {
       clearGroup(toolPreviewGroup);
@@ -10893,7 +11149,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 
   hoveredSubEntity = null;
   if (activeTool !== 'select' && activeTool !== 'paint' && activeTool !== 'push_pull') {
-    const snap = findSnap(e, sketchPlaneSnapOpts());
+    const snap = findSnap(e, sketchPlaneSnapOpts(e));
     showSnapVisual(snap, e);
     return;
   }
@@ -11450,7 +11706,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
     const corner = pickSelectedBoxCorner(e);
     if (corner && selectedPartId) {
       if (activeTool !== 'move') setTool('move');
-      moveState = { partId: selectedPartId, basePt: corner.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: !!e.ctrlKey };
+      moveState = { partId: selectedPartId, basePt: corner.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: !!(e.ctrlKey || moveCopyArmed) }; moveCopyArmed = false;
       if (statusHintEl) statusHintEl.textContent = 'Move: Click destination, type distance + Enter, Arrow keys lock X/Y/Z, Ctrl = Copy.';
       showToast('Point-to-Point Move from Box Corner');
       return;
@@ -11491,14 +11747,14 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
   }
 
   if (activeTool === 'circle_2pt' || activeTool === 'circle_3pt') {
-    const snap = findSnap(e, drawState ? { planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal } : sketchPlaneSnapOpts());
+    const snap = findSnap(e, drawState ? { planeOrigin: drawState.planeOrigin, planeNormal: drawState.normal } : sketchPlaneSnapOpts(e));
     if (!snap) return;
     if (!drawState) {
       clearActiveSketch(); hideHuds();
       const fh = snap.faceHit;
       const basis = sketchDrawPlane
         ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
-        : makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+        : autoStartPlaneBasis(snap, e).basis;
       const planeOrigin = sketchDrawPlane ? sketchDrawPlane.planeOrigin.clone() : snap.pos.clone();
       const rel = snap.pos.clone().sub(planeOrigin);
       const u0 = sketchDrawPlane ? rel.dot(basis.u) : 0;
@@ -11545,24 +11801,27 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
 
   if (isRectDrawTool() || activeTool === 'circle') {
     if (!drawState) {
-      // A just-placed face is often only a few pixels wide after Zoom Extents.
-      // Clicking it starts Push/Pull, matching the placement hint.
-      if (isRectDrawTool()) {
-        const faceHit = pickSketchFaceAtEvent(e, 12);
-        if (faceHit && faceHit.sketch) {
-          startPushPullOnSketch(faceHit.sketch);
-          return;
-        }
-      }
+      // CC-223: no auto Push/Pull. Clicking inside an existing sketch face with the
+      // Rectangle tool starts a new rectangle on that face (SketchUp behavior).
       clearActiveSketch();
       hideHuds();
-      const snap = findSnap(e, sketchPlaneSnapOpts());
+      let snap = findSnap(e, sketchPlaneSnapOpts(e));
       if (!snap) return;
-      const fh = snap.faceHit;
-      const normalArr = sketchDrawPlane ? [sketchDrawPlane.normal.x, sketchDrawPlane.normal.y, sketchDrawPlane.normal.z] : (fh?.face?.normal || [0, 0, 1]);
+      // CC-224: in Auto, a midpoint/endpoint of a hidden edge (e.g. the bottom edge seen
+      // through the top face in iso) must not pull the new shape off the face under the cursor.
+      if (!sketchDrawPlane && sketchPlaneMode === 'auto' && snap.pos) {
+        const hoverFace = pickFaceAtEvent(e);
+        if (hoverFace && hoverFace.face && hoverFace.face.normal && hoverFace.point) {
+          const fn = new THREE.Vector3(...hoverFace.face.normal).normalize();
+          const offPlane = Math.abs(snap.pos.clone().sub(hoverFace.point).dot(fn));
+          if (offPlane > 0.6) snap = { ...snap, pos: hoverFace.point.clone(), kind: 'on_face', label: 'On Face', faceHit: hoverFace };
+        }
+      }
+      const autoPick = sketchDrawPlane ? null : autoStartPlaneBasis(snap, e);
+      const fh = autoPick ? autoPick.fh : snap.faceHit;
       const basis = sketchDrawPlane
         ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
-        : makePlaneBasis(normalArr);
+        : autoPick.basis;
       const planeOrigin = sketchDrawPlane ? sketchDrawPlane.planeOrigin.clone() : snap.pos.clone();
       const rel = snap.pos.clone().sub(planeOrigin);
       const uStart = sketchDrawPlane ? rel.dot(basis.u) : 0;
@@ -11637,8 +11896,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
           basePt: snap.pos.clone(),
           curDelta: new THREE.Vector3(),
           axisLock: null,
-          copy: !!e.ctrlKey,
-        };
+          copy: !!(e.ctrlKey || moveCopyArmed),
+        }; moveCopyArmed = false;
         statusHintEl.textContent = stretch
           ? 'Move: Stretch the selected edge or point. Click destination, or type a distance + Enter. Arrow keys lock an axis.'
           : 'Move: Click destination, type distance + Enter, Ctrl = Copy, then x5 for a row.';
@@ -11664,8 +11923,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
           basePt: base,
           curDelta: new THREE.Vector3(),
           axisLock: null,
-          copy: !!e.ctrlKey,
-        };
+          copy: !!(e.ctrlKey || moveCopyArmed),
+        }; moveCopyArmed = false;
         statusHintEl.textContent = 'Move: Click destination, type distance + Enter, Ctrl = Copy.';
         return;
       }
@@ -11675,7 +11934,8 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
       }
       if (!(hierGroupSel && hierGroupSel.has(pid)) && !hierSelectedAsmKey) selectedPartId = pid;
       renderPartsList(); renderInspector();
-      moveState = { partId: pid, basePt: snap.pos.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: e.ctrlKey };
+      moveState = { partId: pid, basePt: snap.pos.clone(), curDelta: new THREE.Vector3(), axisLock: null, copy: !!(e.ctrlKey || moveCopyArmed) };
+      moveCopyArmed = false;
       statusHintEl.textContent = 'Move: Click destination, type distance + Enter, Arrow keys lock X/Y/Z, Ctrl = Copy.';
     } else {
       await commitMove(moveState.curDelta.clone());
@@ -11698,7 +11958,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
         hierGroupSel = new Set(refIds);
         selectedPartId = refIds[0];
       }
-      const axis = sketchTargets.length
+      const axis = (!sketchTargets.length && cc221RotateAxisLockVec()) ? cc221RotateAxisLockVec() : sketchTargets.length
         ? asVec3(sketchTargets[0].normal || [0, 0, 1]).normalize()
         : (snap.faceHit?.face?.normal
           ? new THREE.Vector3(...snap.faceHit.face.normal).normalize()
@@ -11713,6 +11973,7 @@ renderer.domElement.addEventListener('pointerup', async (e) => {
         sketchSnaps: sketchTargets.length ? sketchTargets.map(snapshotSketchForRotate) : null,
         pivot: snap.pos.clone(),
         axis,
+        baseAxis: axis.clone(),
         refArm: null,
         angleDeg: 0,
       };
@@ -12128,14 +12389,15 @@ ppDistInput.addEventListener('input', () => {
 });
 
 let ppApplyBusy = false;
-async function applyPushPull() {
+async function applyPushPull(explicitMm) {
   // CC-113: two Enter handlers are bound to the distance box; ignore the duplicate call so Enter applies exactly once.
   if (ppApplyBusy) return false;
   ppApplyBusy = true;
-  try { return await applyPushPullInner(); } finally { ppApplyBusy = false; }
+  try { return await applyPushPullInner(explicitMm); } finally { ppApplyBusy = false; }
 }
-async function applyPushPullInner() {
-  const distMm = parseLenMm(ppDistInput.value);
+async function applyPushPullInner(explicitMm) {
+  const hasExplicit = Number.isFinite(explicitMm) && Math.abs(explicitMm) >= 0.01;
+  const distMm = hasExplicit ? explicitMm : parseLenMm(ppDistInput.value);
   const activeDrag = ppDrag;
   if (String(ppDistInput.value || '').trim() && !Number.isFinite(distMm)) {
     showExprHint(ppDistInput, 'Invalid expression');
@@ -12163,8 +12425,8 @@ async function applyPushPullInner() {
     selectedFaces = [selectedFace];
   }
   if (!selectedFace) return false;
-  const hudMm = hudDims.kind?.() === 'extrude' ? hudParseLen(hudDims.typedText('distance') || '') : NaN;
-  const commitMm = resolvePushPullCommitMm({
+  const hudMm = hasExplicit ? explicitMm : (hudDims.kind?.() === 'extrude' ? hudParseLen(hudDims.typedText('distance') || '') : NaN);
+  const commitMm = hasExplicit ? explicitMm : resolvePushPullCommitMm({
     deltaMm: ppDrag ? ppDrag.deltaMm : distMm,
     lastNonZeroDeltaMm: ppDrag ? ppDrag.lastNonZeroDeltaMm : null,
     typedMm: distMm,
@@ -15840,6 +16102,33 @@ document.addEventListener('keydown', (e) => {
     }
   }
 
+  // CC-221: Rotate (Q) arrow keys lock the protractor to Red/Green/Blue axes, like SketchUp.
+  if (activeTool === 'rotate' && ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(e.key) && !(e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA'))) {
+    e.preventDefault();
+    const want = e.key === 'ArrowRight' ? 'x' : (e.key === 'ArrowLeft' ? 'y' : (e.key === 'ArrowUp' ? 'z' : null));
+    cc221RotateAxisLock = (want && cc221RotateAxisLock !== want) ? want : null;
+    if (rotState && rotState.phase === 'arm') {
+      if (cc221RotateAxisLock) rotState.axis = cc221RotateAxisLockVec();
+      else if (rotState.baseAxis) rotState.axis = rotState.baseAxis.clone();
+    }
+    const lbl = { x: 'Red Axis (X)', y: 'Green Axis (Y)', z: 'Blue Axis (Z)' };
+    showToast(cc221RotateAxisLock ? ('Protractor locked: ' + lbl[cc221RotateAxisLock]) : 'Protractor unlocked');
+    return;
+  }
+
+  // CC-222: SketchUp arrow-key plane locking for planar draw tools (before the first click).
+  if (['ArrowRight', 'ArrowLeft', 'ArrowUp'].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey
+      && isPlanarAutoTool() && !drawState && !arcState && !rotRectState && !polyState
+      && !(e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA'))) {
+    e.preventDefault();
+    const want = e.key === 'ArrowUp' ? 'ground' : (e.key === 'ArrowLeft' ? 'front' : 'side');
+    const next = sketchPlaneMode === want ? 'auto' : want;
+    setSketchPlaneMode(next);
+    const lbl = { auto: 'Auto (follows the camera)', ground: 'Ground (Red + Green)', front: 'Front (Red + Blue)', side: 'Side (Green + Blue)' };
+    if (statusHintEl) statusHintEl.textContent = 'Sketch plane: ' + lbl[next] + '. Arrow Up = Ground, Left = Front, Right = Side; press again for Auto.';
+    return;
+  }
+
   // v0.1.5a: Global SketchUp Arrow-key & Shift inference locking
   if (['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
     const eng = ensureInferenceEngine();
@@ -15867,10 +16156,15 @@ document.addEventListener('keydown', (e) => {
 
   if (typeof handleV013KeyDown === 'function' && handleV013KeyDown(e)) return;
 
-  if (moveState && e.key === 'Control') {
-    moveState.copy = !moveState.copy;
-    showToast(moveState.copy ? '+ Copy / Replica ON (original stays)' : 'Copy / Replica OFF');
-    renderMovePreview(moveState.basePt, moveState.curDelta, moveState.axisKey ? MOVE_AXIS_INFO[moveState.axisKey].color : 0x94a3b8, moveState.axisKey);
+  if (e.key === 'Control' && (moveState || activeTool === 'move')) {
+    if (moveState) {
+      moveState.copy = !moveState.copy;
+      showToast(moveState.copy ? '+ Copy / Replica ON (original stays)' : 'Copy / Replica OFF');
+      renderMovePreview(moveState.basePt, moveState.curDelta, moveState.axisKey ? MOVE_AXIS_INFO[moveState.axisKey].color : 0x94a3b8, moveState.axisKey);
+    } else {
+      moveCopyArmed = !moveCopyArmed;
+      showToast(moveCopyArmed ? '+ Copy / Replica ON (original stays)' : 'Copy / Replica OFF');
+    }
     return;
   }
 
@@ -16546,13 +16840,25 @@ function saveSceneMetaToServer() {
   const cur = (appState && appState.scene_meta && typeof appState.scene_meta === 'object') ? { ...appState.scene_meta } : {};
   const meta = {
     ...cur,
-    section: {
-      enabled: sectionState.enabled,
-      showPlane: sectionState.showPlane,
-      axis: sectionState.axis,
-      origin: [sectionState.origin.x, sectionState.origin.y, sectionState.origin.z],
-      normal: [sectionState.normal.x, sectionState.normal.y, sectionState.normal.z],
-    },
+    section: (() => {
+      const cs = window.ChipCADSection?.getState?.();
+      if (cs && cs.enabled) {
+        return {
+          enabled: true,
+          showPlane: cs.showPlane !== false,
+          axis: cs.axis || 'x',
+          origin: Array.isArray(cs.anchor) ? cs.anchor : [0, 0, 0],
+          normal: Array.isArray(cs.normal) ? cs.normal : [1, 0, 0],
+        };
+      }
+      return {
+        enabled: sectionState.enabled,
+        showPlane: sectionState.showPlane,
+        axis: sectionState.axis,
+        origin: [sectionState.origin.x, sectionState.origin.y, sectionState.origin.z],
+        normal: [sectionState.normal.x, sectionState.normal.y, sectionState.normal.z],
+      };
+    })(),
     drawnCount: drawnSketches.length,
     placedDims: serializePlacedDims(),
   };
@@ -17931,13 +18237,25 @@ function onSetToolV013(tool) {
     return true;
   }
   if (tool === 'section') {
+    if (window.ChipCADSection && typeof window.ChipCADSection.setEnabled === 'function') {
+      sectionState.enabled = false;
+      const secChk = document.getElementById('sec-active');
+      if (secChk) secChk.checked = false;
+      document.getElementById('hud-section')?.classList.add('hidden');
+      applySectionPlane();
+      window.ChipCADSection.setEnabled(true);
+      statusHintEl.textContent = 'Section Plane (X): Slide Depth or drag the orange gizmo. Click X/Y/Z or Pick Face to orient.';
+      return true;
+    }
     sectionState.enabled = true;
-    document.getElementById('sec-active').checked = true;
+    const secChk = document.getElementById('sec-active');
+    if (secChk) secChk.checked = true;
     document.getElementById('hud-section')?.classList.remove('hidden');
     syncSectionSliderRange(true);
     const sv = parseFloat(document.getElementById('sec-slider')?.value) || 0;
     sectionState.origin.copy(sectionState.normal).multiplyScalar(-sv);
     applySectionPlane();
+    try { saveSceneMeta(); } catch (_) {}
     statusHintEl.textContent = 'Section Plane (X): Align to X/Y/Z or click any face. Use Move (M) or slider to slide cut.';
     return true;
   }
@@ -18838,7 +19156,7 @@ async function handleV013PointerUp(e) {
   if (activeTool === 'line') {
     if (!lineState) {
       clearActiveSketch(); hideHuds();
-      const snap = findSnap(e, { ...sketchPlaneSnapOpts(), allowOffPlaneAxes: true });
+      const snap = findSnap(e, { ...sketchPlaneSnapOpts(e), allowOffPlaneAxes: true });
       if (!snap) return true;
       const fh = snap.faceHit;
       const basis = sketchDrawPlane
@@ -18897,14 +19215,15 @@ async function handleV013PointerUp(e) {
   if (activeTool === 'arc') {
     const snap = arcState
       ? findSnap(e, { planeOrigin: arcState.planeOrigin, planeNormal: arcState.normal })
-      : findSnap(e, sketchPlaneSnapOpts());
+      : findSnap(e, sketchPlaneSnapOpts(e));
     if (!snap) return true;
     if (!arcState) {
       clearActiveSketch();
-      const fh = snap.faceHit;
+      const autoPick = sketchDrawPlane ? null : autoStartPlaneBasis(snap, e);
+      const fh = autoPick ? autoPick.fh : snap.faceHit;
       const basis = sketchDrawPlane
         ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
-        : makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+        : autoPick.basis;
       const planeOrigin = sketchDrawPlane ? sketchDrawPlane.planeOrigin.clone() : snap.pos.clone();
       const rel = snap.pos.clone().sub(planeOrigin);
       const p0 = sketchDrawPlane ? [rel.dot(basis.u), rel.dot(basis.v)] : [0, 0];
@@ -18985,12 +19304,16 @@ async function handleV013PointerUp(e) {
   if (activeTool === 'rot_rect') {
     const snap = rotRectState
       ? findSnap(e, { planeOrigin: rotRectState.planeOrigin, planeNormal: rotRectState.normal })
-      : findSnap(e);
+      : findSnap(e, sketchPlaneSnapOpts(e));
     if (!snap) return true;
     if (!rotRectState) {
       clearActiveSketch(); hideHuds();
-      const fh = snap.faceHit;
-      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      const lockedBasis = sketchDrawPlane
+        ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
+        : null;
+      const autoPick = lockedBasis ? { fh: snap.faceHit } : autoStartPlaneBasis(snap, e);
+      const fh = autoPick.fh;
+      const basis = lockedBasis || autoPick.basis;
       rotRectState = {
         planeOrigin: snap.pos.clone(),
         uAxis: basis.u, vAxis: basis.v, normal: basis.n,
@@ -19027,12 +19350,16 @@ async function handleV013PointerUp(e) {
   if (activeTool === 'polygon') {
     const snap = polyState
       ? findSnap(e, { planeOrigin: polyState.planeOrigin, planeNormal: polyState.normal })
-      : findSnap(e);
+      : findSnap(e, sketchPlaneSnapOpts(e));
     if (!snap) return true;
     if (!polyState) {
       clearActiveSketch(); hideHuds();
-      const fh = snap.faceHit;
-      const basis = makePlaneBasis(fh?.face?.normal || [0, 0, 1]);
+      const lockedBasis = sketchDrawPlane
+        ? { u: sketchDrawPlane.uAxis.clone(), v: sketchDrawPlane.vAxis.clone(), n: sketchDrawPlane.normal.clone() }
+        : null;
+      const autoPick = lockedBasis ? { fh: snap.faceHit } : autoStartPlaneBasis(snap, e);
+      const fh = autoPick.fh;
+      const basis = lockedBasis || autoPick.basis;
       polyState = {
         planeOrigin: snap.pos.clone(),
         uAxis: basis.u, vAxis: basis.v, normal: basis.n,
@@ -19277,9 +19604,13 @@ async function handleV013Vcb(raw) {
       const circ = computeCircleFrom3Pts(arcState.p0, apex, arcState.p1);
       if (circ) {
         const sk = {
-          id: 'sk_' + (nextLocalId++), kind: 'profile', closed: true,
+          id: 'sk_' + (nextLocalId++), kind: 'arc', tool: 'arc', closed: true,
           planeOrigin: arcState.planeOrigin, uAxis: arcState.uAxis, vAxis: arcState.vAxis, normal: arcState.normal,
           targetPartId: arcState.targetPartId,
+          center: [circ.center[0], circ.center[1]],
+          radius: circ.radius,
+          start: circ.start,
+          sweep: circ.sweep,
           segments: [
             { kind: 'arc', center: circ.center, radius: circ.radius, start: circ.start, sweep: circ.sweep },
             { kind: 'line', a: arcState.p1, b: arcState.p0 },
@@ -20002,6 +20333,9 @@ window.ChipCAD = {
     moveState = { partId: pid, basePt: new THREE.Vector3(), curDelta: delta.clone(), axisLock: null, copy: !!(opts && opts.copy), rot: opts && opts.rot };
     await commitMove(delta);
   },
+  applyLastMoveArray: (arr) => applyLastMoveArray(arr),
+  isMoveCopyArmed: () => !!moveCopyArmed,
+  applyState: (st) => applyState(st),
   referenceEditAllows: (id) => referenceEditAllows(id),
   reloadPlacedDims: () => { if (Array.isArray(appState?.scene_meta?.placedDims)) hydratePlacedDims(appState.scene_meta.placedDims); },
   refreshDimensions: () => { try { refreshPlacedDimAnchors(); updateDimensionOverlays(); } catch (_) {} },
@@ -20022,6 +20356,9 @@ window.ChipCAD = {
   controls,
   renderer,
   getPartMeshes: () => partMeshes,
+  // CC-221: Section Plane HUD (X tool) state for section.js clipping + caps
+  getHudSectionPlane: () => (sectionState.enabled ? sectionState.threePlane : null),
+  getHudSectionVisual: () => sectionState.visualGroup,
   getSelectedAsmKey: () => hierSelectedAsmKey,
   setSelectedAsmKey: (k) => { hierSelectedAsmKey = k; },
   getHierarchy: () => ({ hier, pk, ak, isAsmKey, hierAsm, hierPartOf, hierName, hierSubtreePartIds, hierParent, hierSave, hierNewAssembly, hierSetParent, hierSelectGroup }),
@@ -20111,7 +20448,7 @@ window.ChipCAD = {
       if (activeSketch) return true;
       if (selectedFace && (activeTool === 'push_pull' || (hudPushPull && !hudPushPull.classList.contains('hidden')))) return true;
       const tool = activeTool;
-      if (tool === 'line' || tool === 'arc' || tool === 'spline' || tool === 'rot_rect' || tool === 'polygon' || tool === 'offset' || tool === 'move' || tool === 'rotate' || tool === 'tape' || tool === 'follow_me' || tool === 'circle' || tool === 'rect') return true;
+      if (tool === 'line' || tool === 'arc' || tool === 'spline' || tool === 'rot_rect' || tool === 'polygon' || tool === 'offset' || tool === 'move' || tool === 'rotate' || tool === 'tape' || tool === 'follow_me' || tool === 'circle' || tool === 'rect' || tool === 'center_rect') return true;
       if (document.getElementById('insp-mat-popover')) return true;
     } catch (_) {}
     return false;
@@ -20200,7 +20537,7 @@ window.ChipCAD = {
     renderGuides3D();
     syncGuideLabels();
   },
-  addPolygonSketch: (pts, faceCtx) => {
+  addPolygonSketch: (pts, faceCtx, opts) => {
     const pArr = faceCtx?.point ? [...faceCtx.point] : [0, 0, 0];
     const nArr = faceCtx?.normal ? [...faceCtx.normal] : [0, 0, 1];
     const basis = makePlaneBasis(nArr);
@@ -20219,9 +20556,11 @@ window.ChipCAD = {
     };
     drawnSketches.push(sk);
     renderDrawnSketches();
-    finalizeSketch(sk);
+    if (opts && opts.deferHeal) persistDrawnSketch(sk); else finalizeSketch(sk);
     return sk;
   },
+  healSketches: () => { healWeldedFaces(); renderDrawnSketches(); rebuildSnapCache(); },
+  getSelectedSketch: () => selectedSketch,
   addProfileSketch: (segments, faceCtx) => {
     const pArr = faceCtx?.point ? [...faceCtx.point] : [0, 0, 0];
     const nArr = faceCtx?.normal ? [...faceCtx.normal] : [0, 0, 1];
@@ -20540,6 +20879,13 @@ const ChipCADFiles = (() => {
     else if (currentFile && isAbsPath(currentFile)) currentPath = currentFile;
     else if (currentFile && settings && settings.projects_dir) currentPath = settings.projects_dir.replace(/[\\/]$/, '') + (settings.projects_dir.includes('\\') ? '\\' : '/') + currentFile;
     else currentPath = null;
+    const rawName = (d && d.project_name) || (currentPath ? String(currentPath).split(/[\\/]/).pop() : (currentFile ? String(currentFile).split(/[\\/]/).pop() : ''));
+    const cleanName = String(rawName || '').replace(/\.chipcad(\.json)?(\.gz)?$/i, '').replace(/\.json$/i, '').trim();
+    if (cleanName && !/^untitled(\s+\d+)?(\s+project)?$/i.test(cleanName)) {
+      if (appState) appState.project_name = cleanName;
+      document.title = cleanName + ' — ChipCAD';
+      try { window.ChipCADTabs?.renameActive?.(cleanName); } catch (_) {}
+    }
     updateFileLocationUi();
   }
   function updateFileLocationUi() {

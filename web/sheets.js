@@ -595,9 +595,9 @@
   function isUntitledName(n) { return !n || /^untitled(\s+\d+)?(\s+project)?$/i.test(String(n).trim()); }
   function sheetProjectName(st) {
     const cands = [];
-    try { cands.push(st?.project_name, st?.name); } catch (_) {}
+    try { cands.push(st?.project_name, st?.name, window.ChipCAD?.getState?.()?.project_name); } catch (_) {}
     try { const t = window.ChipCADTabs?.active?.(); if (t) { cands.push(t.name); if (t.file) cands.push(String(t.file).split(/[\\/]/).pop()); } } catch (_) {}
-    try { cands.push(window.ChipCADFiles?.getCurrentFile?.()); } catch (_) {}
+    try { const cf = window.ChipCADFiles?.getCurrentFile?.(); if (cf) cands.push(String(cf).split(/[\\/]/).pop()); } catch (_) {}
     try { cands.push(String(document.title || '').replace(/\s+[—-]\s+ChipCAD.*$/i, '')); } catch (_) {}
     for (let c of cands) {
       if (!c) continue;

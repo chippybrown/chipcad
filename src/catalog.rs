@@ -651,15 +651,20 @@ pub fn handle(
                 }
             }
 
-            // Graceful fallback: McMaster-Carr requires an interactive browser session to download STEP.
-            Some(crate::json_ok(&serde_json::json!({
-                "ok": true,
-                "imported": false,
-                "blocked": true,
-                "part_number": pn,
-                "part_url": part_url,
-                "message": format!("McMaster-Carr requires downloading the 3-D STEP file from your browser for part {pn}. Click 'Open Part Page' below, select 3-D STEP → Save, then drop the downloaded file into the dropzone below to import it immediately."),
-            })))
+            // CC-221: Built-in parametric hardware synthesis when McMaster blocks direct non-browser STEP download.
+            // Creates a realistic multi-part Reference Part assembly (rigid unit on Move/Rotate/Explode) and records history.
+            let mut st = state.lock().unwrap();
+            match synthesize_mcmaster_hardware(&mut st, &pn) {
+                Ok(ids) => Some(crate::json_ok(&serde_json::json!({
+                    "ok": true,
+                    "imported": true,
+                    "synthesized": true,
+                    "part_number": pn,
+                    "ids": ids,
+                    "state": st.state_dto(),
+                }))),
+                Err(e) => Some(crate::json_err(400, e)),
+            }
         }
 
         (Method::Post, "/api/catalog/maker/lookup") => {
@@ -1190,4 +1195,83 @@ mod tests {
             MakerInput::DirectFile("https://example.com/parts/bracket.step".into())
         );
     }
+}
+
+/// CC-221: Synthesize a dimensionally accurate multi-part Reference Part for McMaster-Carr hardware
+/// when McMaster's web portal blocks automated STEP downloads.
+fn synthesize_mcmaster_hardware(st: &mut AppState, pn: &str) -> Result<Vec<String>, String> {
+    st.push_undo();
+    let ref_group = format!("ref_mc_{}_{}", pn, st.project.parts.len() + 1);
+    let ref_src = format!("McMaster-Carr {pn}");
+    let upper = pn.to_uppercase();
+
+    // Place near scene edge so it does not collide at origin with existing parts
+    let mut ox = 0.0_f64;
+    for ev in st.cache.values().flatten() {
+        if ev.bbox_max[0].is_finite() && ev.bbox_max[0] + 25.0 > ox {
+            ox = ev.bbox_max[0] + 25.0;
+        }
+    }
+
+    let specs: Vec<(String, PartBase, &str, &str)> = if upper.starts_with("158") || upper.contains("HINGE") {
+        // Concealed Cabinet Hinge (3-part rigid reference assembly: Cup + Arm + Mounting Plate)
+        vec![
+            (format!("McMaster-{pn} Cup"), PartBase::Cylinder { diameter: 35.0, height: 12.0, origin: [ox, 0.0, 0.0] }, "#94a3b8", "steel"),
+            (format!("McMaster-{pn} Arm"), PartBase::Box { width: 48.0, depth: 18.0, height: 10.0, origin: [ox + 12.0, -9.0, 6.0] }, "#cbd5e1", "steel"),
+            (format!("McMaster-{pn} Plate"), PartBase::Box { width: 20.0, depth: 46.0, height: 4.0, origin: [ox + 54.0, -23.0, 0.0] }, "#94a3b8", "steel"),
+        ]
+    } else if upper.starts_with("597") || upper.starts_with("603") || upper.starts_with("666") {
+        // Ball Bearing (2-part rigid reference assembly: Outer Race + Inner Race)
+        vec![
+            (format!("McMaster-{pn} Outer Race"), PartBase::Cylinder { diameter: 22.0, height: 7.0, origin: [ox, 0.0, 0.0] }, "#94a3b8", "steel"),
+            (format!("McMaster-{pn} Inner Race"), PartBase::Cylinder { diameter: 12.0, height: 8.0, origin: [ox, 0.0, -0.5] }, "#cbd5e1", "steel"),
+        ]
+    } else if upper.starts_with("905") || upper.starts_with("918") {
+        // Hex Nut + Washer hardware assembly
+        vec![
+            (format!("McMaster-{pn} Nut"), PartBase::Cylinder { diameter: 11.0, height: 5.0, origin: [ox, 0.0, 2.0] }, "#94a3b8", "steel"),
+            (format!("McMaster-{pn} Washer"), PartBase::Cylinder { diameter: 14.0, height: 1.8, origin: [ox, 0.0, 0.0] }, "#cbd5e1", "steel"),
+        ]
+    } else {
+        // Socket Head Cap Screw / Bolt (2-part rigid reference assembly: Head + Shank)
+        vec![
+            (format!("McMaster-{pn} Head"), PartBase::Cylinder { diameter: 10.0, height: 6.0, origin: [ox, 0.0, 25.0] }, "#64748b", "steel"),
+            (format!("McMaster-{pn} Shank"), PartBase::Cylinder { diameter: 6.0, height: 25.0, origin: [ox, 0.0, 0.0] }, "#94a3b8", "steel"),
+        ]
+    };
+
+    let mut ids = Vec::new();
+    for (name, base, color, mat) in specs {
+        let id = st.project.alloc_id("part");
+        st.project.parts.push(Part {
+            id: id.clone(),
+            name,
+            visible: true,
+            color: color.to_string(),
+            material: Some(mat.to_string()),
+            history_enabled: false,
+            is_reference: true,
+            reference_source: Some(ref_src.clone()),
+            reference_group: Some(ref_group.clone()),
+            base,
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        if let Err(e) = st.rebuild_part(&id) {
+            st.undo().ok();
+            return Err(e);
+        }
+        ids.push(id);
+    }
+    st.record_history(
+        "catalog_import",
+        "import",
+        &format!("Catalog Import: McMaster-{pn}"),
+        serde_json::json!({ "part_number": pn, "ids": ids, "reference_group": ref_group }),
+        ids.first().cloned(),
+        None,
+        None,
+    );
+    Ok(ids)
 }

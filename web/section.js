@@ -737,7 +737,7 @@ function init(C) {
       map: getHatchTexture(),
       roughness: 0.72,
       metalness: 0.04,
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide, // CC-221 caps visible from kept side
       transparent: isFaded,
       opacity: isFaded ? Math.min(0.85, opacity) : 1.0,
       depthWrite: !isFaded,
@@ -760,7 +760,7 @@ function init(C) {
       transparent: true,
       opacity: isFaded ? Math.min(0.85, opacity) : 1.0,
       depthWrite: false,
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide, // CC-221 caps visible from kept side
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -815,7 +815,7 @@ function init(C) {
   }
 
   function updateCaps(force) {
-    if (!S.enabled) { clearCaps(); return; }
+    if (!S.enabled && !hudActive) { clearCaps(); return; }
     const sig = computeCapSignature();
     if (!force && sig === lastCapSig) return;
     clearCaps();
@@ -873,11 +873,11 @@ function init(C) {
 
   // ---------------- Apply clipping ----------------
   const patched = new Map(); // material -> { planes, side }
-  function inHelper(o) { for (let q = o; q; q = q.parent) if (q === helper || q === capGroup) return true; return false; }
+  function inHelper(o) { const hv = C.getHudSectionVisual ? C.getHudSectionVisual() : null; for (let q = o; q; q = q.parent) if (q === helper || q === capGroup || (hv && q === hv)) return true; return false; }
   function eachMaterial(fn) {
     scene.traverse((o) => {
       if (!o.material || inHelper(o)) return;
-      if (!(o.isMesh || o.isLine || o.isLineSegments || o.isLineLoop || o.isPoints)) return;
+      if (!(o.isMesh || o.isLine || o.isLineSegments || o.isLineLoop || o.isPoints || o.isSprite)) return; // CC-221: sprites too
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) if (m) fn(m, o);
     });
@@ -905,6 +905,7 @@ function init(C) {
       if (!Array.isArray(cur) || cur.length !== want.length || want.some((p, i) => cur[i] !== p)) {
         m.clippingPlanes = want;
         m.clipShadows = true;
+        m.needsUpdate = true; // CC-221: recompile so NUM_CLIPPING_PLANES matches
       }
       // Keep solid part shells FrontSide while sectioning so hollow interiors are never visible;
       // solid cross-section caps cleanly close the cut plane.
@@ -1245,12 +1246,53 @@ function init(C) {
     S.enabled = on;
     if (on) {
       S.open = true;
-      if (!S.hasAnchor) { S.t = 0.5; anchorFromT(); }
-      else tFromAnchor();
+      if (!S.hasAnchor) {
+        S.t = 0.5;
+        anchorFromT();
+        // CC-221: Ensure initial section plane slices through at least one solid (never an empty gap between parts)
+        try {
+          const n = computeCutNormal();
+          const s0 = S.anchor.dot(n);
+          const pm = C.getPartMeshes ? C.getPartMeshes() : null;
+          const st = C.getState ? C.getState() : null;
+          const refIds = new Set((st && Array.isArray(st.parts)) ? st.parts.filter(p => p.is_reference).map(p => p.id) : []);
+          const selId = C.getSelectedPartId ? C.getSelectedPartId() : null;
+          let hitsAny = false;
+          let bestBox = null, bestScore = -1;
+          if (pm && pm.size) {
+            for (const [pid, entry] of pm.entries()) {
+              if (!entry || !entry.mesh || !entry.mesh.visible) continue;
+              entry.mesh.updateWorldMatrix(true, false);
+              const pb = new THREE.Box3().setFromObject(entry.mesh);
+              if (pb.isEmpty()) continue;
+              const pr = rangeAlong(n, pb);
+              const margin = Math.min(0.5, (pr.mx - pr.mn) * 0.05);
+              if (pr.mn + margin < s0 && s0 < pr.mx - margin) hitsAny = true;
+              const sz = pb.getSize(new THREE.Vector3());
+              const vol = Math.max(1e-3, sz.x * sz.y * sz.z);
+              const score = vol * (pid === selId ? 10 : 1) * (refIds.has(pid) ? 0.01 : 1);
+              if (score > bestScore) { bestScore = score; bestBox = pb; }
+            }
+          }
+          if (!hitsAny && bestBox) {
+            bestBox.getCenter(S.anchor);
+            S.hasAnchor = true;
+            tFromAnchor();
+          }
+        } catch (_) {}
+      } else tFromAnchor();
     } else {
       setPicking(false);
     }
     refresh(false);
+    try {
+      const st = capture();
+      const appSt = C.getState ? C.getState() : null;
+      const curMeta = (appSt && appSt.scene_meta) ? { ...appSt.scene_meta } : {};
+      curMeta.section = { enabled: !!st.enabled, showPlane: st.showPlane !== false, axis: st.axis, origin: st.anchor, normal: st.normal };
+      if (appSt) appSt.scene_meta = curMeta;
+      fetch('/api/scene/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(curMeta) }).catch(() => {});
+    } catch (_) {}
   }
   function setAxis(ax) {
     if (ax === 'face') { setPicking(!S.picking); return; }
@@ -1376,6 +1418,42 @@ function init(C) {
   }
   syncCapColorUi();
 
+  // ---------------- CC-221: Section Plane HUD (X tool, app.js sectionState) ----------------
+  let hudActive = false;
+  function hudPlane() {
+    if (S.enabled) return null;
+    try { return C.getHudSectionPlane ? C.getHudSectionPlane() : null; } catch (_) { return null; }
+  }
+  function applyHudClipping(hp) {
+    hudActive = true;
+    renderer.localClippingEnabled = true;
+    plane.normal.copy(hp.normal);
+    plane.constant = hp.constant;
+    cutNormal.copy(hp.normal).negate();
+    const live = new Set();
+    const partMeshSet = new Set();
+    const pm = C.getPartMeshes ? C.getPartMeshes() : null;
+    if (pm) for (const en of pm.values()) if (en && en.mesh) partMeshSet.add(en.mesh);
+    eachMaterial((m, o) => {
+      live.add(m);
+      let rec = patched.get(m);
+      if (!rec) { rec = { planes: m.clippingPlanes, side: m.side }; patched.set(m, rec); }
+      const base = Array.isArray(rec.planes) ? rec.planes.filter(p => p !== plane) : [];
+      const want = base.concat([plane]);
+      const cur = m.clippingPlanes;
+      if (!Array.isArray(cur) || cur.length !== want.length || want.some((p, i) => cur[i] !== p)) {
+        m.clippingPlanes = want;
+        m.clipShadows = true;
+        m.needsUpdate = true; // CC-221: recompile so NUM_CLIPPING_PLANES matches
+      }
+      if (o.isMesh && partMeshSet.has(o) && !m.wireframe && (!m.transparent || m.opacity >= 0.99)) {
+        if (m.side !== THREE.FrontSide) { m.side = THREE.FrontSide; m.needsUpdate = true; }
+      }
+    });
+    for (const [m] of patched) if (!live.has(m)) { patched.delete(m); }
+    updateCaps(false);
+  }
+
   // ---------------- Render hook: keep clipping applied to rebuilt materials ----------------
   const origRender = renderer.render;
   let lastBoxSig = '';
@@ -1391,6 +1469,10 @@ function init(C) {
           const want = gizmoWorldLen(gizmoCenter, Math.max(modelBox().getSize(new THREE.Vector3()).length(), 10));
           if (Math.abs(want - gizmoLen) / Math.max(gizmoLen, 1e-6) > 0.04) renderHelper();
         }
+      } else {
+        const hp = hudPlane();
+        if (hp) applyHudClipping(hp);
+        else if (hudActive) { hudActive = false; restoreAll(); }
       }
     }
     return origRender.call(this, sc, cam);
@@ -1436,6 +1518,8 @@ function init(C) {
   }
 
   window.ChipCADSection = {
+    get enabled() { return S.enabled; },
+    isEnabled: () => S.enabled,
     getState: capture,
     getCapColor: () => ({ mode: S.capColorMode, color: S.capColor }),
     setCapColor: (mode, hex) => setCapColor(mode, hex),
