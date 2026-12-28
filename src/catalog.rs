@@ -426,12 +426,14 @@ fn write_skp_hierarchy(
     parts: &[crate::skp_native::SkpScenePart],
     key_to_part: &std::collections::HashMap<String, String>,
 ) {
-    if res.groups.is_empty() {
-        return;
-    }
     let mut meta = state.project.scene_meta.clone().unwrap_or_else(|| serde_json::json!({}));
     if !meta.is_object() {
         meta = serde_json::json!({});
+    }
+    write_skp_layers(&mut meta, res, parts, key_to_part);
+    if res.groups.is_empty() {
+        state.project.scene_meta = Some(meta);
+        return;
     }
     let mut groups = Vec::new();
     let mut parents = serde_json::Map::new();
@@ -454,6 +456,50 @@ fn write_skp_hierarchy(
         "hidden": {},
     });
     state.project.scene_meta = Some(meta);
+}
+
+fn write_skp_layers(
+    meta: &mut serde_json::Value,
+    res: &skp::SkpImportResult,
+    parts: &[crate::skp_native::SkpScenePart],
+    key_to_part: &std::collections::HashMap<String, String>,
+) {
+    let mut items = vec![serde_json::json!({
+        "id": "layer_default",
+        "name": "Default",
+        "color": "#94a3b8",
+        "visible": true
+    })];
+    let mut name_to_id = std::collections::HashMap::new();
+    name_to_id.insert("layer0".to_string(), "layer_default".to_string());
+    name_to_id.insert("default".to_string(), "layer_default".to_string());
+    name_to_id.insert("untagged".to_string(), "layer_default".to_string());
+    for (i, layer) in res.layers.iter().enumerate() {
+        let key = layer.name.trim().to_ascii_lowercase();
+        if key.is_empty() || name_to_id.contains_key(&key) {
+            continue;
+        }
+        let id = format!("ly_skp_{i}");
+        name_to_id.insert(key, id.clone());
+        items.push(serde_json::json!({
+            "id": id,
+            "name": layer.name,
+            "color": if layer.color.trim().is_empty() { "#94a3b8" } else { layer.color.as_str() },
+            "visible": layer.visible
+        }));
+    }
+    let mut assign = serde_json::Map::new();
+    for part in parts {
+        let Some(pid) = key_to_part.get(&part.key) else { continue };
+        let key = part.layer.trim().to_ascii_lowercase();
+        let layer_id = name_to_id.get(&key).cloned().unwrap_or_else(|| "layer_default".to_string());
+        assign.insert(pid.clone(), serde_json::json!(layer_id));
+    }
+    meta["layers"] = serde_json::json!({
+        "items": items,
+        "active": "layer_default",
+        "assign": { "parts": assign, "subparts": {}, "faces": {} }
+    });
 }
 
 #[derive(Deserialize)]

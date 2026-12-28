@@ -27,6 +27,7 @@ mod library;
 mod mesh_bin;
 mod thumbs;
 mod versions;
+mod fusion_import;
 
 use std::env;
 use std::fs;
@@ -889,6 +890,9 @@ fn handle_request(
         return resp;
     }
     if let Some(resp) = library::handle(req, &method, path, state) {
+        return resp;
+    }
+    if let Some(resp) = fusion_import::handle(req, &method, path, state) {
         return resp;
     }
 

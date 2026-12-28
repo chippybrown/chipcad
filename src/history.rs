@@ -108,6 +108,7 @@ pub const TOOL_REGISTRY: &[ToolSpec] = &[
     ToolSpec { id: "layers", records_history: true },
     ToolSpec { id: "import_step", records_history: true },
     ToolSpec { id: "import_skp", records_history: true },
+    ToolSpec { id: "import_fusion", records_history: true },
     ToolSpec { id: "sample", records_history: true },
     ToolSpec { id: "sketch_heal", records_history: true },
     ToolSpec { id: "box", records_history: true },
@@ -875,6 +876,17 @@ mod tests {
             }
             "import_skp" => {
                 app.import_skp_mesh_for_test().unwrap();
+            }
+            "import_fusion" => {
+                app.record_history(
+                    "import_fusion",
+                    "import",
+                    "Import Fusion Design",
+                    json!({ "design": "Design" }),
+                    None,
+                    None,
+                    None,
+                );
             }
             "sample" => {
                 app.load_sample_history("base-cabinet").unwrap();

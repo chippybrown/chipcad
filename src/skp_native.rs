@@ -87,6 +87,12 @@ pub fn parse_native_skp(bytes: &[u8]) -> Result<NativeSkpScene, String> {
 
     let mut builder = SceneBuilder::new(&model);
     builder.import_root()?;
+    // Large classic files can lose the root placement list. Recover nested
+    // component transforms from definitions that nothing else places, instead
+    // of dumping every definition at the origin.
+    if model.root().instances.is_empty() {
+        builder.import_unreferenced_definitions()?;
+    }
     if builder.parts.is_empty() {
         builder.import_unplaced_definitions()?;
     }
@@ -210,6 +216,75 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
+    /// When the root placement list is empty, place every definition that no
+    /// other definition instances. Nested instances keep their transforms.
+    fn import_unreferenced_definitions(&mut self) -> Result<(), String> {
+        let mut referenced = HashSet::new();
+        for def in self.model.definitions.values() {
+            for inst in &def.instances {
+                if let Some(id) = self.resolve_definition_id(inst) {
+                    referenced.insert(id);
+                }
+            }
+        }
+        let default_layer = self.default_layer_name();
+        let ids: Vec<EntityId> = self.model.definitions.keys().copied().collect();
+        let mut visiting = HashSet::new();
+        for id in ids {
+            if referenced.contains(&id) {
+                continue;
+            }
+            let Some(def) = self.model.definitions.get(&id) else { continue };
+            if def.faces.is_empty() && def.instances.is_empty() {
+                continue;
+            }
+            let name = if def.name.trim().is_empty() {
+                "Component".to_string()
+            } else {
+                def.name.clone()
+            };
+            let fake = Instance {
+                name: name.clone(),
+                ref_idx: Some(id),
+                guid: def.guid.clone(),
+                matrix: IDENTITY_XF.to_vec(),
+                layer: String::new(),
+                hidden: false,
+                ..Instance::default()
+            };
+            self.import_instance(
+                &fake,
+                &IDENTITY_XF,
+                None,
+                None,
+                &default_layer,
+                true,
+                0,
+                &mut visiting,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn resolve_definition_id(&self, inst: &Instance) -> Option<EntityId> {
+        if let Some(id) = inst.ref_idx {
+            if self.model.definitions.contains_key(&id) {
+                return Some(id);
+            }
+        }
+        if !inst.guid.trim().is_empty() {
+            if let Some(def) = self
+                .model
+                .definitions
+                .values()
+                .find(|d| d.guid == inst.guid)
+            {
+                return Some(def.id);
+            }
+        }
+        None
+    }
+
     fn import_instance(
         &mut self,
         inst: &Instance,
@@ -224,7 +299,7 @@ impl<'a> SceneBuilder<'a> {
         if depth > MAX_DEPTH {
             return Err("This SketchUp model nests groups/components too deeply to import.".into());
         }
-        let Some(def_id) = inst.ref_idx else {
+        let Some(def_id) = self.resolve_definition_id(inst) else {
             return Ok(());
         };
         if !visiting.insert(def_id) {

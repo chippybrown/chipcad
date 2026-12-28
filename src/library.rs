@@ -146,6 +146,31 @@ fn scan_folder(root: &Path, starred: &[String], out: &mut Vec<LibraryItem>, dept
         if path.is_dir() {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if skip_dir_name(name) { continue; }
+            if crate::fusion_import::is_fusion_export(&path) {
+                let meta = entry.metadata().ok();
+                let modified_ms = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let path_s = path.to_string_lossy().into_owned();
+                out.push(LibraryItem {
+                    ext: "fusion".into(),
+                    folder: path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string_lossy().into_owned()),
+                    bytes: meta.map(|m| m.len()).unwrap_or(0),
+                    modified_ms,
+                    starred: starred.iter().any(|s| s == &path_s),
+                    version: None,
+                    version_base: None,
+                    version_count: None,
+                    version_badge: None,
+                    versions: Vec::new(),
+                    name: name.to_string(),
+                    path: path_s,
+                });
+                continue;
+            }
             scan_folder(&path, starred, out, depth + 1, max_depth);
             continue;
         }
@@ -277,6 +302,12 @@ fn folder_tree(items: &[LibraryItem]) -> Vec<serde_json::Value> {
 }
 
 fn meshes_from_path(path: &Path) -> Result<Vec<PackedMesh>, String> {
+    if crate::fusion_import::is_fusion_export(path) {
+        let mut state = AppState::new();
+        crate::fusion_import::import_fusion_export(&mut state, path)?;
+        let dto = state.state_dto();
+        return Ok(dto.parts.iter().filter_map(|p| p.mesh.as_ref().map(crate::mesh_bin::packed_from_dto)).collect());
+    }
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     let name_l = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
@@ -354,6 +385,22 @@ fn thumb_png(path: &Path) -> Vec<u8> {
     if let Some(cached) = thumbs::read_cached(path) {
         return cached;
     }
+    if path.extension().and_then(|s| s.to_str()).unwrap_or("").eq_ignore_ascii_case("skp") {
+        if let Ok(bytes) = fs::read(path) {
+            if let Some(png) = crate::skp::extract_skp_preview_png(&bytes) {
+                let _ = thumbs::write_cached(path, &png);
+                return png;
+            }
+        }
+    }
+    if path.is_dir() {
+        let thumb = path.join("thumbs").join("thumbnail.png");
+        if let Ok(png) = fs::read(&thumb) {
+            if png.starts_with(&[0x89, b'P', b'N', b'G']) {
+                return png;
+            }
+        }
+    }
     let png = match meshes_from_path(path) {
         Ok(meshes) if !meshes.is_empty() => thumbs::raster_meshes(&meshes, 160, 100),
         _ => thumbs::placeholder_png(&path.file_name().and_then(|s| s.to_str()).unwrap_or("file")),
@@ -424,6 +471,18 @@ pub fn handle(
             });
             crate::json_ok(&serde_json::json!({ "ok": true, "started": true }))
         }
+        (Method::Get, "/api/library/orbit") => {
+            let file = crate::query_param(query, "path").unwrap_or_default();
+            let frame = crate::query_param(query, "frame").unwrap_or_else(|| "0".into());
+            let idx: u32 = frame.parse().unwrap_or(0).min(11);
+            let root = Path::new(&file);
+            let root = if root.is_file() { root.parent().unwrap_or(root) } else { root };
+            let png = root.join("thumbs").join(format!("orbit_{idx:02}.png"));
+            match fs::read(&png) {
+                Ok(bytes) => png_response(bytes),
+                Err(_) => crate::json_err(404, "Orbit frame not found"),
+            }
+        }
         (Method::Get, "/api/library/thumb") => {
             let file = crate::query_param(query, "path").unwrap_or_default();
             if file.is_empty() {
@@ -489,6 +548,10 @@ pub fn handle(
 fn insert_path(state: &Arc<Mutex<AppState>>, path: &Path, as_reference: bool) -> Result<Vec<String>, String> {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     let name_l = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if crate::fusion_import::is_fusion_export(path) {
+        let mut st = state.lock().unwrap();
+        return crate::fusion_import::import_fusion_export(&mut st, path);
+    }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("part").to_string();
     let source = path.to_string_lossy().into_owned();

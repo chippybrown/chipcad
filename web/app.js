@@ -1330,7 +1330,8 @@ function clearToast() {
 
 // ---- Three.js Scene (Z-up CAD space) ----
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(38, 1, 0.5, 50000);
+let camera = new THREE.PerspectiveCamera(38, 1, 0.5, 500000);
+let cameraProjection = 'perspective';
 camera.up.set(0, 0, 1);
 camera.position.set(170, -170, 140);
 
@@ -1571,6 +1572,7 @@ function resizeRenderer() {
   const w = viewportEl.clientWidth || 1;
   const h = viewportEl.clientHeight || 1;
   camera.aspect = w / h;
+  syncCameraClip();
   camera.updateProjectionMatrix();
   renderer.setSize(w, h, true);
 }
@@ -2437,8 +2439,52 @@ function fitView() {
   if (dir.lengthSq() < 1e-4) dir.set(0.72, -0.78, 0.62);
   dir.normalize();
   const dist = fitDistanceForDirection(box, center, dir);
+  syncCameraClip(box);
   animateCameraTo(center.clone().addScaledVector(dir, dist), center, new THREE.Vector3(0, 0, 1));
   syncFitButtonTitle();
+}
+
+function syncCameraClip(box) {
+  let span = 1000;
+  try {
+    const b = box || sceneBounds().box;
+    const size = new THREE.Vector3();
+    b.getSize(size);
+    span = Math.max(size.length(), 1000);
+  } catch (_) {}
+  const dist = camera.position.distanceTo(controls.target);
+  const far = Math.max(500000, span * 12, dist * 12);
+  if (Math.abs(camera.far - far) > 1) {
+    camera.far = far;
+    camera.near = Math.min(camera.near || 0.2, Math.max(0.05, far / 1e6));
+    camera.updateProjectionMatrix();
+  }
+}
+
+function setCameraProjection(mode) {
+  const next = mode === 'parallel' ? 'parallel' : 'perspective';
+  if (next === cameraProjection && ((next === 'parallel') === !!camera.isOrthographicCamera)) return cameraProjection;
+  const aspect = Math.max(camera.aspect || (viewportEl.clientWidth / Math.max(1, viewportEl.clientHeight)) || 1, 0.25);
+  const dist = Math.max(camera.position.distanceTo(controls.target), 10);
+  const pos = camera.position.clone();
+  const quat = camera.quaternion.clone();
+  const up = camera.up.clone();
+  if (next === 'parallel') {
+    const halfH = Math.tan(THREE.MathUtils.degToRad(19)) * dist;
+    const halfW = halfH * aspect;
+    camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, 0.2, camera.far || 500000);
+  } else {
+    camera = new THREE.PerspectiveCamera(38, aspect, 0.2, camera.far || 500000);
+  }
+  camera.position.copy(pos);
+  camera.quaternion.copy(quat);
+  camera.up.copy(up);
+  cameraProjection = next;
+  controls.object = camera;
+  syncCameraClip();
+  camera.updateProjectionMatrix();
+  try { localStorage.setItem('chipcad.cameraProjection', next); } catch (_) {}
+  return cameraProjection;
 }
 
 function getSmartFitSelectedPartIds() {
@@ -6402,6 +6448,18 @@ function applyChosenSketchPlane() {
     return;
   }
   sketchPlaneFacePending = false;
+}
+
+function snapSketchCamera(normal) {
+  const n = normal && normal.isVector3 ? normal.clone().normalize() : new THREE.Vector3(0, 0, 1);
+  setCameraProjection('parallel');
+  const dist = Math.max(camera.position.distanceTo(controls.target), 80);
+  const target = controls.target.clone();
+  camera.position.copy(target).addScaledVector(n, dist);
+  camera.up.set(0, 0, 1);
+  if (Math.abs(n.z) > 0.9) camera.up.set(0, 1, 0);
+  camera.lookAt(target);
+  controls.update();
 }
 
 function setSketchPlaneMode(mode) {
@@ -20352,8 +20410,14 @@ window.ChipCAD = {
   liveRebuildEditedSketch,
   isSketchFeatureEdit: () => !!sketchEditSession,
   scene,
-  camera,
+  get camera() { return camera; },
   controls,
+  setCameraProjection: (mode) => setCameraProjection(mode),
+  getCameraProjection: () => cameraProjection,
+  syncCameraClip: () => syncCameraClip(),
+  setSketchPlaneMode: (mode) => setSketchPlaneMode(mode),
+  lockSketchPlaneFromFace: (hit) => lockSketchPlaneFromFace(hit),
+  snapSketchCamera: (normal) => snapSketchCamera(normal),
   renderer,
   getPartMeshes: () => partMeshes,
   // CC-221: Section Plane HUD (X tool) state for section.js clipping + caps
