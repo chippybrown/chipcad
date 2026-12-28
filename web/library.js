@@ -108,7 +108,14 @@
     }
     const grid = root.querySelector('#home-grid');
     grid.innerHTML = '';
-    for (const it of visible()) {
+    const list = visible();
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'grid-column:1/-1;padding:28px;color:#64748b';
+      empty.textContent = 'No projects or parts in this view yet. Use Import, Catalogs, or Folders to add files.';
+      grid.appendChild(empty);
+    }
+    for (const it of list) {
       const card = document.createElement('button');
       card.type = 'button';
       card.style.cssText = 'text-align:left;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:8px;cursor:pointer;min-width:0';

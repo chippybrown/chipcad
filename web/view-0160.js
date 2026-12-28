@@ -37,7 +37,9 @@
       sketchBtn.textContent = 'Create Sketch';
       sketchBtn.title = 'Pick a sketch plane';
       sketchBtn.onclick = () => openPlanePicker();
-      bar.appendChild(sketchBtn);
+      const fileGroup = document.querySelector('.file-menu-group');
+      if (fileGroup && fileGroup.parentElement) fileGroup.parentElement.insertBefore(sketchBtn, fileGroup.nextSibling);
+      else bar.appendChild(sketchBtn);
     }
   }
 
@@ -103,7 +105,7 @@
       finish.id = 'btn-finish-sketch';
       finish.type = 'button';
       finish.textContent = 'Finish Sketch';
-      finish.style.cssText = 'position:fixed;right:18px;top:64px;z-index:70;padding:8px 12px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;cursor:pointer';
+      finish.style.cssText = 'position:fixed;right:168px;bottom:28px;z-index:70;padding:8px 12px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;cursor:pointer';
       finish.onclick = () => {
         C.setTool && C.setTool('select');
         finish.remove();
