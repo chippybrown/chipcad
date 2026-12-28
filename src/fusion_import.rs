@@ -398,71 +398,153 @@ fn import_sketches(state: &mut AppState, root: &Path, doc: &Value) -> Result<(),
         }
     }
     let Some(sketches) = doc.get("sketches").and_then(|v| v.as_array()) else {
+        import_top_level_texts(state, doc);
         return Ok(());
     };
     for sk in sketches {
-        let name = sk.get("name").and_then(|v| v.as_str()).unwrap_or("Sketch");
-        let Some(curves) = sk.get("curves").and_then(|v| v.as_array()) else { continue };
-        for (i, curve) in curves.iter().enumerate() {
-            let points = curve_points_mm(curve);
-            if points.len() < 2 {
-                continue;
-            }
-            let id = format!("sk_fusion_{name}_{i}");
-            let kind = curve.get("type").and_then(|v| v.as_str()).unwrap_or("polyline");
-            state.project.sketches.push(SketchRecord {
-                id: id.clone(),
-                tool: "spline".into(),
-                kind: "polyline".into(),
-                data: json!({
-                    "id": id,
-                    "kind": "polyline",
-                    "name": name,
-                    "points": points,
-                    "closed": false,
-                    "construction": curve.get("is_construction").and_then(|v| v.as_bool()).unwrap_or(false),
-                    "source": "fusion",
-                    "curve": kind
-                }),
-            });
+        if sk.get("is_visible").and_then(|v| v.as_bool()) == Some(false) {
+            // Hidden Fusion sketches still carry CNC artwork; keep them and let the viewport draw them.
         }
-        if let Some(texts) = sk.get("texts").and_then(|v| v.as_array()) {
-            for (i, text) in texts.iter().enumerate() {
-                let label = text.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                if label.is_empty() {
+        let name = sk.get("name").and_then(|v| v.as_str()).unwrap_or("Sketch");
+        let plane = sketch_plane(sk);
+        if let Some(curves) = sk.get("curves").and_then(|v| v.as_array()) {
+            for (i, curve) in curves.iter().enumerate() {
+                if curve.get("is_visible").and_then(|v| v.as_bool()) == Some(false) {
                     continue;
                 }
-                let id = format!("sk_fusion_text_{name}_{i}");
+                let world = curve_world_points(curve, &plane);
+                if world.len() < 2 {
+                    continue;
+                }
+                let id = format!("sk_fusion_{name}_{i}");
+                let kind = curve.get("type").and_then(|v| v.as_str()).unwrap_or("polyline");
+                let uv: Vec<[f64; 2]> = world.iter().map(|p| world_to_uv(p, &plane)).collect();
                 state.project.sketches.push(SketchRecord {
                     id: id.clone(),
-                    tool: "text".into(),
-                    kind: "text".into(),
-                    data: json!({ "id": id, "kind": "text", "text": label, "source": "fusion" }),
+                    tool: "spline".into(),
+                    kind: "polyline".into(),
+                    data: json!({
+                        "id": id,
+                        "kind": "polyline",
+                        "name": name,
+                        "points": uv,
+                        "worldPoints": world,
+                        "planeOrigin": plane.origin,
+                        "uAxis": plane.u,
+                        "vAxis": plane.v,
+                        "normal": plane.n,
+                        "closed": false,
+                        "construction": curve.get("is_construction").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "source": "fusion",
+                        "curve": kind
+                    }),
                 });
             }
         }
+        let texts = sk
+            .get("sketchTexts")
+            .or_else(|| sk.get("sketch_texts"))
+            .or_else(|| sk.get("texts"))
+            .and_then(|v| v.as_array());
+        if let Some(texts) = texts {
+            for (i, text) in texts.iter().enumerate() {
+                push_sketch_text(state, name, i, text, &plane);
+            }
+        }
     }
+    import_top_level_texts(state, doc);
     Ok(())
 }
 
-fn curve_points_mm(curve: &Value) -> Vec<[f64; 2]> {
+struct SketchPlane {
+    origin: [f64; 3],
+    u: [f64; 3],
+    v: [f64; 3],
+    n: [f64; 3],
+}
+
+fn sketch_plane(sk: &Value) -> SketchPlane {
+    let origin = xyz_mm(sk.get("origin_point")).or_else(|| xyz_mm(sk.get("origin"))).unwrap_or([0.0, 0.0, 0.0]);
+    let u = vec3(sk.get("x_axis")).unwrap_or([1.0, 0.0, 0.0]);
+    let v = vec3(sk.get("y_axis")).unwrap_or([0.0, 1.0, 0.0]);
+    let n = vec3(sk.get("normal")).unwrap_or([0.0, 0.0, 1.0]);
+    SketchPlane { origin, u, v, n }
+}
+
+fn vec3(v: Option<&Value>) -> Option<[f64; 3]> {
+    let arr = v?.as_array()?;
+    Some([arr.first()?.as_f64()?, arr.get(1)?.as_f64()?, arr.get(2)?.as_f64()?])
+}
+
+fn point_mm3(v: &Value) -> Option<[f64; 3]> {
+    if let Some(mm) = v.get("mm").and_then(|x| x.as_array()) {
+        if mm.len() >= 3 {
+            return Some([mm[0].as_f64()?, mm[1].as_f64()?, mm[2].as_f64()?]);
+        }
+        if mm.len() >= 2 {
+            return Some([mm[0].as_f64()?, mm[1].as_f64()?, 0.0]);
+        }
+    }
+    None
+}
+
+fn world_to_uv(p: &[f64; 3], plane: &SketchPlane) -> [f64; 2] {
+    let d = [p[0] - plane.origin[0], p[1] - plane.origin[1], p[2] - plane.origin[2]];
+    [
+        d[0] * plane.u[0] + d[1] * plane.u[1] + d[2] * plane.u[2],
+        d[0] * plane.v[0] + d[1] * plane.v[1] + d[2] * plane.v[2],
+    ]
+}
+
+fn curve_world_points(curve: &Value, plane: &SketchPlane) -> Vec<[f64; 3]> {
+    let kind = curve.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if kind == "arc" || kind == "circle" {
+        if let Some(pts) = tessellate_arc(curve, kind == "circle") {
+            return pts;
+        }
+    }
+    if kind == "ellipse" || kind == "ellipticalarc" {
+        if let Some(pts) = tessellate_ellipse(curve) {
+            return pts;
+        }
+    }
     let mut pts = Vec::new();
-    let keys = ["fit_points", "control_points", "points"];
-    for key in keys {
+    for key in ["fit_points", "control_points", "points", "sample_points"] {
         if let Some(arr) = curve.get(key).and_then(|v| v.as_array()) {
             for p in arr {
-                if let Some(mm) = p.get("mm").and_then(|v| v.as_array()) {
-                    if mm.len() >= 2 {
-                        pts.push([mm[0].as_f64().unwrap_or(0.0), mm[1].as_f64().unwrap_or(0.0)]);
-                    }
+                if let Some(xyz) = point_mm3(p) {
+                    pts.push(xyz);
                 }
             }
-            if !pts.is_empty() {
+            if pts.len() >= 2 {
                 return pts;
             }
         }
     }
-    for key in ["start_point", "end_point", "center"] {
+    for key in ["start", "end", "start_point", "end_point", "center"] {
+        if let Some(p) = curve.get(key).and_then(point_mm3) {
+            pts.push(p);
+        }
+    }
+    if pts.len() >= 2 {
+        return pts;
+    }
+    // Last resort: treat stored sketch UV as plane coordinates.
+    let uv = curve_points_uv(curve);
+    uv.into_iter()
+        .map(|q| {
+            [
+                plane.origin[0] + plane.u[0] * q[0] + plane.v[0] * q[1],
+                plane.origin[1] + plane.u[1] * q[0] + plane.v[1] * q[1],
+                plane.origin[2] + plane.u[2] * q[0] + plane.v[2] * q[1],
+            ]
+        })
+        .collect()
+}
+
+fn curve_points_uv(curve: &Value) -> Vec<[f64; 2]> {
+    let mut pts = Vec::new();
+    for key in ["start", "end", "start_point", "end_point"] {
         if let Some(mm) = curve.pointer(&format!("/{key}/mm")).and_then(|v| v.as_array()) {
             if mm.len() >= 2 {
                 pts.push([mm[0].as_f64().unwrap_or(0.0), mm[1].as_f64().unwrap_or(0.0)]);
@@ -470,6 +552,126 @@ fn curve_points_mm(curve: &Value) -> Vec<[f64; 2]> {
         }
     }
     pts
+}
+
+fn tessellate_arc(curve: &Value, full: bool) -> Option<Vec<[f64; 3]>> {
+    let center = curve.get("center").and_then(point_mm3)?;
+    let start = curve.get("start").or_else(|| curve.get("start_point")).and_then(point_mm3);
+    let end = curve.get("end").or_else(|| curve.get("end_point")).and_then(point_mm3);
+    let radius = curve
+        .get("radius_mm")
+        .or_else(|| curve.get("radius"))
+        .and_then(|v| v.as_f64())
+        .or_else(|| start.map(|s| dist(s, center)))?;
+    if !(radius > 0.0) {
+        return None;
+    }
+    let a0 = start.map(|s| (s[1] - center[1]).atan2(s[0] - center[0])).unwrap_or(0.0);
+    let mut a1 = end.map(|s| (s[1] - center[1]).atan2(s[0] - center[0])).unwrap_or(a0 + std::f64::consts::TAU);
+    if full {
+        a1 = a0 + std::f64::consts::TAU;
+    } else if a1 <= a0 {
+        a1 += std::f64::consts::TAU;
+    }
+    let steps = 32;
+    let mut pts = Vec::new();
+    for i in 0..=steps {
+        let t = a0 + (a1 - a0) * (i as f64) / (steps as f64);
+        pts.push([center[0] + radius * t.cos(), center[1] + radius * t.sin(), center[2]]);
+    }
+    Some(pts)
+}
+
+fn tessellate_ellipse(curve: &Value) -> Option<Vec<[f64; 3]>> {
+    let center = curve.get("center").and_then(point_mm3)?;
+    let major = curve.get("major_axis").and_then(|v| vec3(Some(v))).unwrap_or([1.0, 0.0, 0.0]);
+    let minor = curve.get("minor_axis").and_then(|v| vec3(Some(v))).unwrap_or([0.0, 1.0, 0.0]);
+    let rx = curve.get("major_radius_mm").or_else(|| curve.get("major_radius")).and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let ry = curve.get("minor_radius_mm").or_else(|| curve.get("minor_radius")).and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let mut pts = Vec::new();
+    for i in 0..=48 {
+        let t = std::f64::consts::TAU * (i as f64) / 48.0;
+        pts.push([
+            center[0] + major[0] * rx * t.cos() + minor[0] * ry * t.sin(),
+            center[1] + major[1] * rx * t.cos() + minor[1] * ry * t.sin(),
+            center[2] + major[2] * rx * t.cos() + minor[2] * ry * t.sin(),
+        ]);
+    }
+    Some(pts)
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn import_top_level_texts(state: &mut AppState, doc: &Value) {
+    if let Some(texts) = doc.get("sketchTexts").or_else(|| doc.get("sketch_texts")).and_then(|v| v.as_array()) {
+        let plane = SketchPlane { origin: [0.0, 0.0, 0.0], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0], n: [0.0, 0.0, 1.0] };
+        for (i, text) in texts.iter().enumerate() {
+            push_sketch_text(state, "Sketch", i, text, &plane);
+        }
+    }
+}
+
+fn push_sketch_text(state: &mut AppState, name: &str, i: usize, text: &Value, plane: &SketchPlane) {
+    let label = text
+        .get("text")
+        .or_else(|| text.get("value"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if label.is_empty() {
+        return;
+    }
+    let pos = text
+        .get("position")
+        .or_else(|| text.get("origin"))
+        .and_then(point_mm3)
+        .unwrap_or(plane.origin);
+    let id = format!("sk_fusion_text_{name}_{i}");
+    let mut world = vec![pos];
+    if let Some(lines) = text.get("boundary_lines").or_else(|| text.get("boundaryLines")).and_then(|v| v.as_array()) {
+        for line in lines {
+            let a = line.get("start").and_then(point_mm3);
+            let b = line.get("end").and_then(point_mm3);
+            if let (Some(a), Some(b)) = (a, b) {
+                let lid = format!("{id}_b{}", world.len());
+                state.project.sketches.push(SketchRecord {
+                    id: lid.clone(),
+                    tool: "line".into(),
+                    kind: "polyline".into(),
+                    data: json!({
+                        "id": lid,
+                        "kind": "polyline",
+                        "worldPoints": [a, b],
+                        "points": [world_to_uv(&a, plane), world_to_uv(&b, plane)],
+                        "planeOrigin": plane.origin,
+                        "uAxis": plane.u,
+                        "vAxis": plane.v,
+                        "normal": plane.n,
+                        "closed": false,
+                        "source": "fusion-text"
+                    }),
+                });
+            }
+        }
+    }
+    world.push(pos);
+    state.project.sketches.push(SketchRecord {
+        id: id.clone(),
+        tool: "text".into(),
+        kind: "text".into(),
+        data: json!({
+            "id": id,
+            "kind": "text",
+            "text": label,
+            "worldPoints": [pos, [pos[0] + 0.01, pos[1], pos[2]]],
+            "planeOrigin": pos,
+            "uAxis": plane.u,
+            "vAxis": plane.v,
+            "normal": plane.n,
+            "source": "fusion"
+        }),
+    });
 }
 
 fn write_parameters(state: &mut AppState, doc: &Value) {
@@ -581,6 +783,12 @@ mod tests {
         let ids2 = import_fusion_export(&mut state2, &dir2).expect("keyhole import");
         assert!(!ids2.is_empty());
         assert!(!state2.project.sketches.is_empty(), "artwork splines should import as sketches");
+        let drawn = state2.project.sketches.iter().filter(|sk| {
+            sk.data.get("worldPoints").and_then(|v| v.as_array()).map(|a| a.len() >= 2).unwrap_or(false)
+        }).count();
+        assert!(drawn >= 8, "keyhole artwork curves should carry world points, got {drawn}");
+        let spline = state2.project.sketches.iter().any(|sk| sk.data.get("curve").and_then(|v| v.as_str()) == Some("fittedspline"));
+        assert!(spline, "fitted splines should be imported");
         let _ = fs::remove_dir_all(&dir);
     }
 

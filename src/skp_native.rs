@@ -312,8 +312,8 @@ impl<'a> SceneBuilder<'a> {
 
         let xf = multiply_matrices(parent_xf, &inst.matrix);
         let layer = self.instance_layer(inst, inherited_layer);
-        let layer_visible = self.layer_visible(&layer);
-        let visible = parent_visible && !inst.hidden && layer_visible;
+        // Keep the part itself visible. Hidden SketchUp tags are applied through the Layers panel.
+        let visible = parent_visible && !inst.hidden;
         let material = inst.material_id.or(inherited_material);
         let name = instance_display_name(inst, def);
 
@@ -352,7 +352,7 @@ impl<'a> SceneBuilder<'a> {
                     def,
                     bucket,
                     &xf,
-                    visible && self.layer_visible(&bucket.layer),
+                    visible,
                 )?;
             }
             for child in &def.instances {
@@ -396,7 +396,7 @@ impl<'a> SceneBuilder<'a> {
                 def,
                 bucket,
                 xf,
-                visible && self.layer_visible(&bucket.layer),
+                visible,
             )?;
         }
         Ok(())

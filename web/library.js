@@ -135,7 +135,7 @@
         <strong>${it.name}</strong>
         <button id="insp-close">×</button>
       </div>
-      <div id="insp-view" style="height:min(52vh,460px);margin-top:8px;border-radius:8px;overflow:hidden;background:#e5e7eb;display:flex;align-items:center;justify-content:center"></div>
+      <div id="insp-view" style="height:min(62vh,640px);width:100%;margin-top:8px;border-radius:8px;overflow:hidden;background:#e5e7eb;position:relative"></div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center">
         <button id="insp-mode">2D / 3D</button>
         <label>X <input id="insp-x" type="range" min="0" max="100" value="100"></label>
@@ -184,7 +184,7 @@
     if (it.ext === 'fusion' && preview.mode === '2d') {
       let frame = 0;
       const img = document.createElement('img');
-      img.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain';
+      img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block';
       const paint = () => { img.src = '/api/library/orbit?path=' + encodeURIComponent(it.path) + '&frame=' + frame; };
       paint();
       box.innerHTML = '';
@@ -195,13 +195,13 @@
       return;
     }
     if (preview.mode === '2d') {
-      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="max-width:100%;max-height:100%;object-fit:contain">`;
+      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:100%;object-fit:contain;display:block">`;
       return;
     }
     const res = await fetch('/api/library/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.meshes || !data.meshes.length || !cad() || !cad().THREE) {
-      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="max-width:100%;max-height:100%;object-fit:contain">`;
+      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:100%;object-fit:contain;display:block">`;
       return;
     }
     draw3d(box, data.meshes);
@@ -211,14 +211,20 @@
     const T = cad().THREE;
     box.innerHTML = '';
     const canvas = document.createElement('canvas');
-    canvas.width = 860; canvas.height = 460;
+    canvas.style.cssText = 'width:100%;height:100%;display:block';
     box.appendChild(canvas);
     const renderer = new T.WebGLRenderer({ canvas, antialias: true });
-    renderer.setSize(860, 460, false);
+    const fitCanvas = () => {
+      const w = Math.max(box.clientWidth || 860, 2);
+      const h = Math.max(box.clientHeight || 460, 2);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
     renderer.localClippingEnabled = true;
     const scene = new T.Scene();
     scene.background = new T.Color(bgColor());
-    const camera = new T.PerspectiveCamera(40, 860 / 460, 0.1, 1e7);
+    const camera = new T.PerspectiveCamera(40, 1, 0.1, 1e7);
     camera.position.set(180, -220, 160);
     camera.lookAt(0, 0, 0);
     scene.add(new T.AmbientLight(0xffffff, 0.85));
@@ -228,7 +234,8 @@
     const bounds = new T.Box3();
     meshes.forEach((m, i) => {
       const geo = new T.BufferGeometry();
-      geo.setAttribute('position', new T.Float32BufferAttribute(m.positions, 3));
+      const pos = (m.positions || []).map((v) => Number.isFinite(v) ? v : 0);
+      geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
       if (m.indices) geo.setIndex(m.indices);
       geo.computeVertexNormals();
       geo.computeBoundingBox();
@@ -240,16 +247,35 @@
         side: T.DoubleSide,
       });
       const mesh = new T.Mesh(geo, mat);
-      const dir = preview.explode;
-      mesh.position.set(dir * (i - meshes.length / 2) * 12, 0, 0);
+      mesh.userData.home = new T.Vector3();
       scene.add(mesh);
     });
     const size = new T.Vector3();
     bounds.getSize(size);
+    const center0 = new T.Vector3();
+    bounds.getCenter(center0);
+    const span = Math.max(size.length(), 1);
+    scene.children.forEach((mesh) => {
+      if (!mesh.isMesh || !mesh.geometry) return;
+      mesh.geometry.computeBoundingBox();
+      const c = new T.Vector3();
+      mesh.geometry.boundingBox.getCenter(c);
+      const dir = c.clone().sub(center0);
+      if (dir.lengthSq() < 1e-8) dir.set(1, 0, 0);
+      dir.normalize();
+      mesh.position.copy(dir.multiplyScalar(preview.explode * span * 0.45));
+    });
+    const planeAt = (axis, flip, t) => {
+      const pos = bounds.min.getComponent(axis) + size.getComponent(axis) * t;
+      const sign = flip ? 1 : -1;
+      const normal = new T.Vector3();
+      normal.setComponent(axis, sign);
+      return new T.Plane(normal, -sign * pos);
+    };
     const planes = [
-      new T.Plane(new T.Vector3(preview.section.flipX ? 1 : -1, 0, 0), bounds.min.x + size.x * preview.section.x),
-      new T.Plane(new T.Vector3(0, preview.section.flipY ? 1 : -1, 0), bounds.min.y + size.y * preview.section.y),
-      new T.Plane(new T.Vector3(0, 0, preview.section.flipZ ? 1 : -1), bounds.min.z + size.z * preview.section.z),
+      planeAt(0, preview.section.flipX, preview.section.x),
+      planeAt(1, preview.section.flipY, preview.section.y),
+      planeAt(2, preview.section.flipZ, preview.section.z),
     ];
     scene.traverse((obj) => { if (obj.material) obj.material.clippingPlanes = planes; });
     const center = new T.Vector3();
@@ -267,11 +293,13 @@
     const radius = Math.max(size.length() * 1.4, 40);
     const tick = () => {
       if (!document.body.contains(canvas)) { renderer.dispose(); return; }
+      fitCanvas();
       camera.position.set(center.x + Math.cos(yaw) * radius, center.y + Math.sin(yaw) * radius, center.z + radius * 0.45 + pitch * radius * 0.2);
       camera.lookAt(center);
       renderer.render(scene, camera);
       requestAnimationFrame(tick);
     };
+    fitCanvas();
     tick();
   }
 

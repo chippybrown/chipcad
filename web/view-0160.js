@@ -75,13 +75,18 @@
 
   function armFacePick() {
     const onClick = (e) => {
+      if (e.target && e.target.closest && e.target.closest('#sketch-plane-picker, #btn-create-sketch, #btn-finish-sketch, .toolbar, .nav-widget')) return;
       const C = cad();
       const hit = C.pickFaceAtEvent && C.pickFaceAtEvent(e);
       if (!hit) return;
-      C.lockSketchPlaneFromFace(hit);
-      const n = hit.face && hit.face.normal ? hit.face.normal : [0, 0, 1];
+      const locked = C.lockSketchPlaneFromFace(hit);
+      if (!locked) return;
+      const n = (hit.face && hit.face.normal) || (hit.triangleNormal ? [hit.triangleNormal.x, hit.triangleNormal.y, hit.triangleNormal.z] : [0, 0, 1]);
+      C.setTool && C.setTool('line');
       finishReady(n);
       window.removeEventListener('pointerdown', onClick, true);
+      e.preventDefault();
+      e.stopPropagation();
     };
     window.addEventListener('pointerdown', onClick, true);
   }
@@ -108,6 +113,7 @@
       finish.style.cssText = 'position:fixed;right:168px;bottom:28px;z-index:70;padding:8px 12px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;cursor:pointer';
       finish.onclick = () => {
         C.setTool && C.setTool('select');
+        if (C.restoreSketchCamera) C.restoreSketchCamera();
         finish.remove();
       };
       document.body.appendChild(finish);

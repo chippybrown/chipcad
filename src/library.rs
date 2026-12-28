@@ -338,7 +338,7 @@ fn meshes_from_path(path: &Path) -> Result<Vec<PackedMesh>, String> {
             }
             "skp" => {
                 let parsed = crate::skp::parse_skp_or_dae(&bytes, &name)?;
-                for part in parsed.parts.into_iter().take(12) {
+                for part in parsed.parts.into_iter() {
                     if part.mesh.indices.len() < 3 { continue; }
                     let ev = crate::model::EvaluatedPart {
                         body: None,
@@ -373,8 +373,42 @@ fn meshes_from_path(path: &Path) -> Result<Vec<PackedMesh>, String> {
 }
 
 fn preview_mesh(path: &Path) -> Result<serde_json::Value, String> {
+    if crate::fusion_import::is_fusion_export(path) {
+        let mut state = AppState::new();
+        crate::fusion_import::import_fusion_export(&mut state, path)?;
+        let dto = state.state_dto();
+        let meshes: Vec<serde_json::Value> = dto.parts.iter().filter_map(|p| {
+            let mesh = p.mesh.as_ref()?;
+            if mesh.positions.len() < 9 || mesh.indices.len() < 3 { return None; }
+            Some(serde_json::json!({
+                "positions": mesh.positions,
+                "indices": mesh.indices,
+                "color": p.color,
+                "name": p.name,
+            }))
+        }).collect();
+        if meshes.is_empty() {
+            return Err("Fusion preview had no part meshes".into());
+        }
+        return Ok(serde_json::json!({ "meshes": meshes, "name": path.file_name().and_then(|s| s.to_str()).unwrap_or("preview") }));
+    }
+    if path.extension().and_then(|s| s.to_str()).unwrap_or("").eq_ignore_ascii_case("skp") {
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("model.skp");
+        let parsed = crate::skp::parse_skp_or_dae(&bytes, name)?;
+        let meshes: Vec<serde_json::Value> = parsed.parts.iter().filter(|p| p.mesh.indices.len() >= 3).map(|p| serde_json::json!({
+            "positions": p.mesh.positions,
+            "indices": p.mesh.indices,
+            "color": p.color,
+            "name": p.name,
+        })).collect();
+        if meshes.is_empty() {
+            return Err("SketchUp preview had no part meshes".into());
+        }
+        return Ok(serde_json::json!({ "meshes": meshes, "name": name }));
+    }
     let meshes = meshes_from_path(path)?;
-    let packed: Vec<serde_json::Value> = meshes.iter().take(12).map(|m| serde_json::json!({
+    let packed: Vec<serde_json::Value> = meshes.iter().map(|m| serde_json::json!({
         "positions": m.positions,
         "indices": m.indices,
     })).collect();

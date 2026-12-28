@@ -6450,8 +6450,38 @@ function applyChosenSketchPlane() {
   sketchPlaneFacePending = false;
 }
 
+let sketchCameraRestore = null;
+
+function rememberSketchCamera() {
+  if (sketchCameraRestore) return;
+  sketchCameraRestore = {
+    projection: cameraProjection,
+    position: camera.position.clone(),
+    target: controls.target.clone(),
+    up: camera.up.clone(),
+    quaternion: camera.quaternion.clone(),
+  };
+}
+
+function restoreSketchCamera() {
+  const saved = sketchCameraRestore;
+  sketchCameraRestore = null;
+  if (!saved) return;
+  setCameraProjection(saved.projection === 'parallel' ? 'parallel' : 'perspective');
+  camera.position.copy(saved.position);
+  camera.up.copy(saved.up);
+  camera.quaternion.copy(saved.quaternion);
+  controls.target.copy(saved.target);
+  controls.update();
+  syncCameraClip();
+}
+
 function snapSketchCamera(normal) {
-  const n = normal && normal.isVector3 ? normal.clone().normalize() : new THREE.Vector3(0, 0, 1);
+  rememberSketchCamera();
+  let n = normal && normal.isVector3 ? normal.clone() : new THREE.Vector3(0, 0, 1);
+  if (Array.isArray(normal) && normal.length >= 3) n = new THREE.Vector3(+normal[0], +normal[1], +normal[2]);
+  if (![n.x, n.y, n.z].every(Number.isFinite) || n.lengthSq() < 1e-12) n.set(0, 0, 1);
+  n.normalize();
   setCameraProjection('parallel');
   const dist = Math.max(camera.position.distanceTo(controls.target), 80);
   const target = controls.target.clone();
@@ -6478,9 +6508,21 @@ function setSketchPlaneMode(mode) {
   }
 }
 
+function faceNormalFromHit(hit) {
+  if (hit && hit.face && Array.isArray(hit.face.normal) && hit.face.normal.length >= 3) {
+    const n = new THREE.Vector3(...hit.face.normal);
+    if ([n.x, n.y, n.z].every(Number.isFinite) && n.lengthSq() > 1e-12) return n.normalize();
+  }
+  if (hit && hit.triangleNormal) {
+    const n = hit.triangleNormal.clone ? hit.triangleNormal.clone() : new THREE.Vector3(...hit.triangleNormal);
+    if ([n.x, n.y, n.z].every(Number.isFinite) && n.lengthSq() > 1e-12) return n.normalize();
+  }
+  return null;
+}
+
 function lockSketchPlaneFromFace(hit) {
-  if (!hit || !hit.face || !hit.face.normal) return false;
-  const n = new THREE.Vector3(...hit.face.normal).normalize();
+  const n = faceNormalFromHit(hit);
+  if (!hit || !n) return false;
   const basis = makePlaneBasis([n.x, n.y, n.z]);
   const origin = hit.point ? hit.point.clone() : new THREE.Vector3(...(hit.face.centroid || [0, 0, 0]));
   sketchDrawPlane = {
@@ -7093,6 +7135,22 @@ function renderSketchShape(sk, colorHex = 0x2563eb) {
   const line = new THREE.Line(lineGeom, new THREE.LineBasicMaterial({ color: colorHex, depthTest: false }));
   line.renderOrder = 925;
   sketchGroup.add(line);
+}
+
+function safeComputeBoundingSphere(geom) {
+  if (!geom) return;
+  const pos = geom.getAttribute && geom.getAttribute('position');
+  if (pos && pos.array) {
+    for (let i = 0; i < pos.array.length; i++) {
+      if (!Number.isFinite(pos.array[i])) pos.array[i] = 0;
+    }
+    pos.needsUpdate = true;
+  }
+  try { geom.computeBoundingSphere(); } catch (_) {}
+  if (geom.boundingSphere && !Number.isFinite(geom.boundingSphere.radius)) {
+    geom.boundingSphere.radius = 1;
+    geom.boundingSphere.center.set(0, 0, 0);
+  }
 }
 
 function asVec3(v) {
@@ -8413,7 +8471,7 @@ function applyTransformDelta(data) {
         if (entry.mesh && entry.mesh.geometry) {
           entry.mesh.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(part.mesh.positions), 3));
           if (part.mesh.normals && part.mesh.normals.length) entry.mesh.geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(part.mesh.normals), 3));
-          entry.mesh.geometry.computeBoundingSphere();
+          safeComputeBoundingSphere(entry.mesh.geometry);
         }
         entry.positions = part.mesh.positions;
         if (entry.edges && part.mesh.edges && part.mesh.edges.length) {
@@ -10653,10 +10711,11 @@ function pickFaceAtEvent(e) {
     const brepGuess = entry.triFaces ? entry.triFaces[hit.faceIndex] : hit.faceIndex;
     if (!window.ChipCADLayers.faceVisible(partId, brepGuess)) return null;
   }
-  const brepFaceIndex = entry.triFaces[hit.faceIndex];
+  const brepFaceIndex = entry.triFaces ? entry.triFaces[hit.faceIndex] : hit.faceIndex;
   const part = appState?.parts.find(p => p.id === partId);
   const face = part?.faces.find(f => f.index === brepFaceIndex) || null;
-  return { partId, faceIndex: brepFaceIndex, face, point: hit.point };
+  const triangleNormal = hit.face && hit.face.normal ? hit.face.normal.clone() : null;
+  return { partId, faceIndex: brepFaceIndex, face, point: hit.point, triangleNormal };
 }
 
 // ---- Paint Bucket State & UI ----
@@ -12660,6 +12719,9 @@ function cc153CreatePartMesh(part) {
   if (!m || !m.positions || !m.positions.length) return null;
   const geom = new THREE.BufferGeometry();
   const posArr = new Float32Array(m.positions);
+  for (let i = 0; i < posArr.length; i++) {
+    if (!Number.isFinite(posArr[i])) posArr[i] = 0;
+  }
   const normArr = new Float32Array(m.normals || []);
   geom.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
   if (normArr.length === posArr.length) geom.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
@@ -12833,6 +12895,9 @@ function rebuildScene() {
     if (!m || !m.indices || m.indices.length < 3) continue;
     const geom = new THREE.BufferGeometry();
     const posArr = new Float32Array(m.positions);
+    for (let i = 0; i < posArr.length; i++) {
+      if (!Number.isFinite(posArr[i])) posArr[i] = 0;
+    }
     const normArr = new Float32Array(m.normals);
     geom.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
     if (normArr.length === posArr.length) {
@@ -16795,7 +16860,26 @@ function renderDrawnSketches() {
       pts3 = uv.map(([u, v]) => uvToWorld(sk, u, v, 0.14));
       if (pts3.length >= 3) pts3.push(pts3[0].clone());
     } else if (sk.worldPoints && sk.worldPoints.length >= 2) {
-      pts3 = sk.worldPoints.map(p => p.clone().addScaledVector(sk.normal, 0.14));
+      pts3 = sk.worldPoints.map(p => asVec3(p).addScaledVector(sk.normal || new THREE.Vector3(0, 0, 1), 0.14));
+    } else if (Array.isArray(sk.points) && sk.points.length >= 2 && sk.planeOrigin && sk.uAxis && sk.vAxis) {
+      pts3 = sk.points.map(([u, v]) => uvToWorld(sk, u, v, 0.14));
+    }
+    if (sk.kind === 'text' && sk.text) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512; canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.font = 'bold 64px sans-serif';
+      ctx.fillText(String(sk.text), 8, 84);
+      const tex = new THREE.CanvasTexture(canvas);
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+      const at = sk.worldPoints && sk.worldPoints[0] ? asVec3(sk.worldPoints[0]) : (sk.planeOrigin ? asVec3(sk.planeOrigin) : new THREE.Vector3());
+      sprite.position.copy(at).addScaledVector(sk.normal || new THREE.Vector3(0, 0, 1), 0.4);
+      sprite.scale.set(40, 10, 1);
+      sprite.renderOrder = 920;
+      sprite.userData.sketchId = sk.id;
+      drawnSketchGroup.add(sprite);
     }
     if (sk.closed && sk.kind !== 'rect' && sk.kind !== 'circle' && pts3.length >= 3) {
       const shapePts = pts3.slice(0, -1);
@@ -20418,6 +20502,7 @@ window.ChipCAD = {
   setSketchPlaneMode: (mode) => setSketchPlaneMode(mode),
   lockSketchPlaneFromFace: (hit) => lockSketchPlaneFromFace(hit),
   snapSketchCamera: (normal) => snapSketchCamera(normal),
+  restoreSketchCamera: () => restoreSketchCamera(),
   renderer,
   getPartMeshes: () => partMeshes,
   // CC-221: Section Plane HUD (X tool) state for section.js clipping + caps
