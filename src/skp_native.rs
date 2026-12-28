@@ -508,17 +508,18 @@ impl<'a> SceneBuilder<'a> {
     }
 
     fn face_layer(&self, face: &Face, inherited_layer: &str) -> String {
-        if !face.layer.trim().is_empty() {
+        // SketchUp Layer0 / Untagged means the face follows its component or group tag.
+        if !is_default_tag(&face.layer) {
             return face.layer.clone();
         }
         if let Some(id) = face.layer_id {
             if let Some(layer) = self.model.layer_by_id(id) {
-                if !layer.name.trim().is_empty() {
+                if !is_default_tag(&layer.name) {
                     return layer.name.clone();
                 }
             }
         }
-        if !inherited_layer.trim().is_empty() {
+        if !is_default_tag(inherited_layer) {
             inherited_layer.to_string()
         } else {
             self.default_layer_name()
@@ -526,9 +527,9 @@ impl<'a> SceneBuilder<'a> {
     }
 
     fn instance_layer(&self, inst: &Instance, inherited_layer: &str) -> String {
-        if !inst.layer.trim().is_empty() {
+        if !is_default_tag(&inst.layer) {
             inst.layer.clone()
-        } else if !inherited_layer.trim().is_empty() {
+        } else if !is_default_tag(inherited_layer) {
             inherited_layer.to_string()
         } else {
             self.default_layer_name()
@@ -612,6 +613,11 @@ struct FaceBucket {
     color: String,
     material_name: Option<String>,
     faces: Vec<Face>,
+}
+
+fn is_default_tag(name: &str) -> bool {
+    let key = name.trim().to_ascii_lowercase();
+    key.is_empty() || key == "layer0" || key == "layer 0" || key == "untagged" || key == "default"
 }
 
 fn instance_display_name(inst: &Instance, def: &Definition) -> String {

@@ -83,7 +83,18 @@
       if (!locked) return;
       const n = (hit.face && hit.face.normal) || (hit.triangleNormal ? [hit.triangleNormal.x, hit.triangleNormal.y, hit.triangleNormal.z] : [0, 0, 1]);
       C.setTool && C.setTool('line');
-      finishReady(n);
+      const focus = hit.point || null;
+      let radius = 40;
+      try {
+        const part = (C.getState().parts || []).find((p) => p.id === hit.partId);
+        if (part && part.bbox_min && part.bbox_max) {
+          const dx = part.bbox_max[0] - part.bbox_min[0];
+          const dy = part.bbox_max[1] - part.bbox_min[1];
+          const dz = part.bbox_max[2] - part.bbox_min[2];
+          radius = Math.max(Math.hypot(dx, dy, dz) * 0.55, 20);
+        }
+      } catch (_) {}
+      finishReady(n, focus, radius);
       window.removeEventListener('pointerdown', onClick, true);
       e.preventDefault();
       e.stopPropagation();
@@ -95,15 +106,15 @@
     const C = cad();
     C.setSketchPlaneMode(mode);
     C.setTool && C.setTool('line');
-    finishReady(normal);
+    finishReady(normal, null, 80);
     closePicker();
   }
 
-  function finishReady(normal) {
+  function finishReady(normal, focus, radius) {
     const C = cad();
     const T = C.THREE;
     const n = Array.isArray(normal) ? new T.Vector3(normal[0], normal[1], normal[2]) : normal;
-    C.snapSketchCamera(n);
+    C.snapSketchCamera(n, focus, radius);
     let finish = document.getElementById('btn-finish-sketch');
     if (!finish) {
       finish = document.createElement('button');

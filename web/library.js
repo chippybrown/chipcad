@@ -6,8 +6,14 @@
   let filter = { view: 'recent', ext: '', folder: '', q: '', groupVersions: true };
   let selected = null;
   let sortMode = 'newest';
-  let preview = { mode: '3d', bg: 'gray', xray: false, color: true, explode: 0, section: { x: 1, y: 1, z: 1, flipX: false, flipY: false, flipZ: false } };
+  let preview = freshPreview();
   let orbitTimer = null;
+  let inspector = null;
+  const previewCache = new Map();
+
+  function freshPreview() {
+    return { mode: '3d', bg: 'gray', xray: false, color: true, explode: 0, section: { x: 1, y: 1, z: 1, flipX: false, flipY: false, flipZ: false } };
+  }
 
   function cad() { return window.ChipCAD; }
   function thumbUrl(it) { return '/api/library/thumb?path=' + encodeURIComponent(it.path); }
@@ -127,6 +133,8 @@
   }
 
   async function openInspect(it) {
+    disposeInspector();
+    preview = freshPreview();
     const root = ensure();
     const panel = root.querySelector('#home-inspect');
     panel.style.display = 'block';
@@ -154,17 +162,17 @@
         <button id="insp-version">Save New Version</button>
         <button id="insp-export">Export</button>
       </div>`;
-    panel.querySelector('#insp-close').onclick = () => { panel.style.display = 'none'; stopOrbit(); };
+    panel.querySelector('#insp-close').onclick = () => { panel.style.display = 'none'; stopOrbit(); disposeInspector(); };
     panel.querySelector('#insp-mode').onclick = () => { preview.mode = preview.mode === '3d' ? '2d' : '3d'; showInspectPreview(it); };
-    panel.querySelector('#insp-xray').onclick = () => { preview.xray = !preview.xray; showInspectPreview(it); };
-    panel.querySelector('#insp-color').onclick = () => { preview.color = !preview.color; showInspectPreview(it); };
-    panel.querySelector('#insp-bg').onclick = () => { preview.bg = preview.bg === 'white' ? 'gray' : preview.bg === 'gray' ? 'dark' : 'white'; showInspectPreview(it); };
-    panel.querySelector('#insp-reset').onclick = () => { preview = { mode: '3d', bg: 'gray', xray: false, color: true, explode: 0, section: { x: 1, y: 1, z: 1, flipX: false, flipY: false, flipZ: false } }; openInspect(it); };
-    panel.querySelector('#insp-flip').onclick = () => { preview.section.flipX = !preview.section.flipX; preview.section.flipY = !preview.section.flipY; preview.section.flipZ = !preview.section.flipZ; showInspectPreview(it); };
+    panel.querySelector('#insp-xray').onclick = () => { preview.xray = !preview.xray; applyInspector(); };
+    panel.querySelector('#insp-color').onclick = () => { preview.color = !preview.color; applyInspector(); };
+    panel.querySelector('#insp-bg').onclick = () => { preview.bg = preview.bg === 'white' ? 'gray' : preview.bg === 'gray' ? 'dark' : 'white'; applyInspector(); };
+    panel.querySelector('#insp-reset').onclick = () => { preview = freshPreview(); openInspect(it); };
+    panel.querySelector('#insp-flip').onclick = () => { preview.section.flipX = !preview.section.flipX; preview.section.flipY = !preview.section.flipY; preview.section.flipZ = !preview.section.flipZ; applyInspector(); };
     for (const axis of ['x', 'y', 'z']) {
-      panel.querySelector('#insp-' + axis).oninput = (e) => { preview.section[axis] = Number(e.target.value) / 100; showInspectPreview(it); };
+      panel.querySelector('#insp-' + axis).oninput = (e) => { preview.section[axis] = Number(e.target.value) / 100; applyInspector(); };
     }
-    panel.querySelector('#insp-explode').oninput = (e) => { preview.explode = Number(e.target.value) / 100; showInspectPreview(it); };
+    panel.querySelector('#insp-explode').oninput = (e) => { preview.explode = Number(e.target.value) / 100; applyInspector(); };
     panel.querySelector('#insp-edit').onclick = () => openItem(it, true);
     panel.querySelector('#insp-insert').onclick = () => openItem(it, false);
     panel.querySelector('#insp-version').onclick = () => document.querySelector('[data-file-action="savenewver"]')?.click();
@@ -195,112 +203,146 @@
       return;
     }
     if (preview.mode === '2d') {
-      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:100%;object-fit:contain;display:block">`;
+      box.style.background = bgColor();
+      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:100%;object-fit:contain;display:block;background:${bgColor()}">`;
       return;
     }
-    const res = await fetch('/api/library/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.meshes || !data.meshes.length || !cad() || !cad().THREE) {
-      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:100%;object-fit:contain;display:block">`;
+    let data = previewCache.get(it.path);
+    if (!data) {
+      const res = await fetch('/api/library/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) });
+      data = await res.json().catch(() => ({}));
+      if (res.ok && data.meshes && data.meshes.length) previewCache.set(it.path, data);
+    }
+    if (!data || !data.meshes || !data.meshes.length || !cad() || !cad().THREE) {
+      box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:100%;object-fit:contain;display:block;background:${bgColor()}">`;
       return;
     }
     draw3d(box, data.meshes);
   }
 
+  function disposeInspector() {
+    if (!inspector) return;
+    inspector.alive = false;
+    try { inspector.renderer.dispose(); } catch (_) {}
+    inspector = null;
+  }
+
   function draw3d(box, meshes) {
     const T = cad().THREE;
+    disposeInspector();
     box.innerHTML = '';
+    box.style.background = bgColor();
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'width:100%;height:100%;display:block';
     box.appendChild(canvas);
-    const renderer = new T.WebGLRenderer({ canvas, antialias: true });
-    const fitCanvas = () => {
-      const w = Math.max(box.clientWidth || 860, 2);
-      const h = Math.max(box.clientHeight || 460, 2);
-      renderer.setSize(w, h, false);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-    };
+    const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
     renderer.localClippingEnabled = true;
     const scene = new T.Scene();
-    scene.background = new T.Color(bgColor());
     const camera = new T.PerspectiveCamera(40, 1, 0.1, 1e7);
-    camera.position.set(180, -220, 160);
-    camera.lookAt(0, 0, 0);
     scene.add(new T.AmbientLight(0xffffff, 0.85));
     const light = new T.DirectionalLight(0xffffff, 0.7);
     light.position.set(40, -30, 80);
     scene.add(light);
     const bounds = new T.Box3();
-    meshes.forEach((m, i) => {
+    const partMeshes = [];
+    meshes.forEach((m) => {
+      if (m.visible === false) return;
       const geo = new T.BufferGeometry();
       const pos = (m.positions || []).map((v) => Number.isFinite(v) ? v : 0);
+      if (pos.length < 9) return;
       geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-      if (m.indices) geo.setIndex(m.indices);
+      if (m.indices && m.indices.length >= 3) geo.setIndex(m.indices);
       geo.computeVertexNormals();
       geo.computeBoundingBox();
-      bounds.union(geo.boundingBox);
+      if (geo.boundingBox) bounds.union(geo.boundingBox);
       const mat = new T.MeshStandardMaterial({
-        color: preview.color ? (m.color || '#94a3b8') : '#cbd5e1',
-        transparent: preview.xray,
-        opacity: preview.xray ? 0.35 : 1,
+        color: m.color || '#94a3b8',
         side: T.DoubleSide,
+        clippingPlanes: [],
+        clipShadows: false,
       });
       const mesh = new T.Mesh(geo, mat);
-      mesh.userData.home = new T.Vector3();
+      mesh.userData.baseColor = m.color || '#94a3b8';
       scene.add(mesh);
+      partMeshes.push(mesh);
     });
+    if (bounds.isEmpty()) bounds.set(new T.Vector3(-10, -10, -10), new T.Vector3(10, 10, 10));
     const size = new T.Vector3();
     bounds.getSize(size);
-    const center0 = new T.Vector3();
-    bounds.getCenter(center0);
-    const span = Math.max(size.length(), 1);
-    scene.children.forEach((mesh) => {
-      if (!mesh.isMesh || !mesh.geometry) return;
-      mesh.geometry.computeBoundingBox();
-      const c = new T.Vector3();
-      mesh.geometry.boundingBox.getCenter(c);
-      const dir = c.clone().sub(center0);
-      if (dir.lengthSq() < 1e-8) dir.set(1, 0, 0);
-      dir.normalize();
-      mesh.position.copy(dir.multiplyScalar(preview.explode * span * 0.45));
-    });
-    const planeAt = (axis, flip, t) => {
-      const pos = bounds.min.getComponent(axis) + size.getComponent(axis) * t;
-      const sign = flip ? 1 : -1;
-      const normal = new T.Vector3();
-      normal.setComponent(axis, sign);
-      return new T.Plane(normal, -sign * pos);
-    };
-    const planes = [
-      planeAt(0, preview.section.flipX, preview.section.x),
-      planeAt(1, preview.section.flipY, preview.section.y),
-      planeAt(2, preview.section.flipZ, preview.section.z),
-    ];
-    scene.traverse((obj) => { if (obj.material) obj.material.clippingPlanes = planes; });
     const center = new T.Vector3();
     bounds.getCenter(center);
-    camera.lookAt(center);
+    const radius = Math.max(size.length() * 1.35, 40);
+    camera.near = Math.max(radius / 500, 0.05);
+    camera.far = Math.max(radius * 20, 1000);
     let yaw = 0.6, pitch = 0.4, drag = null;
     canvas.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY }; };
-    window.addEventListener('pointerup', () => { drag = null; });
+    canvas.onpointerup = () => { drag = null; };
     canvas.onpointermove = (e) => {
-      if (!drag) return;
-      yaw += (e.clientX - drag.x) * 0.01;
-      pitch += (e.clientY - drag.y) * 0.01;
+      if (!drag || !inspector) return;
+      inspector.yaw += (e.clientX - drag.x) * 0.01;
+      inspector.pitch += (e.clientY - drag.y) * 0.01;
       drag = { x: e.clientX, y: e.clientY };
     };
-    const radius = Math.max(size.length() * 1.4, 40);
+    inspector = { alive: true, renderer, scene, camera, box, bounds, size, center, radius, yaw, pitch, partMeshes, T };
+    applyInspector();
     const tick = () => {
-      if (!document.body.contains(canvas)) { renderer.dispose(); return; }
-      fitCanvas();
-      camera.position.set(center.x + Math.cos(yaw) * radius, center.y + Math.sin(yaw) * radius, center.z + radius * 0.45 + pitch * radius * 0.2);
+      if (!inspector || !inspector.alive || !document.body.contains(canvas)) return;
+      const w = Math.max(box.clientWidth || 2, 2);
+      const h = Math.max(box.clientHeight || 2, 2);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      camera.position.set(center.x + Math.cos(inspector.yaw) * radius, center.y + Math.sin(inspector.yaw) * radius, center.z + radius * 0.45 + inspector.pitch * radius * 0.2);
       camera.lookAt(center);
       renderer.render(scene, camera);
       requestAnimationFrame(tick);
     };
-    fitCanvas();
     tick();
+  }
+
+  function sectionPlane(axis, flip, t) {
+    const T = inspector.T;
+    const min = inspector.bounds.min.getComponent(axis);
+    const max = inspector.bounds.max.getComponent(axis);
+    const size = Math.max(max - min, 1e-6);
+    const normal = new T.Vector3();
+    if (!flip) {
+      const pos = min + size * t;
+      normal.setComponent(axis, -1);
+      return new T.Plane(normal, pos);
+    }
+    const pos = max - size * t;
+    normal.setComponent(axis, 1);
+    return new T.Plane(normal, -pos);
+  }
+
+  function applyInspector() {
+    const box = document.getElementById('insp-view');
+    if (box) box.style.background = bgColor();
+    if (!inspector || preview.mode !== '3d') return;
+    const T = inspector.T;
+    inspector.scene.background = new T.Color(bgColor());
+    const planes = [
+      sectionPlane(0, preview.section.flipX, preview.section.x),
+      sectionPlane(1, preview.section.flipY, preview.section.y),
+      sectionPlane(2, preview.section.flipZ, preview.section.z),
+    ];
+    const span = Math.max(inspector.size.length(), 1);
+    inspector.partMeshes.forEach((mesh) => {
+      mesh.material.color.set(preview.color ? (mesh.userData.baseColor || '#94a3b8') : '#cbd5e1');
+      mesh.material.transparent = !!preview.xray;
+      mesh.material.opacity = preview.xray ? 0.35 : 1;
+      mesh.material.clippingPlanes = planes;
+      mesh.material.needsUpdate = true;
+      mesh.geometry.computeBoundingBox();
+      const c = new T.Vector3();
+      mesh.geometry.boundingBox.getCenter(c);
+      const dir = c.clone().sub(inspector.center);
+      if (dir.lengthSq() < 1e-8) dir.set(1, 0, 0);
+      dir.normalize();
+      mesh.position.copy(dir.multiplyScalar(preview.explode * span * 0.55));
+    });
+    inspector.renderer.render(inspector.scene, inspector.camera);
   }
 
   function stopOrbit() {

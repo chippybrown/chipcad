@@ -372,7 +372,36 @@ fn meshes_from_path(path: &Path) -> Result<Vec<PackedMesh>, String> {
     Ok(dto.parts.iter().filter_map(|p| p.mesh.as_ref().map(crate::mesh_bin::packed_from_dto)).collect())
 }
 
+fn preview_cache_path(path: &Path) -> PathBuf {
+    let mtime = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    thumbs::thumbs_dir().join(format!("preview-{}.json", thumbs::cache_key(path, mtime)))
+}
+
 fn preview_mesh(path: &Path) -> Result<serde_json::Value, String> {
+    let cache = preview_cache_path(path);
+    if let Ok(text) = fs::read_to_string(&cache) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if v.get("meshes").and_then(|m| m.as_array()).map(|a| !a.is_empty()).unwrap_or(false) {
+                return Ok(v);
+            }
+        }
+    }
+    let value = preview_mesh_uncached(path)?;
+    if let Some(parent) = cache.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string(&value) {
+        let _ = fs::write(&cache, text);
+    }
+    Ok(value)
+}
+
+fn preview_mesh_uncached(path: &Path) -> Result<serde_json::Value, String> {
     if crate::fusion_import::is_fusion_export(path) {
         let mut state = AppState::new();
         crate::fusion_import::import_fusion_export(&mut state, path)?;
@@ -385,6 +414,7 @@ fn preview_mesh(path: &Path) -> Result<serde_json::Value, String> {
                 "indices": mesh.indices,
                 "color": p.color,
                 "name": p.name,
+                "visible": p.visible,
             }))
         }).collect();
         if meshes.is_empty() {
@@ -396,12 +426,18 @@ fn preview_mesh(path: &Path) -> Result<serde_json::Value, String> {
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("model.skp");
         let parsed = crate::skp::parse_skp_or_dae(&bytes, name)?;
-        let meshes: Vec<serde_json::Value> = parsed.parts.iter().filter(|p| p.mesh.indices.len() >= 3).map(|p| serde_json::json!({
-            "positions": p.mesh.positions,
-            "indices": p.mesh.indices,
-            "color": p.color,
-            "name": p.name,
-        })).collect();
+        let hidden: std::collections::HashSet<String> = parsed.layers.iter().filter(|l| !l.visible).map(|l| l.name.to_ascii_lowercase()).collect();
+        let meshes: Vec<serde_json::Value> = parsed.parts.iter().filter(|p| p.mesh.indices.len() >= 3).map(|p| {
+            let layer_hidden = hidden.contains(&p.layer.to_ascii_lowercase());
+            serde_json::json!({
+                "positions": p.mesh.positions,
+                "indices": p.mesh.indices,
+                "color": p.color,
+                "name": p.name,
+                "layer": p.layer,
+                "visible": p.visible && !layer_hidden,
+            })
+        }).collect();
         if meshes.is_empty() {
             return Err("SketchUp preview had no part meshes".into());
         }
@@ -702,6 +738,11 @@ fn insert_skp_bytes(
         st.group_parts_as_subparts(name.trim_end_matches(".skp").trim_end_matches(".SKP"), &ids);
         st.mark_imported_reference(&ids, Some(source.to_string()));
     }
+    let mut key_to_part = std::collections::HashMap::new();
+    for (part, id) in parts.iter().zip(ids.iter()) {
+        key_to_part.insert(part.key.clone(), id.clone());
+    }
+    crate::catalog::write_skp_layers_for_library(&mut st, &parsed, &parts, &key_to_part);
     if as_reference && !ids.is_empty() {
         st.set_reference(&ids, true, Some(source.to_string()))?;
         st.undo_stack.pop();

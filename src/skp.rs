@@ -617,6 +617,11 @@ mod tests {
             "2021 tag Wall missing: {:?}",
             modern.parts.iter().map(|p| &p.layer).collect::<Vec<_>>()
         );
+        assert!(
+            classic.parts.iter().any(|p| p.layer == "Wall"),
+            "Layer0 faces inside a tagged component must inherit the component tag: {:?}",
+            classic.parts.iter().map(|p| &p.layer).collect::<Vec<_>>()
+        );
     }
 
     #[test]

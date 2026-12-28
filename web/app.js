@@ -6476,20 +6476,33 @@ function restoreSketchCamera() {
   syncCameraClip();
 }
 
-function snapSketchCamera(normal) {
+function snapSketchCamera(normal, focus, fitRadius) {
   rememberSketchCamera();
   let n = normal && normal.isVector3 ? normal.clone() : new THREE.Vector3(0, 0, 1);
   if (Array.isArray(normal) && normal.length >= 3) n = new THREE.Vector3(+normal[0], +normal[1], +normal[2]);
   if (![n.x, n.y, n.z].every(Number.isFinite) || n.lengthSq() < 1e-12) n.set(0, 0, 1);
   n.normalize();
   setCameraProjection('parallel');
-  const dist = Math.max(camera.position.distanceTo(controls.target), 80);
-  const target = controls.target.clone();
+  const target = focus && focus.isVector3 ? focus.clone() : (sketchDrawPlane && sketchDrawPlane.planeOrigin ? sketchDrawPlane.planeOrigin.clone() : controls.target.clone());
+  if (![target.x, target.y, target.z].every(Number.isFinite)) target.set(0, 0, 0);
+  const radius = Number.isFinite(fitRadius) && fitRadius > 1 ? fitRadius : Math.max(camera.position.distanceTo(controls.target), 80);
+  const dist = Math.max(radius * 2.2, 40);
   camera.position.copy(target).addScaledVector(n, dist);
   camera.up.set(0, 0, 1);
   if (Math.abs(n.z) > 0.9) camera.up.set(0, 1, 0);
   camera.lookAt(target);
+  controls.target.copy(target);
+  if (camera.isOrthographicCamera) {
+    const half = Math.max(radius * 1.15, 20);
+    const aspect = Math.max(camera.aspect || 1, 0.25);
+    camera.top = half;
+    camera.bottom = -half;
+    camera.left = -half * aspect;
+    camera.right = half * aspect;
+  }
+  camera.updateProjectionMatrix();
   controls.update();
+  syncCameraClip();
 }
 
 function setSketchPlaneMode(mode) {
@@ -12911,6 +12924,7 @@ function rebuildScene() {
     const wgGeom = cc141ApplyWoodUVs(geom, part, m.tri_faces);
 
     const mesh = makePartMeshWithGroups(wgGeom, part, m);
+    safeComputeBoundingSphere(mesh.geometry);
     mesh.userData.partId = part.id;
     partsGroup.add(mesh);
 
@@ -20501,7 +20515,7 @@ window.ChipCAD = {
   syncCameraClip: () => syncCameraClip(),
   setSketchPlaneMode: (mode) => setSketchPlaneMode(mode),
   lockSketchPlaneFromFace: (hit) => lockSketchPlaneFromFace(hit),
-  snapSketchCamera: (normal) => snapSketchCamera(normal),
+  snapSketchCamera: (normal, focus, radius) => snapSketchCamera(normal, focus, radius),
   restoreSketchCamera: () => restoreSketchCamera(),
   renderer,
   getPartMeshes: () => partMeshes,

@@ -458,6 +458,20 @@ fn write_skp_hierarchy(
     state.project.scene_meta = Some(meta);
 }
 
+pub fn write_skp_layers_for_library(
+    state: &mut AppState,
+    res: &skp::SkpImportResult,
+    parts: &[crate::skp_native::SkpScenePart],
+    key_to_part: &std::collections::HashMap<String, String>,
+) {
+    let mut meta = state.project.scene_meta.clone().unwrap_or_else(|| serde_json::json!({}));
+    if !meta.is_object() {
+        meta = serde_json::json!({});
+    }
+    write_skp_layers(&mut meta, res, parts, key_to_part);
+    state.project.scene_meta = Some(meta);
+}
+
 fn write_skp_layers(
     meta: &mut serde_json::Value,
     res: &skp::SkpImportResult,
