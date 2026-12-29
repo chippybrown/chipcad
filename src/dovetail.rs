@@ -495,7 +495,7 @@ fn plan_corner(
 
     let pin_show = if pin_show_min { host.min[p_ax] } else { host.max[p_ax] };
     let pin_inner = if pin_show_min { host.max[p_ax] } else { host.min[p_ax] };
-    let tail_show = if tail_show_min { mating.min[t_ax] } else { mating.max[t_ax] };
+    let _tail_show = if tail_show_min { mating.min[t_ax] } else { mating.max[t_ax] };
     let _tail_inner = if tail_show_min { mating.max[t_ax] } else { mating.min[t_ax] };
 
     let half_blind = variant == "half_blind" || variant == "half-blind";

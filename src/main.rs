@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 mod artwork;
 mod dxf_svg;
 mod sketch_heal;
@@ -22,6 +24,10 @@ mod history;
 mod updater;
 mod ref_images;
 mod library;
+mod mesh_bin;
+mod thumbs;
+mod versions;
+mod fusion_import;
 
 use std::env;
 use std::fs;
@@ -92,9 +98,31 @@ fn parse_args() -> Config {
                     web_dir = Some(PathBuf::from(v));
                 }
             }
+            "--dump-skp" => {
+                let Some(path) = args.next() else {
+                    eprintln!("Usage: chipcad --dump-skp <file.skp>");
+                    std::process::exit(2);
+                };
+                match std::fs::read(&path) {
+                    Ok(bytes) => match crate::skp_native::dump_skp_layers(&bytes) {
+                        Ok(text) => {
+                            print!("{text}");
+                            std::process::exit(0);
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("Could not read {path}: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             "--help" | "-h" => {
                 println!("ChipCAD v{}", env!("CARGO_PKG_VERSION"));
-                println!("Usage: chipcad [--port <PORT>] [--no-open] [--web-dir <DIR>]");
+                println!("Usage: chipcad [--port <PORT>] [--no-open] [--web-dir <DIR>] [--dump-skp <file.skp>]");
                 std::process::exit(0);
             }
             _ => {}
@@ -460,7 +488,7 @@ struct ScaleReq {
     factors: [f64; 3],
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 struct RotateReq {
     pivot: [f64; 3],
     axis: [f64; 3],
@@ -492,6 +520,8 @@ struct TransformBatchReq {
     rotate: Option<RotateReq>,
     #[serde(default)]
     copy: bool,
+    #[serde(default)]
+    skip_undo: bool,
 }
 
 #[derive(Deserialize)]
@@ -884,6 +914,9 @@ fn handle_request(
     if let Some(resp) = library::handle(req, &method, path, state) {
         return resp;
     }
+    if let Some(resp) = fusion_import::handle(req, &method, path, state) {
+        return resp;
+    }
 
     match (method, path) {
         (Method::Get, "/api/health") => {
@@ -1125,7 +1158,20 @@ fn handle_request(
 
         (Method::Get, "/api/state") => {
             let st = state.lock().unwrap();
-            json_ok(&st.state_dto())
+            if query_param(query, "binary").as_deref() == Some("1") {
+                json_ok(&st.state_dto_binary())
+            } else {
+                json_ok(&st.state_dto())
+            }
+        }
+
+        (Method::Get, "/api/scene.bin") => {
+            let st = state.lock().unwrap();
+            let bytes = mesh_bin::pack_scene(&st.scene_meshes());
+            Response::from_data(bytes)
+                .with_status_code(StatusCode(200))
+                .with_header(header("Content-Type", "application/octet-stream"))
+                .with_header(header("Cache-Control", "no-store"))
         }
 
         (Method::Post, "/api/parts/box") => {
@@ -1465,7 +1511,7 @@ fn handle_request(
 
         (Method::Get, "/api/project/save") => {
             let st = state.lock().unwrap();
-            let bytes = serde_json::to_vec_pretty(&st.project).unwrap_or_else(|_| b"{}".to_vec());
+            let bytes = mesh_bin::project_to_save_bytes(&st.project);
             let name = st.project.name.clone();
             Response::from_data(bytes)
                 .with_status_code(StatusCode(200))
@@ -1910,6 +1956,7 @@ fn handle_request(
                     .trim_end_matches(".SC");
                 st.group_parts_as_subparts(if parent.is_empty() { "Imported Part" } else { parent }, &ids);
             }
+            st.mark_imported_reference(&ids, Some(import_name.clone()));
             json_ok(&serde_json::json!({ "ids": ids, "state": st.state_dto() }))
         }
 
@@ -1971,19 +2018,80 @@ fn handle_request(
                         angle_deg: r.angle_deg,
                     });
                     let mut st = state.lock().unwrap();
-                    match st.transform_batch(&body.ids, body.dx, body.dy, body.dz, rot, body.copy) {
+                    let transformed = if body.skip_undo {
+                        st.transform_batch_ex(&body.ids, body.dx, body.dy, body.dz, rot.clone(), body.copy, true)
+                    } else {
+                        st.transform_batch(&body.ids, body.dx, body.dy, body.dz, rot.clone(), body.copy)
+                    };
+                    match transformed {
                         Ok(ids) => {
                             let dto = st.state_dto_for_parts(&ids);
-                            json_ok(&serde_json::json!({
-                                "ids": ids,
-                                "can_undo": dto.can_undo,
-                                "can_redo": dto.can_redo,
-                                "parts_delta": dto.parts,
-                                "history": dto.history,
-                            }))
+                            if body.copy {
+                                json_ok(&serde_json::json!({
+                                    "ids": ids,
+                                    "can_undo": dto.can_undo,
+                                    "can_redo": dto.can_redo,
+                                    "parts_delta": dto.parts,
+                                    "history": dto.history,
+                                }))
+                            } else {
+                                let parts_meta: Vec<serde_json::Value> = dto.parts.iter().map(|p| serde_json::json!({
+                                    "id": p.id,
+                                    "name": p.name,
+                                    "visible": p.visible,
+                                    "color": p.color,
+                                    "bbox_min": p.bbox_min,
+                                    "bbox_max": p.bbox_max,
+                                    "faces": p.faces,
+                                    "volume": p.volume,
+                                    "is_reference": p.is_reference,
+                                    "reference_group": p.reference_group,
+                                })).collect();
+                                json_ok(&serde_json::json!({
+                                    "ids": ids,
+                                    "can_undo": dto.can_undo,
+                                    "can_redo": dto.can_redo,
+                                    "transform_delta": {
+                                        "ids": ids,
+                                        "dx": body.dx,
+                                        "dy": body.dy,
+                                        "dz": body.dz,
+                                        "rotate": rot,
+                                    },
+                                    "parts_meta": parts_meta,
+                                    "history": dto.history,
+                                }))
+                            }
                         }
                         Err(e) => json_err(400, e),
                     }
+                }
+                (Method::Get, [part_id, "mesh.bin"]) => {
+                    let st = state.lock().unwrap();
+                    match st.part_mesh(part_id) {
+                        Some(mesh) => {
+                            let bytes = mesh_bin::pack_mesh(&mesh_bin::packed_from_dto(&mesh));
+                            Response::from_data(bytes)
+                                .with_status_code(StatusCode(200))
+                                .with_header(header("Content-Type", "application/octet-stream"))
+                                .with_header(header("Cache-Control", "no-store"))
+                        }
+                        None => json_err(404, "Part mesh not found"),
+                    }
+                }
+                (Method::Post, ["group-import"]) => {
+                    #[derive(Deserialize)]
+                    struct GroupReq { ids: Vec<String>, name: String }
+                    let body: GroupReq = match read_json(req) {
+                        Ok(v) => v,
+                        Err(e) => return json_err(400, e),
+                    };
+                    let mut st = state.lock().unwrap();
+                    if body.ids.len() > 1 {
+                        st.group_parts_as_subparts(&body.name, &body.ids);
+                        st.mark_imported_reference(&body.ids, None);
+                    }
+                    json_ok(&st.state_dto())
                 }
                 (Method::Post, ["reference"]) => {
                     let body: ReferenceReq = match read_json(req) {
@@ -2074,10 +2182,22 @@ fn handle_request(
                         }
                     }
                     if let Some(mat_opt) = body.material {
-                        st.project.parts[idx].material = mat_opt.and_then(|s| {
+                        let new_mat = mat_opt.and_then(|s| {
                             let t = s.trim().to_string();
                             if t.is_empty() { None } else { Some(t) }
                         });
+                        st.project.parts[idx].material = new_mat.clone();
+                        let mat_label = new_mat.as_deref().unwrap_or("None");
+                        let part_name = st.project.parts[idx].name.clone();
+                        st.record_history(
+                            "material",
+                            "material",
+                            &format!("Material: {} ({})", mat_label, part_name),
+                            serde_json::json!({ "part_id": part_id, "material": new_mat }),
+                            Some(part_id.to_string()),
+                            None,
+                            None,
+                        );
                     }
                     let old_base = st.project.parts[idx].base.clone();
                     let base_changed = body.base.is_some();

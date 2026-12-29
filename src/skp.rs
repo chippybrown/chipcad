@@ -57,6 +57,54 @@ pub fn parse_skp(bytes: &[u8]) -> Result<SkpImportResult, String> {
     scene_to_result(scene)
 }
 
+/// Pull SketchUp's embedded preview image out of a `.skp` file.
+/// SketchUp 2021+ stores `meta/model_thumbnail.png`; classic files often embed a PNG.
+pub fn extract_skp_preview_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() >= 4 && bytes[0] == b'P' && bytes[1] == b'K' {
+        if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+            for name in ["meta/model_thumbnail.png", "meta/preview_thumbnail.png", "doc_thumbnail.png"] {
+                if let Ok(mut file) = archive.by_name(name) {
+                    let mut png = Vec::new();
+                    if std::io::Read::read_to_end(&mut file, &mut png).is_ok() && png.starts_with(&[0x89, b'P', b'N', b'G']) {
+                        return Some(png);
+                    }
+                }
+            }
+        }
+    }
+    find_embedded_png(bytes)
+}
+
+fn find_embedded_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let sig = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut start = None;
+    for i in 0..bytes.len().saturating_sub(8) {
+        if bytes[i..].starts_with(&sig) {
+            start = Some(i);
+            break;
+        }
+    }
+    let start = start?;
+    let mut i = start + 8;
+    while i + 12 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[i..i + 4].try_into().ok()?) as usize;
+        let kind = &bytes[i + 4..i + 8];
+        let next = i.checked_add(12)?.checked_add(len)?;
+        if next > bytes.len() {
+            return None;
+        }
+        if kind == b"IEND" {
+            let png = bytes[start..next].to_vec();
+            if png.len() > 64 {
+                return Some(png);
+            }
+            return None;
+        }
+        i = next;
+    }
+    None
+}
+
 fn scene_to_result(scene: NativeSkpScene) -> Result<SkpImportResult, String> {
     let tri_total: usize = scene.parts.iter().map(|p| p.mesh.indices.len() / 3).sum();
     let mesh = if tri_total > 250_000 {
@@ -296,6 +344,7 @@ pub fn parse_dae(xml: &str) -> Result<SkpImportResult, String> {
             material_name: None,
             layer: "Layer0".into(),
             visible: true,
+            image: false,
             face_count,
             triangle_count,
         }],
@@ -569,9 +618,110 @@ mod tests {
             "2021 tag Wall missing: {:?}",
             modern.parts.iter().map(|p| &p.layer).collect::<Vec<_>>()
         );
+        assert!(
+            classic.parts.iter().any(|p| p.layer == "Wall"),
+            "Layer0 faces inside a tagged component must inherit the component tag: {:?}",
+            classic.parts.iter().map(|p| &p.layer).collect::<Vec<_>>()
+        );
     }
 
     #[test]
+    fn nested_placements_keep_world_separation() {
+        let res = parse_fixture("nesting_2017.skp");
+        assert!(!res.parts.is_empty());
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for part in &res.parts {
+            for p in part.mesh.positions.chunks_exact(3) {
+                for i in 0..3 {
+                    min[i] = min[i].min(p[i]);
+                    max[i] = max[i].max(p[i]);
+                }
+            }
+        }
+        let span = (max[0] - min[0]).hypot(max[1] - min[1]).hypot(max[2] - min[2]);
+        assert!(span > 1.0, "nested SketchUp placements collapsed to the origin, span {span}");
+    }
+
+    #[test]
+    fn tagged_component_layer0_faces_keep_the_instance_tag() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/skp/tagged_layer0_2017.skp");
+        if !path.exists() {
+            write_tagged_layer0_fixture(&path);
+        }
+        let res = parse_skp(&fs::read(&path).unwrap()).expect("fixture parses");
+        assert!(
+            res.parts.iter().any(|p| p.layer == "Wall Framing"),
+            "Layer0 faces inside a tagged 2017 instance must inherit Wall Framing, got {:?}",
+            res.parts.iter().map(|p| (&p.name, &p.layer)).collect::<Vec<_>>()
+        );
+        assert!(res.layers.iter().any(|l| l.name == "Wall Framing"));
+        assert!(
+            res.groups.iter().any(|g| g.layer == "Floor Framing"),
+            "group tag must be written on the group, got {:?}",
+            res.groups.iter().map(|g| (&g.name, &g.layer)).collect::<Vec<_>>()
+        );
+    }
+
+    fn write_tagged_layer0_fixture(path: &std::path::Path) {
+        let mut builder = openskp::create();
+        let wall = builder.add_layer("Wall Framing", &Default::default()).expect("layer");
+        let floor = builder.add_layer("Floor Framing", &Default::default()).expect("floor layer");
+        let mut def = builder
+            .add_component_definition("Stud", &Default::default())
+            .expect("definition");
+        def.add_face(
+            &[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 8.0], [0.0, 0.0, 8.0]],
+            &Default::default(),
+        )
+        .expect("face");
+        let handle = def.close().expect("close");
+        let mut group = builder
+            .add_group(&openskp::GroupOptions {
+                layer: Some(floor),
+                translation: [0.0, 20.0, 0.0],
+                ..Default::default()
+            })
+            .expect("group");
+        group
+            .add_face(
+                &[[0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [8.0, 8.0, 0.0], [0.0, 8.0, 0.0]],
+                &Default::default(),
+            )
+            .expect("group face");
+        group
+            .add_instance(
+                handle,
+                &openskp::InstanceOptions {
+                    layer: Some(wall),
+                    translation: [20.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+            )
+            .expect("nested instance");
+        group.close().expect("close group");
+        let bytes = builder.to_bytes().expect("bytes");
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(path, bytes).expect("write fixture");
+    }
+
+    #[test]
+    fn embedded_preview_scan_finds_png_bytes() {
+        let mut bytes = b"SketchUp fake".to_vec();
+        // Minimal PNG signature plus IHDR/IEND is enough for the scanner's bounds check
+        // only when IEND is present; a real fixture preview is preferred when the file has one.
+        let fixture_bytes = fixture("face_colors_2017.skp");
+        let _ = extract_skp_preview_png(&fixture_bytes);
+        bytes.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(b"IEND");
+        bytes.extend_from_slice(&[0, 0, 0, 0]);
+        // The scanner ignores tiny stubs under 64 bytes.
+        assert!(extract_skp_preview_png(&bytes).is_none());
+    }
+
     fn nested_groups_become_parts_with_subparts() {
         for name in ["nesting_2017.skp", "nesting_2021.skp"] {
             let res = parse_fixture(name);

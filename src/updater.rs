@@ -458,7 +458,7 @@ fn windows_script(
         .collect::<Vec<_>>()
         .join(", ");
     o.push_str(&format!("$RelaunchArgs = @({arglist})\n"));
-    let mut body = String::from(r####"
+    let body = String::from(r####"
 function Log($m) { try { Add-Content -LiteralPath $Log -Value ("{0}  {1}" -f (Get-Date -Format s), $m) } catch {} }
 Log "Updater started; waiting for ChipCAD pid $OldPid to exit"
 $deadline = (Get-Date).AddSeconds(15)

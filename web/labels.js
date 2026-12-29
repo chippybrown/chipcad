@@ -1089,7 +1089,7 @@
     const cutList = (model && model.cutList) ? model.cutList.slice() : [];
     if (!cutList.length && st && Array.isArray(st.parts)) {
       for (const p of st.parts) {
-        if (!p || p.visible === false) continue;
+        if (!p || p.visible === false || p.is_reference) continue;
         const bb0 = p.bbox_min || [0, 0, 0];
         const bb1 = p.bbox_max || [0, 0, 0];
         cutList.push({

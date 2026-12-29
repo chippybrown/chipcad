@@ -162,9 +162,27 @@
     const drawer = document.createElement('aside');
     drawer.id = 'fx-drawer';
     drawer.hidden = true;
-    drawer.innerHTML = '<div class="fx-head"><b>Parameters</b><button type="button" id="fx-close">×</button></div><div id="fx-drawer-body"></div>';
+    drawer.innerHTML = '<div class="fx-head" id="fx-drag"><b>Parameters (fx)</b><button type="button" id="fx-close" title="Close">×</button></div><div id="fx-drawer-body"></div>';
     document.body.appendChild(drawer);
     btn.onclick = () => { drawer.hidden = !drawer.hidden; if (!drawer.hidden) renderDrawer(); };
+    const head = drawer.querySelector('#fx-drag');
+    let drag = null;
+    head.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('#fx-close')) return;
+      const r = drawer.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+      head.setPointerCapture(e.pointerId);
+    });
+    head.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      drawer.style.left = Math.max(8, e.clientX - drag.dx) + 'px';
+      drawer.style.top = Math.max(8, e.clientY - drag.dy) + 'px';
+      drawer.style.right = 'auto';
+    });
+    head.addEventListener('pointerup', () => { drag = null; });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !drawer.hidden) { drawer.hidden = true; }
+    });
     document.addEventListener('pointerover', (e) => {
       const el = e.target && e.target.closest && e.target.closest('.placed-dim-badge, .live-dim-pill, .placed-dim, .dim-pill');
       if (!el || !el.dataset.param) return;
@@ -284,13 +302,15 @@
     window.ChipCADFx = { applyInlineDimension, renderDrawer, renameParam };
     const style = document.createElement('style');
     style.textContent = `
-      #fx-drawer { position: fixed; top: 56px; right: 0; width: min(520px, 46vw); min-width: 380px; bottom: 0; background: #fff; border-left: 1px solid #cbd5e1; z-index: 30; overflow: auto; padding: 14px 16px; box-shadow: -8px 0 24px rgba(15,23,42,.08); }
-      #fx-drawer .fx-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 15px; color: #0f172a; }
-      #fx-drawer .fx-head button { border: 0; background: transparent; font-size: 20px; cursor: pointer; }
+      #fx-drawer { position: fixed; top: 72px; right: 24px; width: min(420px, 92vw); max-height: min(70vh, 560px); background: var(--panel, #fff); color: var(--text, #0f172a); border: 1px solid var(--border, #cbd5e1); border-radius: 14px; z-index: 40; overflow: auto; padding: 0 0 12px; box-shadow: 0 18px 40px rgba(15,23,42,.22); }
+      #fx-drawer .fx-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; font-size: 15px; color: var(--text, #0f172a); cursor: grab; border-bottom: 1px solid var(--border, #e2e8f0); background: var(--panel-2, #f8fafc); border-radius: 14px 14px 0 0; }
+      #fx-drawer .fx-head button { border: 0; background: transparent; font-size: 20px; cursor: pointer; color: inherit; }
       #fx-drawer[hidden], #cam-panel[hidden] { display: none; }
+      #fx-drawer-body { padding: 10px 12px 0; }
       .fx-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-      .fx-table th, .fx-table td { padding: 5px 4px; text-align: left; }
-      .fx-table input { width: 100%; min-height: 28px; padding: 4px 6px; }
+      .fx-table th { padding: 6px 4px; text-align: left; color: #0f172a; font-weight: 700; background: #e2e8f0; }
+      .fx-table td { padding: 5px 4px; text-align: left; color: #0f172a; }
+      .fx-table input { width: 100%; min-height: 28px; padding: 4px 6px; color: #0f172a; background: #fff; border: 1px solid #94a3b8; border-radius: 6px; }
       .fx-add { display: flex; gap: 6px; margin-top: 12px; }
       .fx-add input { flex: 1; min-height: 28px; }
       .fx-divider td { padding-top: 8px; color: #64748b; border-top: 1px solid #e2e8f0; }

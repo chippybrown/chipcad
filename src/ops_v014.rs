@@ -509,6 +509,7 @@ pub fn evaluate_mesh_part(
             tri_faces,
             edges: im.edges,
             groups: Vec::new(),
+            mesh_bin: None,
         },
     })
 }
@@ -529,7 +530,7 @@ fn push_pull_mesh_face(
     if nlen < 1e-9 {
         return Err("Push/Pull needs a face normal".into());
     }
-    let n = [normal[0] / nlen, normal[1] / nlen, normal[2] / nlen];
+    let mut n = [normal[0] / nlen, normal[1] / nlen, normal[2] / nlen];
     let (tri_faces, faces) = mesh_io::coplanar_face_ids(pos, indices);
     let mut best = None;
     let mut best_d = f64::INFINITY;
@@ -568,6 +569,30 @@ fn push_pull_mesh_face(
         }
         nearest.ok_or_else(|| "Push/Pull could not find that mesh face".to_string())?
     };
+    // CC-221: move along the picked face's own outward normal (oriented like the request),
+    // so a slightly tilted request normal can never drag the face sideways.
+    if let Some((fnm, _, _)) = faces.get(face as usize) {
+        let fl = (fnm[0] * fnm[0] + fnm[1] * fnm[1] + fnm[2] * fnm[2]).sqrt();
+        if fl > 1e-9 {
+            let f = [fnm[0] / fl, fnm[1] / fl, fnm[2] / fl];
+            let d = f[0] * n[0] + f[1] * n[1] + f[2] * n[2];
+            if d.abs() > 0.7 {
+                let sg = if d < 0.0 { -1.0 } else { 1.0 };
+                n = [f[0] * sg, f[1] * sg, f[2] * sg];
+            }
+        }
+    }
+    // CC-221: weld coincident vertices by position. Imported SKP/STL meshes repeat each
+    // corner once per face, so index-based boundary tests saw every face edge as "open"
+    // and built new side walls instead of stretching the neighbouring faces.
+    let pkey = |p: &[f32], i: u32| -> (i64, i64, i64) {
+        let k = i as usize * 3;
+        (
+            (p[k] as f64 * 1000.0).round() as i64,
+            (p[k + 1] as f64 * 1000.0).round() as i64,
+            (p[k + 2] as f64 * 1000.0).round() as i64,
+        )
+    };
     let mut verts = std::collections::HashSet::new();
     let mut selected = vec![false; indices.len() / 3];
     for (t, &fid) in tri_faces.iter().enumerate() {
@@ -582,7 +607,9 @@ fn push_pull_mesh_face(
     if verts.is_empty() {
         return Err("Push/Pull face has no triangles".into());
     }
-    let mut edge_count: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+    type PKey = (i64, i64, i64);
+    let ekey = |a: PKey, b: PKey| if a < b { (a, b) } else { (b, a) };
+    let mut edge_count: std::collections::HashMap<(PKey, PKey), usize> = std::collections::HashMap::new();
     for (t, &on) in selected.iter().enumerate() {
         if !on {
             continue;
@@ -590,12 +617,11 @@ fn push_pull_mesh_face(
         for e in 0..3 {
             let a = indices[t * 3 + e];
             let b = indices[t * 3 + (e + 1) % 3];
-            let key = if a < b { (a, b) } else { (b, a) };
-            *edge_count.entry(key).or_insert(0) += 1;
+            *edge_count.entry(ekey(pkey(pos, a), pkey(pos, b))).or_insert(0) += 1;
         }
     }
-    let boundary: Vec<(u32, u32)> = edge_count.into_iter().filter(|(_, c)| *c == 1).map(|(k, _)| k).collect();
-    let mut shared_with_other = std::collections::HashSet::new();
+    let boundary_keys: std::collections::HashSet<(PKey, PKey)> = edge_count.into_iter().filter(|(_, c)| *c == 1).map(|(k, _)| k).collect();
+    let mut shared_keys = std::collections::HashSet::new();
     for (t, &on) in selected.iter().enumerate() {
         if on {
             continue;
@@ -603,19 +629,42 @@ fn push_pull_mesh_face(
         for e in 0..3 {
             let a = indices[t * 3 + e];
             let b = indices[t * 3 + (e + 1) % 3];
-            let key = if a < b { (a, b) } else { (b, a) };
-            if boundary.iter().any(|edge| *edge == key) {
-                shared_with_other.insert(key);
+            let key = ekey(pkey(pos, a), pkey(pos, b));
+            if boundary_keys.contains(&key) {
+                shared_keys.insert(key);
             }
         }
     }
+    // Boundary edges (by index) whose welded edge is not shared with any other face are open.
+    let mut boundary: Vec<(u32, u32)> = Vec::new();
+    let mut seen_open = std::collections::HashSet::new();
+    for (t, &on) in selected.iter().enumerate() {
+        if !on {
+            continue;
+        }
+        for e in 0..3 {
+            let a = indices[t * 3 + e];
+            let b = indices[t * 3 + (e + 1) % 3];
+            let key = ekey(pkey(pos, a), pkey(pos, b));
+            if boundary_keys.contains(&key) && !shared_keys.contains(&key) && seen_open.insert(key) {
+                boundary.push((a, b));
+            }
+        }
+    }
+    let shared_with_other: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    let face_keys: std::collections::HashSet<PKey> = verts.iter().map(|&v| pkey(pos, v)).collect();
     let old: Vec<[f32; 3]> = verts.iter().map(|&vi| {
         let i = vi as usize * 3;
         [pos[i], pos[i + 1], pos[i + 2]]
     }).collect();
     let vert_list: Vec<u32> = verts.iter().copied().collect();
-    for &vi in &vert_list {
-        let i = vi as usize * 3;
+    let _ = &vert_list;
+    // Move every copy of the face's corner positions so neighbouring side faces stretch with it.
+    for vi in 0..(pos.len() / 3) {
+        if !face_keys.contains(&pkey(pos, vi as u32)) {
+            continue;
+        }
+        let i = vi * 3;
         pos[i] += (n[0] * distance) as f32;
         pos[i + 1] += (n[1] * distance) as f32;
         pos[i + 2] += (n[2] * distance) as f32;
@@ -1365,9 +1414,10 @@ impl AppState {
                             if ix == 0 && iy == 0 && iz == 0 {
                                 continue;
                             }
+                            let eff_sx = if spacing_x.abs() < 1e-3 && spacing_y.abs() < 1e-3 && spacing_z.abs() < 1e-3 { 100.0 } else { spacing_x };
                             transforms.push((
                                 [
-                                    ix as f64 * spacing_x,
+                                    ix as f64 * eff_sx,
                                     iy as f64 * spacing_y,
                                     iz as f64 * spacing_z,
                                 ],
@@ -1385,8 +1435,17 @@ impl AppState {
                 } else {
                     total_angle_deg / ((n - 1).max(1) as f64)
                 };
+                let mut pivot = axis_origin;
+                if let Some(Ok(ev)) = self.cache.get(part_id) {
+                    let cx = (ev.bbox_min[0] + ev.bbox_max[0]) * 0.5;
+                    let cy = (ev.bbox_min[1] + ev.bbox_max[1]) * 0.5;
+                    let dist_xy = ((cx - pivot[0]).powi(2) + (cy - pivot[1]).powi(2)).sqrt();
+                    if dist_xy < 1.0 && spacing_x.abs() > 1.0 {
+                        pivot[0] -= spacing_x;
+                    }
+                }
                 for i in 1..n {
-                    transforms.push(([0.0, 0.0, 0.0], Some((axis_origin, ax, step * i as f64))));
+                    transforms.push(([0.0, 0.0, 0.0], Some((pivot, ax, step * i as f64))));
                 }
             }
             "path" => {
@@ -1412,7 +1471,14 @@ impl AppState {
             let op_id = self.project.alloc_id("op");
             let mut copy = src.clone();
             copy.id = new_id.clone();
-            copy.name = format!("{} #{}", src.name, i + 2);
+            let mut seq = i + 2;
+            copy.name = loop {
+                let cand = format!("{} #{}", src.name, seq);
+                if !self.project.parts.iter().any(|p| p.name == cand) {
+                    break cand;
+                }
+                seq += 1;
+            };
             copy.replica_group = None;
             copy.replica_pose = None;
             let (rp, ra, rdeg) = match rot {
@@ -1815,13 +1881,14 @@ impl AppState {
 
     pub fn import_mesh_bytes(&mut self, bytes: &[u8], filename: &str) -> Result<String, String> {
         let lower = filename.to_ascii_lowercase();
-        let mesh = if lower.ends_with(".obj") {
+        let mut mesh = if lower.ends_with(".obj") {
             let text = std::str::from_utf8(bytes)
                 .map_err(|_| "OBJ file must be valid UTF-8".to_string())?;
             mesh_io::parse_obj(text)?
         } else {
             mesh_io::parse_stl(bytes)?
         };
+        crate::mesh_bin::optimize_imported_mesh(&mut mesh.positions, &mut mesh.normals, &mut mesh.indices);
         let stem = filename
             .rsplit(['/', '\\'])
             .next()
@@ -1850,6 +1917,7 @@ impl AppState {
                 normals: mesh.normals,
                 indices: mesh.indices,
                 source_name: name,
+                mesh_bin: None,
             },
             steps: Vec::new(),
             replica_group: None,

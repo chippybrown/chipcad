@@ -47,6 +47,7 @@ pub struct SkpScenePart {
     pub material_name: Option<String>,
     pub layer: String,
     pub visible: bool,
+    pub image: bool,
     #[allow(dead_code)]
     pub face_count: usize,
     #[allow(dead_code)]
@@ -87,12 +88,92 @@ pub fn parse_native_skp(bytes: &[u8]) -> Result<NativeSkpScene, String> {
 
     let mut builder = SceneBuilder::new(&model);
     builder.import_root()?;
+    // Large classic files can lose the root placement list. Recover nested
+    // component transforms from definitions that nothing else places, instead
+    // of dumping every definition at the origin.
+    if model.root().instances.is_empty() {
+        builder.import_unreferenced_definitions()?;
+    }
     if builder.parts.is_empty() {
         builder.import_unplaced_definitions()?;
     }
     let scene = builder.finish();
     drop(model);
     scene
+}
+
+/// Print the layer table and every definition, instance, group, and face.
+/// Used by `chipcad --dump-skp <file>` and `CHIPCAD_SKP_DEBUG=1`.
+pub fn dump_skp_layers(bytes: &[u8]) -> Result<String, String> {
+    let model = parse_skp(bytes, &ParseOptions::default()).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    out.push_str(&format!("version {}\n", model.version));
+    out.push_str("LAYER TABLE\n");
+    for layer in &model.layers {
+        out.push_str(&format!(
+            "  name={:?} hidden={} color=#{:02x}{:02x}{:02x}\n",
+            layer.name, layer.hidden, layer.color[0], layer.color[1], layer.color[2]
+        ));
+    }
+    dump_definition(&model, model.root(), "ROOT", &mut out);
+    let mut defs: Vec<_> = model.definitions.values().collect();
+    defs.sort_by_key(|d| d.id);
+    for def in defs {
+        dump_definition(&model, def, "DEF", &mut out);
+    }
+    Ok(out)
+}
+
+fn dump_definition(model: &SkpModel, def: &Definition, kind: &str, out: &mut String) {
+    out.push_str(&format!(
+        "{kind} id={} name={:?} group={} image={} faces={} instances={}\n",
+        def.id,
+        def.name,
+        def.is_group,
+        def.is_image,
+        def.faces.len(),
+        def.instances.len()
+    ));
+    for face in def.faces.values() {
+        let resolved = face
+            .layer_id
+            .and_then(|id| model.layer_by_id(id).map(|l| l.name.clone()))
+            .unwrap_or_else(|| face.layer.clone());
+        out.push_str(&format!(
+            "  FACE id={} raw_layer={:?} layer_id={:?} resolved={:?} hidden={}\n",
+            face.id, face.layer, face.layer_id, resolved, face.hidden
+        ));
+    }
+    for inst in &def.instances {
+        let resolved = resolve_layer_name(model, &inst.layer);
+        out.push_str(&format!(
+            "  {} id={:?} name={:?} ref={:?} raw_layer={:?} resolved={:?} hidden={} parent_def={}\n",
+            if inst.is_group { "GROUP" } else { "INSTANCE" },
+            inst.id,
+            inst.name,
+            inst.ref_idx,
+            inst.layer,
+            resolved,
+            inst.hidden,
+            def.id
+        ));
+    }
+}
+
+fn resolve_layer_name(model: &SkpModel, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(id) = trimmed.parse::<i64>() {
+        if let Some(layer) = model.layer_by_id(id) {
+            return layer.name.clone();
+        }
+    }
+    if let Some(layer) = model.layers.iter().find(|l| l.name.eq_ignore_ascii_case(trimmed)) {
+        return layer.name.clone();
+    }
+    trimmed.to_string()
 }
 
 pub fn peek_sketchup_version(bytes: &[u8]) -> Option<String> {
@@ -210,6 +291,75 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
+    /// When the root placement list is empty, place every definition that no
+    /// other definition instances. Nested instances keep their transforms.
+    fn import_unreferenced_definitions(&mut self) -> Result<(), String> {
+        let mut referenced = HashSet::new();
+        for def in self.model.definitions.values() {
+            for inst in &def.instances {
+                if let Some(id) = self.resolve_definition_id(inst) {
+                    referenced.insert(id);
+                }
+            }
+        }
+        let default_layer = self.default_layer_name();
+        let ids: Vec<EntityId> = self.model.definitions.keys().copied().collect();
+        let mut visiting = HashSet::new();
+        for id in ids {
+            if referenced.contains(&id) {
+                continue;
+            }
+            let Some(def) = self.model.definitions.get(&id) else { continue };
+            if def.faces.is_empty() && def.instances.is_empty() {
+                continue;
+            }
+            let name = if def.name.trim().is_empty() {
+                "Component".to_string()
+            } else {
+                def.name.clone()
+            };
+            let fake = Instance {
+                name: name.clone(),
+                ref_idx: Some(id),
+                guid: def.guid.clone(),
+                matrix: IDENTITY_XF.to_vec(),
+                layer: String::new(),
+                hidden: false,
+                ..Instance::default()
+            };
+            self.import_instance(
+                &fake,
+                &IDENTITY_XF,
+                None,
+                None,
+                &default_layer,
+                true,
+                0,
+                &mut visiting,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn resolve_definition_id(&self, inst: &Instance) -> Option<EntityId> {
+        if let Some(id) = inst.ref_idx {
+            if self.model.definitions.contains_key(&id) {
+                return Some(id);
+            }
+        }
+        if !inst.guid.trim().is_empty() {
+            if let Some(def) = self
+                .model
+                .definitions
+                .values()
+                .find(|d| d.guid == inst.guid)
+            {
+                return Some(def.id);
+            }
+        }
+        None
+    }
+
     fn import_instance(
         &mut self,
         inst: &Instance,
@@ -224,7 +374,7 @@ impl<'a> SceneBuilder<'a> {
         if depth > MAX_DEPTH {
             return Err("This SketchUp model nests groups/components too deeply to import.".into());
         }
-        let Some(def_id) = inst.ref_idx else {
+        let Some(def_id) = self.resolve_definition_id(inst) else {
             return Ok(());
         };
         if !visiting.insert(def_id) {
@@ -237,8 +387,8 @@ impl<'a> SceneBuilder<'a> {
 
         let xf = multiply_matrices(parent_xf, &inst.matrix);
         let layer = self.instance_layer(inst, inherited_layer);
-        let layer_visible = self.layer_visible(&layer);
-        let visible = parent_visible && !inst.hidden && layer_visible;
+        // Keep the part itself visible. Hidden SketchUp tags are applied through the Layers panel.
+        let visible = parent_visible && !inst.hidden;
         let material = inst.material_id.or(inherited_material);
         let name = instance_display_name(inst, def);
 
@@ -277,7 +427,7 @@ impl<'a> SceneBuilder<'a> {
                     def,
                     bucket,
                     &xf,
-                    visible && self.layer_visible(&bucket.layer),
+                    visible,
                 )?;
             }
             for child in &def.instances {
@@ -321,7 +471,7 @@ impl<'a> SceneBuilder<'a> {
                 def,
                 bucket,
                 xf,
-                visible && self.layer_visible(&bucket.layer),
+                visible,
             )?;
         }
         Ok(())
@@ -394,6 +544,7 @@ impl<'a> SceneBuilder<'a> {
             material_name: bucket.material_name.clone(),
             layer: bucket.layer.clone(),
             visible,
+            image: def.is_image,
             face_count,
             triangle_count,
         });
@@ -433,17 +584,19 @@ impl<'a> SceneBuilder<'a> {
     }
 
     fn face_layer(&self, face: &Face, inherited_layer: &str) -> String {
-        if !face.layer.trim().is_empty() {
-            return face.layer.clone();
+        // SketchUp Layer0 / Untagged means the face follows its component or group tag.
+        let face_name = resolve_layer_name(self.model, &face.layer);
+        if !is_default_tag(&face_name) {
+            return face_name;
         }
         if let Some(id) = face.layer_id {
             if let Some(layer) = self.model.layer_by_id(id) {
-                if !layer.name.trim().is_empty() {
+                if !is_default_tag(&layer.name) {
                     return layer.name.clone();
                 }
             }
         }
-        if !inherited_layer.trim().is_empty() {
+        if !is_default_tag(inherited_layer) {
             inherited_layer.to_string()
         } else {
             self.default_layer_name()
@@ -451,9 +604,10 @@ impl<'a> SceneBuilder<'a> {
     }
 
     fn instance_layer(&self, inst: &Instance, inherited_layer: &str) -> String {
-        if !inst.layer.trim().is_empty() {
-            inst.layer.clone()
-        } else if !inherited_layer.trim().is_empty() {
+        let own = resolve_layer_name(self.model, &inst.layer);
+        if !is_default_tag(&own) {
+            own
+        } else if !is_default_tag(inherited_layer) {
             inherited_layer.to_string()
         } else {
             self.default_layer_name()
@@ -537,6 +691,11 @@ struct FaceBucket {
     color: String,
     material_name: Option<String>,
     faces: Vec<Face>,
+}
+
+fn is_default_tag(name: &str) -> bool {
+    let key = name.trim().to_ascii_lowercase();
+    key.is_empty() || key == "layer0" || key == "layer 0" || key == "untagged" || key == "default"
 }
 
 fn instance_display_name(inst: &Instance, def: &Definition) -> String {

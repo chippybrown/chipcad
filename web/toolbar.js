@@ -209,6 +209,8 @@ export function closeAllGroupDropdowns() {
   openGroupId = null;
   document.querySelectorAll('.cad-dropdown-panel').forEach(p => p.classList.add('hidden'));
   document.querySelectorAll('.cad-group-btn').forEach(b => b.classList.remove('open'));
+  const joinery = document.getElementById('cj-panel');
+  if (joinery) joinery.style.visibility = '';
 }
 
 export function syncActiveToolInToolbar(activeTool) {
@@ -367,6 +369,8 @@ export function renderToolbar() {
         openGroupId = g.id;
         btn.classList.add('open');
         panel.classList.remove('hidden');
+        const joinery = document.getElementById('cj-panel');
+        if (joinery && !joinery.classList.contains('hidden')) joinery.style.visibility = 'hidden';
         // Clamp panel horizontally so it never clips off-screen
         requestAnimationFrame(() => {
           const r = panel.getBoundingClientRect();
@@ -781,7 +785,7 @@ export function initSidebarResizer() {
 }
 
 // ---- Context-sensitive floating action bar ----
-let ctxState = { kind: null, dismissedSig: null, lastSig: null, partFromList: false, wholePart: false, lastWholeSig: null };
+let ctxState = { kind: null, dismissedSig: null, lastSig: null, partFromList: false, wholePart: false, lastWholeSig: null, rightClick: false }; // CC-221: bar opens only on right-click
 let ctxBar = null;
 
 function selectionSignature(sel) {
@@ -883,6 +887,7 @@ export function updateContextBar() {
   const tool = api.getActiveTool?.();
   let kind = classifySelection(sel);
   if (tool !== 'select') kind = null;
+  if (!ctxState.rightClick || window.__cc221CtxClosed) kind = null; // CC-221: left-click never opens the FACE/EDGE/CORNER/PART bar
   if (ctxState.dismissedSig && ctxState.dismissedSig === sig) kind = null;
   renderCtxBar(kind);
 }
@@ -918,6 +923,7 @@ export function initV015bUi() {
       if (e.button !== 0) return;
       const d = canvas._ccDown;
       if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return;
+      ctxState.rightClick = false; // CC-221
       ctxState.partFromList = false;
       const now = performance.now();
       const count = lastClick && (now - lastClick.t) < 500 && Math.hypot(e.clientX - lastClick.x, e.clientY - lastClick.y) < 10 ? lastClick.n + 1 : 1;
@@ -933,12 +939,32 @@ export function initV015bUi() {
     }, true);
   }
 
+  if (canvas) {
+    // CC-221: the floating FACE/EDGE/CORNER/PART bar opens only for an intentional right-click.
+    canvas.addEventListener('contextmenu', (e) => {
+      if (e.button !== 2 || e.ctrlKey || e.metaKey) return;
+      setTimeout(() => {
+        window.__cc221CtxClosed = false;
+        ctxState.rightClick = true;
+        ctxState.dismissedSig = null;
+        updateContextBar();
+      }, 60);
+    });
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 0 && ctxState.rightClick) {
+        ctxState.rightClick = false;
+        renderCtxBar(null);
+      }
+    }, true);
+  }
+
   const partsList = document.getElementById('parts-list');
   if (partsList) {
     partsList.addEventListener('click', (e) => {
       if (e.target.closest('.part-icon-btn')) return;
       if (!e.target.closest('.part-row')) return;
       setTimeout(() => {
+        ctxState.rightClick = false; // CC-221
         ctxState.partFromList = true;
         ctxState.wholePart = false;
         ctxState.dismissedSig = null;
@@ -949,6 +975,8 @@ export function initV015bUi() {
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      ctxState.rightClick = false; // CC-221
+      renderCtxBar(null); // CC-221: hide immediately
       ctxState.dismissedSig = '__esc__';
       ctxState.wholePart = false;
       ctxState.partFromList = false;
@@ -960,7 +988,7 @@ export function initV015bUi() {
     } else {
       scheduleCtxUpdate(60);
     }
-  });
+  }, true);
 
   // Keep dock/ribbon highlight in sync when tools change from anywhere
   const syncAll = () => {

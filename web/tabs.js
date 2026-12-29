@@ -852,13 +852,18 @@
         const res = await origFetch(input, init);
         return res;
       }
+      let cleared = blankState();
       await lock(async () => {
         await snapshotActive();
-        const t = makeTab({ name: nextUntitled(), project: await blankProject(), cachedState: blankState(), projectDirty: false });
+        const blank = await blankProject();
+        // Load the empty project before the next import, so File → New cannot
+        // leave the previous parts on the server.
+        cleared = await loadProject(blank);
+        const t = makeTab({ name: nextUntitled(), project: blank, cachedState: cleared, projectDirty: false });
         tabs.push(t);
-        await showTab(t);
+        await showTab(t, { state: cleared });
       });
-      return new Response(JSON.stringify(blankState()), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return new Response(JSON.stringify(cleared && cleared.parts ? cleared : blankState()), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
     const res = await origFetch(input, init);

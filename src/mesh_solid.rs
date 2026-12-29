@@ -390,7 +390,7 @@ fn fit_sphere(positions: &[f32]) -> Option<AnalyticPatch> {
     })
 }
 
-fn fit_cone(positions: &[f32], tris: &[Tri], faces: &[SolidFace]) -> Option<AnalyticPatch> {
+fn fit_cone(_positions: &[f32], tris: &[Tri], faces: &[SolidFace]) -> Option<AnalyticPatch> {
     // A cone has one planar cap and side normals that tilt toward an apex.
     let caps: Vec<&SolidFace> = faces.iter().filter(|f| f.normal[2].abs() > 0.95 && f.boundary.len() >= 8).collect();
     if caps.len() != 1 || tris.len() < 10 {

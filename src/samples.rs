@@ -59,7 +59,7 @@ pub fn gunzip_if_needed(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn parse_project_bytes(bytes: &[u8]) -> Result<Project, String> {
     let json = gunzip_if_needed(bytes)?;
-    serde_json::from_slice::<Project>(&json).map_err(|e| {
+    crate::mesh_bin::parse_project_json(&json).map_err(|e| {
         format!("This file is not a valid ChipCAD project ({e})")
     })
 }

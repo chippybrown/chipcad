@@ -496,22 +496,57 @@ function openMirror2DHud() {
 }
 
 // ---- 6. SKETCH PATTERN (Linear / Circular) ----
+function patternSourceSketch() {
+  // CC-224: pattern the profile the user selected (e.g. a notch drawn inside a larger profile),
+  // not merely the most recently created sketch (which is often the healed host outline).
+  try {
+    const ids = new Set();
+    const ss = bridge.getSelectedSketch ? bridge.getSelectedSketch() : null;
+    if (ss && ss.id) ids.add(ss.id);
+    const sel = window.ChipCADSketchSelect && window.ChipCADSketchSelect.getSelection ? window.ChipCADSketchSelect.getSelection() : [];
+    for (const q of sel) if (q && q.id) ids.add(q.id);
+    const list = (bridge.getDrawnSketches() || []).filter(k => k && k.closed && ids.has(k.id));
+    if (list.length) {
+      let best = list[0], bestA = Infinity;
+      for (const k of list) {
+        const pts = bridge.sampleSketchOutlineUV(k) || [];
+        let a = 0;
+        for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; }
+        a = Math.abs(a) * 0.5;
+        if (a < bestA) { bestA = a; best = k; }
+      }
+      return best;
+    }
+  } catch (_) {}
+  return getLatestSketch();
+}
+
+function patternUnitSuffix() {
+  try { return bridge.getUnits && bridge.getUnits() === 'in' ? 'in' : 'mm'; } catch (_) { return 'mm'; }
+}
+
 function openSketchPatternHud() {
-  bridge.setHint('Profile Pattern: Create a linear grid or circular array of the active sketch profile.');
-  showHud('Profile Pattern', `
-    <div class="hud-row"><label class="hud-label">Mode</label>
-      <select id="v-sp-mode" class="v-in"><option value="linear">Linear Grid</option><option value="circular">Circular Array</option></select>
-    </div>
-    <div class="hud-row"><label class="hud-label">Count U / N</label><input id="v-sp-cx" type="text" inputmode="decimal" class="v-in" value="3" min="1" max="12"/></div>
-    <div class="hud-row"><label class="hud-label">Spacing U</label><input id="v-sp-sx" class="v-in" value="30mm"/></div>
-    <div class="hud-row"><label class="hud-label">Count V</label><input id="v-sp-cy" type="text" inputmode="decimal" class="v-in" value="2" min="1" max="12"/></div>
-    <div class="hud-row"><label class="hud-label">Spacing V</label><input id="v-sp-sy" class="v-in" value="30mm"/></div>
-    <button id="v-sp-go" class="tb-btn primary full-btn">Generate Pattern</button>
-  `, () => {
+  bridge.setHint('Profile Pattern: Select a sketch profile, then create a linear or circular array of it.');
+  const us = patternUnitSuffix();
+  const defSp = us === 'in' ? '1in' : '30mm';
+  showHud('Profile Pattern', [
+    '<div class="hud-row"><label class="hud-label">Mode</label>',
+    '<select id="v-sp-mode" class="v-in"><option value="linear">Linear Grid</option><option value="circular">Circular Array</option></select>',
+    '</div>',
+    '<div class="hud-row"><label class="hud-label">Direction U</label>',
+    '<select id="v-sp-dir" class="v-in"><option value="pos">Positive (+U)</option><option value="neg">Negative (-U)</option><option value="both">Both sides</option></select>',
+    '</div>',
+    '<div class="hud-row"><label class="hud-label">Count U / N (incl. original)</label><input id="v-sp-cx" type="text" inputmode="decimal" class="v-in" value="3"/></div>',
+    '<div class="hud-row"><label class="hud-label">Spacing U</label><input id="v-sp-sx" class="v-in" value="' + defSp + '"/></div>',
+    '<div class="hud-row"><label class="hud-label">Count V</label><input id="v-sp-cy" type="text" inputmode="decimal" class="v-in" value="1"/></div>',
+    '<div class="hud-row"><label class="hud-label">Spacing V</label><input id="v-sp-sy" class="v-in" value="' + defSp + '"/></div>',
+    '<button id="v-sp-go" class="tb-btn primary full-btn">Generate Pattern</button>'
+  ].join('\n'), () => {
     document.getElementById('v-sp-go').onclick = () => {
-      const sk = getLatestSketch();
+      const sk = patternSourceSketch();
       if (!sk) { bridge.showToast('Draw a 2D sketch first', true); return; }
       const mode = document.getElementById('v-sp-mode').value;
+      const dir = (document.getElementById('v-sp-dir') || {}).value || 'pos';
       const cx = Math.max(1, Math.round(parseHudNumber('v-sp-cx', 3)));
       const cy = Math.max(1, Math.round(parseHudNumber('v-sp-cy', 1)));
       const sx = bridge.parseLenMm(document.getElementById('v-sp-sx').value) || 30;
@@ -520,13 +555,23 @@ function openSketchPatternHud() {
       const ctx = { partId: sk.targetPartId, point: sk.planeOrigin, normal: sk.normal, uAxis: sk.uAxis, vAxis: sk.vAxis };
       let added = 0;
       if (mode === 'linear') {
-        for (let ix = 0; ix < cx; ix++) {
+        let ixs = [];
+        if (dir === 'both') {
+          const each = Math.floor((cx - 1) / 2);
+          for (let i = -each; i <= each; i++) ixs.push(i);
+        } else if (dir === 'neg') {
+          for (let i = 0; i > -cx; i--) ixs.push(i);
+        } else {
+          for (let i = 0; i < cx; i++) ixs.push(i);
+        }
+        for (const ix of ixs) {
           for (let iy = 0; iy < cy; iy++) {
             if (ix === 0 && iy === 0) continue;
-            bridge.addPolygonSketch(pts.map(([u, v]) => [u + ix * sx, v + iy * sy]), ctx);
+            bridge.addPolygonSketch(pts.map(([u, v]) => [u + ix * sx, v + iy * sy]), ctx, { deferHeal: true });
             added++;
           }
         }
+        if (bridge.healSketches) bridge.healSketches();
       } else {
         for (let i = 1; i < cx; i++) {
           const ang = (i / cx) * Math.PI * 2;
@@ -535,7 +580,7 @@ function openSketchPatternHud() {
           added++;
         }
       }
-      bridge.showToast(`Created ${added} patterned 2D sketches`);
+      bridge.showToast('Created ' + added + ' patterned 2D sketches');
     };
   });
 }
@@ -1863,7 +1908,8 @@ function openMirror3DHud() {
     <button id="v-m3-go" class="tb-btn primary full-btn">Mirror Part</button>
   `, () => {
     document.getElementById('v-m3-go').onclick = async () => {
-      const pid = document.getElementById('v-m3-part').value;
+      const pid = document.getElementById('v-m3-part').value || bridge.getState?.()?.parts?.[0]?.id;
+      if (!pid) { bridge.showToast('Create or select a part to mirror first', true); return; }
       const ax = document.getElementById('v-m3-ax').value;
       const off = bridge.parseLenMm(document.getElementById('v-m3-off').value) || 0;
       const origin = ax === 'x' ? [off, 0, 0] : ax === 'y' ? [0, off, 0] : [0, 0, off];
@@ -2639,9 +2685,16 @@ function openParametersHud() {
       window.ChipCADParametric?.onParametersEdited?.();
     };
     const addParam = () => {
-      const name = document.getElementById('v-par-name').value.trim().replace(/[^a-zA-Z0-9_]/g, '');
-      const expr = document.getElementById('v-par-expr').value.trim();
-      if (!name || !expr) return;
+      let rawName = document.getElementById('v-par-name').value.trim();
+      let expr = document.getElementById('v-par-expr').value.trim();
+      if (!expr && rawName.includes('=')) {
+        const parts = rawName.split('=');
+        rawName = parts[0].trim();
+        expr = parts.slice(1).join('=').trim();
+      }
+      const name = rawName.replace(/[^a-zA-Z0-9_]/g, '');
+      if (!name) { bridge.showToast('Enter a parameter name', true); return; }
+      if (!expr) expr = '10';
       const val = evalParamExpressionSync(expr);
       if (!Number.isFinite(val)) {
         const exprInp = document.getElementById('v-par-expr');
@@ -2649,12 +2702,16 @@ function openParametersHud() {
         bridge.showToast('Invalid parameter expression', true);
         return;
       }
-      v014Meta.parameters.push({ name, expr, value: val });
+      if (!Array.isArray(v014Meta.parameters)) v014Meta.parameters = [];
+      const existing = v014Meta.parameters.find(p => p.name === name);
+      if (existing) { existing.expr = expr; existing.value = val; }
+      else v014Meta.parameters.push({ name, expr, value: val });
       setTimeout(() => window.ChipCADParametric?.onParametersEdited?.(), 0);
       document.getElementById('v-par-name').value = '';
       document.getElementById('v-par-expr').value = '';
       saveV014Meta();
       renderAll();
+      bridge.showToast('Added parameter ' + name + ' = ' + bridge.fmtLen(val));
     };
     document.getElementById('v-par-add').onclick = addParam;
     const addOnEnter = (e) => { if (e.key === 'Enter') { e.preventDefault(); addParam(); } };

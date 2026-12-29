@@ -1,7 +1,7 @@
 // ChipCAD 0.1.58 Move triad, face align, and Reference Part controls.
 (function () {
   const MODES = ['triad', 'point', 'align'];
-  let mode = 'triad';
+  let mode = 'point';
   let triad = null;
   let drag = null;
   let align = { from: null, to: null, flip: false };
@@ -34,8 +34,10 @@
       const Ops = window.ChipCADOps;
       const arr = Ops && Ops.parseMoveArray(raw);
       if (arr) {
-        const input = document.getElementById('hud-input') || document.querySelector('#hud input');
-        if (input) { input.value = raw; input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); }
+        if (cad() && typeof cad().applyLastMoveArray === 'function') {
+          await cad().applyLastMoveArray(arr);
+        }
+        e.target.value = '';
         return;
       }
       const mm = cad().parseLenMm(raw);
@@ -230,6 +232,27 @@
     rot.pivot = [align.from.centroid.x, align.from.centroid.y, align.from.centroid.z];
     const ids = c.selectedMovePartIds(align.from.partId);
     const target = align.to.centroid.clone().add(align.to.normal.clone().multiplyScalar(Number.isFinite(offset) ? offset : 0));
+    if (ids.length === 1) {
+      const resA = await fetch('/api/parts/align', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_id: ids[0],
+          source_point: [align.from.centroid.x, align.from.centroid.y, align.from.centroid.z],
+          source_normal: [align.from.normal.x, align.from.normal.y, align.from.normal.z],
+          target_point: [target.x, target.y, target.z],
+          target_normal: [align.to.normal.x, align.to.normal.y, align.to.normal.z],
+          flip: !!align.flip,
+        }),
+      });
+      const dataA = await resA.json().catch(() => ({}));
+      if (!resA.ok) { c.showToast(dataA.error || 'Align failed', true); return; }
+      if (typeof c.applyState === 'function') c.applyState(dataA);
+      else c.applyPartsDelta(dataA);
+      c.showToast('Aligned faces');
+      align = { from: null, to: null, flip: align.flip };
+      return;
+    }
     // Rotation is applied about the From centroid; translation then seats that centroid on the To face.
     const res = await fetch('/api/parts/transform-batch', {
       method: 'POST',
@@ -248,7 +271,7 @@
     const res2 = await fetch('/api/parts/transform-batch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids, dx, dy, dz, copy: false }),
+      body: JSON.stringify({ ids, dx, dy, dz, copy: false, skip_undo: true }),
     });
     const data2 = await res2.json().catch(() => ({}));
     if (!res2.ok) { c.showToast(data2.error || 'Align failed', true); return; }
@@ -289,7 +312,7 @@
     menu = document.createElement('div');
     menu.id = 'ref-part-menu';
     menu.style.cssText = 'display:none;position:fixed;z-index:50;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:4px;font:12px system-ui;box-shadow:0 8px 20px rgba(0,0,0,.16)';
-    menu.innerHTML = '<button data-act="toggle" style="display:block;width:100%;text-align:left;border:0;background:transparent;padding:6px 8px;cursor:pointer">Make Reference Part</button><button data-act="edit" style="display:block;width:100%;text-align:left;border:0;background:transparent;padding:6px 8px;cursor:pointer">Edit Reference Part</button>';
+    menu.innerHTML = '<button data-act="toggle" style="display:block;width:100%;text-align:left;border:0;background:transparent;padding:6px 8px;cursor:pointer">Reference Part (rigid prop — stays intact in Exploded View & excluded from cut list)</button><button data-act="edit" style="display:block;width:100%;text-align:left;border:0;background:transparent;padding:6px 8px;cursor:pointer">Edit Reference Part</button>';
     document.body.appendChild(menu);
     menu.addEventListener('click', async (e) => {
       const act = e.target.closest('button')?.dataset.act;
@@ -327,7 +350,7 @@
       row = document.createElement('label');
       row.id = 'ref-inspector-toggle';
       row.style.cssText = 'display:flex;gap:6px;align-items:center;margin:8px 0;font:12px system-ui';
-      row.innerHTML = '<input type="checkbox" id="ref-inspector-check"> Reference Part';
+      row.innerHTML = '<input type="checkbox" id="ref-inspector-check"> Reference Part (rigid prop — stays intact in Exploded View & excluded from cut list)';
       host.appendChild(row);
       row.querySelector('input').onchange = async (e) => {
         const id = c.getSelectedPartId();
@@ -354,6 +377,7 @@
     const c = cad();
     if (!c || !c.renderer) { setTimeout(boot, 200); return; }
     ensureHud();
+    setMode('point');
     ensureBanner();
     ensureRefMenu();
     const canvas = c.renderer.domElement;
@@ -406,6 +430,7 @@
       if (delta.length() > 0.01) await c.commitMoveDelta(delta, { copy: copyOn });
     });
     canvas.addEventListener('contextmenu', (e) => {
+      if (e.button !== 2) return;
       const hit = c.pickFaceAtEvent(e);
       if (!hit) return;
       const menu = ensureRefMenu();
@@ -413,6 +438,15 @@
       menu.style.left = e.clientX + 'px';
       menu.style.top = e.clientY + 'px';
     });
+    window.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      document.querySelectorAll('#ref-part-menu, #ref-ctx-menu').forEach((menu) => { if (!menu.contains(e.target)) menu.style.display = 'none'; }); // CC-221
+    }, true);
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        document.querySelectorAll('#ref-part-menu, #ref-ctx-menu').forEach((menu) => { menu.style.display = 'none'; }); // CC-221
+      }
+    }, true);
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Control') { copyOn = true; const badge = document.getElementById('move-0158-copy'); if (badge) badge.style.display = ''; }
       if (e.key === 'm' || e.key === 'M') setTimeout(() => { ensureHud().style.display = 'flex'; syncTriad(); }, 0);

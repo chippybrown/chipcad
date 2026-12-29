@@ -317,10 +317,11 @@ fn save_to_path(state: &Mutex<AppState>, raw: &str, overwrite: bool) -> Response
     if !stem.trim().is_empty() {
         st.project.name = stem;
     }
-    let bytes = serde_json::to_vec_pretty(&st.project).unwrap_or_else(|_| b"{}".to_vec());
+    let bytes = crate::mesh_bin::project_to_save_bytes(&st.project);
     if let Err(e) = atomic_write(&target, &bytes) {
         return crate::json_err(500, e);
     }
+    persist_project_thumb(&target, &st);
     let cref = current_ref_for(&target);
     set_current_file_ref(Some(cref.clone()));
     crate::json_ok(&serde_json::json!({
@@ -346,10 +347,10 @@ fn open_from_path(state: &Mutex<AppState>, raw: &str) -> Response<std::io::Curso
         Ok(b) => b,
         Err(e) => return crate::json_err(404, format!("Could not read {}: {e}", target.display())),
     };
-    let proj: Project = match serde_json::from_slice(&bytes) {
-        Ok(p) => p,
-        Err(e) => return crate::json_err(400, format!("{} is not a valid ChipCAD project: {e}", target.display())),
-    };
+            let proj: Project = match crate::mesh_bin::parse_project_json(&bytes).or_else(|_| crate::samples::parse_project_bytes(&bytes)) {
+                Ok(p) => p,
+                Err(e) => return crate::json_err(400, format!("{} is not a valid ChipCAD project: {e}", target.display())),
+            };
     let mut st = state.lock().unwrap();
     st.push_undo();
     st.project = proj;
@@ -466,6 +467,73 @@ fn project_json_bytes(bytes: &[u8]) -> Option<serde_json::Value> {
     None
 }
 
+fn urlencoding_lite(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b'\\' | b':' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn stack_project_versions(list: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    use std::collections::HashMap;
+    let mut groups: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+    let mut singles = Vec::new();
+    for item in list {
+        if let Some(base) = item.get("version_base").and_then(|v| v.as_str()) {
+            groups.entry(base.to_string()).or_default().push(item);
+        } else {
+            singles.push(item);
+        }
+    }
+    for (_base, mut vers) in groups {
+        vers.sort_by(|a, b| {
+            let va = a.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+            let vb = b.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+            vb.cmp(&va)
+        });
+        let count = vers.len();
+        let history: Vec<serde_json::Value> = vers.iter().map(|v| serde_json::json!({
+            "filename": v.get("filename"),
+            "path": v.get("path"),
+            "version": v.get("version"),
+            "modified_ms": v.get("modified_ms"),
+            "thumb_url": v.get("thumb_url"),
+            "thumbnail": v.get("thumbnail"),
+        })).collect();
+        let mut latest = vers.remove(0);
+        if let Some(n) = latest.get("version").and_then(|v| v.as_u64()) {
+            latest["version_count"] = serde_json::json!(count);
+            latest["version_badge"] = serde_json::json!(crate::versions::version_badge(n as u32, count));
+            latest["versions"] = serde_json::json!(history);
+        }
+        singles.push(latest);
+    }
+    singles.sort_by(|a, b| {
+        let ma = a.get("modified_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+        let mb = b.get("modified_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+        mb.cmp(&ma)
+    });
+    singles
+}
+
+fn persist_project_thumb(path: &Path, st: &AppState) {
+    let meshes: Vec<crate::mesh_bin::PackedMesh> = st
+        .scene_meshes()
+        .into_iter()
+        .map(|(_, mesh)| crate::mesh_bin::packed_from_dto(&mesh))
+        .collect();
+    let png = if meshes.is_empty() {
+        crate::thumbs::placeholder_png(&st.project.name)
+    } else {
+        crate::thumbs::raster_meshes(&meshes, 160, 100)
+    };
+    let _ = crate::thumbs::write_cached(path, &png);
+}
+
 fn list_projects() -> serde_json::Value {
     let dir = projects_dir();
     let _ = ensure_dir(&dir);
@@ -498,20 +566,26 @@ fn list_projects() -> serde_json::Value {
                     (nm, parts, thumb)
                 })
                 .unwrap_or_default();
+            let path = ent.path();
+            let thumb_url = format!("/api/library/thumb?path={}", urlencoding_lite(&path.to_string_lossy()));
+            let parsed = crate::versions::parse_version_name(&fname);
             items.push((ms, serde_json::json!({
                 "filename": fname,
-                "path": ent.path().to_string_lossy(),
+                "path": path.to_string_lossy(),
                 "name": stem,
                 "project_name": inner_name.0,
                 "parts": inner_name.1,
                 "thumbnail": inner_name.2,
+                "thumb_url": thumb_url,
                 "modified_ms": ms,
                 "size": meta.len(),
+                "version": parsed.as_ref().map(|(_, n)| *n),
+                "version_base": parsed.as_ref().map(|(b, _)| b.clone()),
             })));
         }
     }
     items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1["filename"].as_str().cmp(&b.1["filename"].as_str())));
-    let list: Vec<serde_json::Value> = items.into_iter().map(|(_, v)| v).collect();
+    let list = stack_project_versions(items.into_iter().map(|(_, v)| v).collect());
     serde_json::json!({
         "projects_dir": dir.to_string_lossy(),
         "projects": list,
@@ -537,6 +611,9 @@ struct SaveReq {
     /// CC-131: full absolute path anywhere on the PC (from the native Save As dialog or the Save As fallback modal).
     #[serde(default)]
     path: Option<String>,
+    /// Save as the next versioned filename (`clamp-v3` → `clamp-v4`).
+    #[serde(default)]
+    new_version: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -767,11 +844,12 @@ pub fn handle(
             if let Some(c) = cur_ref.as_deref() {
                 if is_abs_str(c) && body.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none() {
                     let target = PathBuf::from(c);
-                    let mut st = state.lock().unwrap();
-                    let bytes = serde_json::to_vec_pretty(&st.project).unwrap_or_else(|_| b"{}".to_vec());
+                    let st = state.lock().unwrap();
+                    let bytes = crate::mesh_bin::project_to_save_bytes(&st.project);
                     if let Err(e) = atomic_write(&target, &bytes) {
                         return Some(crate::json_err(500, e));
                     }
+                    persist_project_thumb(&target, &st);
                     let fname = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     return Some(crate::json_ok(&serde_json::json!({
                         "ok": true,
@@ -790,12 +868,20 @@ pub fn handle(
             }
             let mut st = state.lock().unwrap();
             let current = current_file_ref();
-            let filename = match body.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(n) => format!("{}{}", safe_stem(n), PROJECT_EXT),
-                None => match current.clone() {
-                    Some(c) => c,
-                    None => return Some(crate::json_err(400, "Project name required")),
-                },
+            let filename = if body.new_version {
+                let cur_name = current.clone().unwrap_or_else(|| format!("{}{}", safe_stem(&st.project.name), PROJECT_EXT));
+                crate::versions::next_version_filename(&cur_name).unwrap_or_else(|| {
+                    let stem = cur_name.trim_end_matches(PROJECT_EXT).trim_end_matches(".chipcad");
+                    format!("{stem}-v2{PROJECT_EXT}")
+                })
+            } else {
+                match body.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(n) => format!("{}{}", safe_stem(n), PROJECT_EXT),
+                    None => match current.clone() {
+                        Some(c) => c,
+                        None => return Some(crate::json_err(400, "Project name required")),
+                    },
+                }
             };
             let target = dir.join(&filename);
             if target.exists() && current.as_deref() != Some(filename.as_str()) && !body.overwrite {
@@ -817,7 +903,7 @@ pub fn handle(
             if body.name.is_some() {
                 st.project.name = stem;
             }
-            let bytes = serde_json::to_vec_pretty(&st.project).unwrap_or_else(|_| b"{}".to_vec());
+            let bytes = crate::mesh_bin::project_to_save_bytes(&st.project);
             let tmp = dir.join(format!(".{filename}.saving"));
             // Write to a temp file, then swap it in (std::fs::rename replaces an existing file on Windows too).
             let write_res = fs::write(&tmp, &bytes).and_then(|_| fs::rename(&tmp, &target));
@@ -825,6 +911,7 @@ pub fn handle(
                 let _ = fs::remove_file(&tmp);
                 return Some(crate::json_err(500, format!("Could not save {}: {e}", target.display())));
             }
+            persist_project_thumb(&target, &st);
             set_current_file_ref(Some(filename.clone()));
             Some(crate::json_ok(&serde_json::json!({
                 "ok": true,
@@ -854,7 +941,7 @@ pub fn handle(
                 Ok(b) => b,
                 Err(e) => return Some(crate::json_err(404, format!("Could not read {}: {e}", target.display()))),
             };
-            let proj: Project = match serde_json::from_slice(&bytes) {
+            let proj: Project = match crate::mesh_bin::parse_project_json(&bytes).or_else(|_| crate::samples::parse_project_bytes(&bytes)) {
                 Ok(p) => p,
                 Err(e) => return Some(crate::json_err(400, format!("{} is not a valid ChipCAD project: {e}", body.filename))),
             };

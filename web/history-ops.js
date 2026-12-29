@@ -93,6 +93,36 @@
     void wrap;
   }
 
+  function collapseReferenceHistory(hist, state) {
+    const parts = (state && state.parts) || [];
+    const byId = new Map(parts.map(p => [p.id, p]));
+    const out = [];
+    for (let i = 0; i < hist.length; i++) {
+      const h = hist[i];
+      const part = h.part_id ? byId.get(h.part_id) : null;
+      const group = part && part.is_reference ? part.reference_group : null;
+      if (!group) {
+        out.push({ id: h.id, tool: h.tool, label: h.label, index: i, ref: !!(h.params && h.params.reference) });
+        continue;
+      }
+      let j = i;
+      while (j + 1 < hist.length) {
+        const n = hist[j + 1];
+        const np = n.part_id ? byId.get(n.part_id) : null;
+        if (!np || np.reference_group !== group || n.tool !== h.tool) break;
+        j += 1;
+      }
+      const members = parts.filter(p => p.reference_group === group);
+      const title = (window.ChipCAD && window.ChipCAD.referencePartTitle)
+        ? window.ChipCAD.referencePartTitle(members)
+        : ((members[0] && members[0].name) || 'Reference Part') + ' · REF (' + members.length + ' subparts)';
+      const verb = /import/i.test(h.tool) || /import/i.test(h.label || '') ? 'Import ' : ((h.label || h.tool) + ' ');
+      out.push({ id: h.id, tool: h.tool, label: verb + title, index: j, ref: true });
+      i = j;
+    }
+    return out;
+  }
+
   function renderSceneHistory() {
     const host = document.getElementById('hist-section') || document.getElementById('scene-history');
     const state = C().getState ? C().getState() : null;
@@ -110,10 +140,11 @@
       el.innerHTML = '';
       return;
     }
+    const rows = collapseReferenceHistory(hist, state);
     el.innerHTML = '<div class="insp-title" style="margin-top:8px"><span>Scene History</span>'
       + '<label class="scene-hist-wheel-lab" title="Hover the Scene History list and roll the mouse wheel to scrub"><input type="checkbox" id="scene-hist-wheel-check"> Wheel</label></div>'
-      + hist.map((h, i) => '<div class="hist-row scene-hist-row" data-hist-id="' + h.id + '" data-hist-index="' + i + '" data-tool="' + h.tool + '" title="' + String(h.label || h.tool).replace(/"/g, '') + '">'
-        + '<div class="hist-row-head"><span class="hist-num">' + (i + 1) + '</span><span class="hist-label">' + String(h.label || h.tool).replace(/[&<>]/g, '') + '</span></div></div>').join('');
+      + rows.map((h, i) => '<div class="hist-row scene-hist-row" data-hist-id="' + h.id + '" data-hist-index="' + h.index + '" data-tool="' + h.tool + '" title="' + String(h.label || h.tool).replace(/"/g, '') + '">'
+        + '<div class="hist-row-head"><span class="hist-num">' + (i + 1) + '</span><span class="hist-label">' + String(h.label || h.tool).replace(/[&<>]/g, '') + (h.ref ? ' <span class="cc-ref-badge">REF</span>' : '') + '</span></div></div>').join('');
     el.querySelectorAll('.scene-hist-row').forEach(row => {
       row.onclick = () => previewSceneHistory(Number(row.dataset.histIndex));
       row.ondblclick = () => editSceneEntry(row.dataset.histId);
