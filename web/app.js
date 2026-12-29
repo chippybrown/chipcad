@@ -175,6 +175,8 @@ if (!window.SketchUpInference) {
         ((e.clientX - rect.left) / rect.width) * 2 - 1,
         -((e.clientY - rect.top) / rect.height) * 2 + 1
       );
+      camera.updateMatrixWorld(true);
+      camera.updateProjectionMatrix();
       raycaster.setFromCamera(ndc, camera);
       const pl = new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal, planeOrigin);
       const out = new THREE.Vector3();
@@ -6484,6 +6486,8 @@ function snapSketchCamera(normal, focus, fitRadius) {
   n.normalize();
   setCameraProjection('parallel');
   const target = focus && focus.isVector3 ? focus.clone() : (sketchDrawPlane && sketchDrawPlane.planeOrigin ? sketchDrawPlane.planeOrigin.clone() : controls.target.clone());
+  const viewRight = new THREE.Vector3().crossVectors(camera.up, n);
+  if (viewRight.lengthSq() > 1e-8) target.addScaledVector(viewRight.normalize(), (Number.isFinite(fitRadius) ? fitRadius : 40) * 0.12);
   if (![target.x, target.y, target.z].every(Number.isFinite)) target.set(0, 0, 0);
   const radius = Number.isFinite(fitRadius) && fitRadius > 1 ? fitRadius : Math.max(camera.position.distanceTo(controls.target), 80);
   const dist = Math.max(radius * 2.2, 40);
@@ -6501,6 +6505,7 @@ function snapSketchCamera(normal, focus, fitRadius) {
     camera.right = half * aspect;
   }
   camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
   controls.update();
   syncCameraClip();
 }
@@ -10717,6 +10722,8 @@ function pickFaceAtEvent(e) {
   const rect = renderer.domElement.getBoundingClientRect();
   pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  camera.updateMatrixWorld(true);
+  camera.updateProjectionMatrix();
   raycaster.setFromCamera(pointerNdc, camera);
   const meshes = Array.from(partMeshes.values()).filter(v => v.mesh && v.mesh.visible).map(v => v.mesh);
   const hits = raycaster.intersectObjects(meshes, false);

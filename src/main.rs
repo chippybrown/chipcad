@@ -98,9 +98,31 @@ fn parse_args() -> Config {
                     web_dir = Some(PathBuf::from(v));
                 }
             }
+            "--dump-skp" => {
+                let Some(path) = args.next() else {
+                    eprintln!("Usage: chipcad --dump-skp <file.skp>");
+                    std::process::exit(2);
+                };
+                match std::fs::read(&path) {
+                    Ok(bytes) => match crate::skp_native::dump_skp_layers(&bytes) {
+                        Ok(text) => {
+                            print!("{text}");
+                            std::process::exit(0);
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("Could not read {path}: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             "--help" | "-h" => {
                 println!("ChipCAD v{}", env!("CARGO_PKG_VERSION"));
-                println!("Usage: chipcad [--port <PORT>] [--no-open] [--web-dir <DIR>]");
+                println!("Usage: chipcad [--port <PORT>] [--no-open] [--web-dir <DIR>] [--dump-skp <file.skp>]");
                 std::process::exit(0);
             }
             _ => {}

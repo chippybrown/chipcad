@@ -344,6 +344,7 @@ pub fn parse_dae(xml: &str) -> Result<SkpImportResult, String> {
             material_name: None,
             layer: "Layer0".into(),
             visible: true,
+            image: false,
             face_count,
             triangle_count,
         }],

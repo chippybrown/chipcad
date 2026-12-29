@@ -125,11 +125,25 @@
       const card = document.createElement('button');
       card.type = 'button';
       card.style.cssText = 'text-align:left;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:8px;cursor:pointer;min-width:0';
-      const badge = it.version_badge ? `<span style="font-size:11px;color:#1d4ed8">${it.version_badge}${it.version_count ? ' • ' + it.version_count + ' versions' : ''}</span>` : '';
-      card.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:110px;object-fit:cover;border-radius:8px;background:#e2e8f0"><div style="margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.name}</div>${badge}`;
+      const badge = it.version_badge ? `<span style="font-size:11px;color:#1d4ed8">${it.version_badge}</span>` : '';
+      card.innerHTML = `<img alt="" data-thumb="${thumbUrl(it)}" style="width:100%;height:110px;object-fit:cover;border-radius:8px;background:#e2e8f0"><div style="margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.name}</div>${badge}`;
       card.onclick = () => { selected = it; openInspect(it); };
       grid.appendChild(card);
     }
+    fillThumbs(grid);
+  }
+
+  function fillThumbs(grid) {
+    const imgs = [...grid.querySelectorAll('img[data-thumb]')];
+    let next = 0;
+    const pump = () => {
+      if (next >= imgs.length) return;
+      const img = imgs[next++];
+      img.onload = pump;
+      img.onerror = pump;
+      img.src = img.dataset.thumb;
+    };
+    for (let i = 0; i < 3; i++) pump();
   }
 
   async function openInspect(it) {
@@ -238,11 +252,6 @@
       box.onwheel = (e) => { e.preventDefault(); frame = (frame + (e.deltaY > 0 ? 1 : 11)) % 12; paint(); };
       return;
     }
-    if (preview.mode === '2d') {
-      box.style.background = bgColor();
-      paintStageImage(box, thumbUrl(it));
-      return;
-    }
     let data = previewCache.get(it.path);
     if (!data) {
       const res = await fetch('/api/library/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) });
@@ -253,12 +262,14 @@
       box.innerHTML = `<img alt="" src="${thumbUrl(it)}" style="width:100%;height:100%;object-fit:contain;display:block;background:${bgColor()}">`;
       return;
     }
-    draw3d(box, data.meshes);
+    draw3d(box, data.meshes, preview.mode === '2d');
   }
 
   function isPictureMesh(m, box) {
+    if (m.image) return true;
     const name = String(m.name || '');
-    if (/^image\b/i.test(name) || /picture/i.test(name)) return true;
+    const layer = String(m.layer || '');
+    if (/^image\b/i.test(name) || /picture/i.test(name) || /^pictures$/i.test(layer)) return true;
     if (!box) return false;
     const size = new (cad().THREE.Vector3)();
     box.getSize(size);
@@ -273,7 +284,7 @@
     inspector = null;
   }
 
-  function draw3d(box, meshes) {
+  function draw3d(box, meshes, ortho) {
     const T = cad().THREE;
     disposeInspector();
     box.innerHTML = '';
@@ -284,7 +295,7 @@
     const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
     renderer.localClippingEnabled = true;
     const scene = new T.Scene();
-    const camera = new T.PerspectiveCamera(40, 1, 0.1, 1e7);
+    const camera = ortho ? new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 1e7) : new T.PerspectiveCamera(40, 1, 0.1, 1e7);
     scene.add(new T.AmbientLight(0xffffff, 0.55));
     const light = new T.DirectionalLight(0xffffff, 0.95);
     light.position.set(40, -30, 80);
@@ -295,8 +306,9 @@
     const bounds = new T.Box3();
     const partMeshes = [];
     const fitBounds = new T.Box3();
+    const spans = [];
     meshes.forEach((m) => {
-      if (m.visible === false) return;
+      if (m.visible === false || m.image) return;
       const geo = new T.BufferGeometry();
       const pos = (m.positions || []).map((v) => Number.isFinite(v) ? v : 0);
       if (pos.length < 9) return;
@@ -305,8 +317,14 @@
       geo.computeVertexNormals();
       geo.computeBoundingBox();
       const picture = isPictureMesh(m, geo.boundingBox);
-      if (geo.boundingBox && !picture) fitBounds.union(geo.boundingBox);
-      if (geo.boundingBox) bounds.union(geo.boundingBox);
+      if (picture) return;
+      if (geo.boundingBox) {
+        const span = new T.Vector3();
+        geo.boundingBox.getSize(span);
+        spans.push({ box: geo.boundingBox.clone(), diag: span.length() });
+        fitBounds.union(geo.boundingBox);
+        bounds.union(geo.boundingBox);
+      }
       const raw = String(m.color || '#f4f1ea');
       const white = /^#f{3,6}$/i.test(raw) || raw.toLowerCase() === '#ffffff';
       const mat = new T.MeshStandardMaterial({
@@ -319,11 +337,19 @@
       });
       const mesh = new T.Mesh(geo, mat);
       mesh.userData.baseColor = white ? '#f3f0e8' : raw;
+      mesh.userData.diag = geo.boundingBox ? geo.boundingBox.getSize(new T.Vector3()).length() : 0;
       scene.add(mesh);
       const edges = new T.LineSegments(new T.EdgesGeometry(geo, 25), new T.LineBasicMaterial({ color: 0x334155 }));
       mesh.add(edges);
       partMeshes.push(mesh);
     });
+    if (spans.length) {
+      const diags = spans.map((s) => s.diag).sort((a, b) => a - b);
+      const median = diags[Math.floor(diags.length / 2)] || 1;
+      fitBounds.makeEmpty();
+      spans.forEach((s) => { if (s.diag <= median * 3) fitBounds.union(s.box); });
+      partMeshes.forEach((mesh) => { if (mesh.userData.diag > median * 3) mesh.visible = false; });
+    }
     if (!fitBounds.isEmpty()) bounds.copy(fitBounds);
     if (bounds.isEmpty()) bounds.set(new T.Vector3(-10, -10, -10), new T.Vector3(10, 10, 10));
     const size = new T.Vector3();
@@ -349,10 +375,20 @@
       const w = Math.max(box.clientWidth || 2, 2);
       const h = Math.max(box.clientHeight || 2, 2);
       renderer.setSize(w, h, false);
-      camera.aspect = w / h;
+      if (camera.isOrthographicCamera) {
+        const aspect = w / h;
+        const half = Math.max(radius * 0.55, 1);
+        camera.left = -half * aspect;
+        camera.right = half * aspect;
+        camera.top = half;
+        camera.bottom = -half;
+      } else {
+        camera.aspect = w / h;
+      }
       camera.updateProjectionMatrix();
       camera.position.set(center.x + Math.cos(inspector.yaw) * radius, center.y + Math.sin(inspector.yaw) * radius, center.z + radius * 0.45 + inspector.pitch * radius * 0.2);
       camera.lookAt(center);
+      camera.updateMatrixWorld(true);
       renderer.render(scene, camera);
       requestAnimationFrame(tick);
     };
@@ -378,9 +414,10 @@
   function applyInspector() {
     const box = document.getElementById('insp-view');
     if (box) box.style.background = bgColor();
-    if (!inspector || preview.mode !== '3d') return;
+    if (!inspector) return;
     const T = inspector.T;
     inspector.scene.background = new T.Color(bgColor());
+    if (preview.mode !== '3d') return;
     const planes = [
       sectionPlane(0, preview.section.flipX, preview.section.x),
       sectionPlane(1, preview.section.flipY, preview.section.y),

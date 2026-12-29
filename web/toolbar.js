@@ -209,6 +209,8 @@ export function closeAllGroupDropdowns() {
   openGroupId = null;
   document.querySelectorAll('.cad-dropdown-panel').forEach(p => p.classList.add('hidden'));
   document.querySelectorAll('.cad-group-btn').forEach(b => b.classList.remove('open'));
+  const joinery = document.getElementById('cj-panel');
+  if (joinery) joinery.style.visibility = '';
 }
 
 export function syncActiveToolInToolbar(activeTool) {
@@ -367,6 +369,8 @@ export function renderToolbar() {
         openGroupId = g.id;
         btn.classList.add('open');
         panel.classList.remove('hidden');
+        const joinery = document.getElementById('cj-panel');
+        if (joinery && !joinery.classList.contains('hidden')) joinery.style.visibility = 'hidden';
         // Clamp panel horizontally so it never clips off-screen
         requestAnimationFrame(() => {
           const r = panel.getBoundingClientRect();

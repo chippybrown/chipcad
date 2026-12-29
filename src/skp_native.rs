@@ -47,6 +47,7 @@ pub struct SkpScenePart {
     pub material_name: Option<String>,
     pub layer: String,
     pub visible: bool,
+    pub image: bool,
     #[allow(dead_code)]
     pub face_count: usize,
     #[allow(dead_code)]
@@ -99,6 +100,80 @@ pub fn parse_native_skp(bytes: &[u8]) -> Result<NativeSkpScene, String> {
     let scene = builder.finish();
     drop(model);
     scene
+}
+
+/// Print the layer table and every definition, instance, group, and face.
+/// Used by `chipcad --dump-skp <file>` and `CHIPCAD_SKP_DEBUG=1`.
+pub fn dump_skp_layers(bytes: &[u8]) -> Result<String, String> {
+    let model = parse_skp(bytes, &ParseOptions::default()).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    out.push_str(&format!("version {}\n", model.version));
+    out.push_str("LAYER TABLE\n");
+    for layer in &model.layers {
+        out.push_str(&format!(
+            "  name={:?} hidden={} color=#{:02x}{:02x}{:02x}\n",
+            layer.name, layer.hidden, layer.color[0], layer.color[1], layer.color[2]
+        ));
+    }
+    dump_definition(&model, model.root(), "ROOT", &mut out);
+    let mut defs: Vec<_> = model.definitions.values().collect();
+    defs.sort_by_key(|d| d.id);
+    for def in defs {
+        dump_definition(&model, def, "DEF", &mut out);
+    }
+    Ok(out)
+}
+
+fn dump_definition(model: &SkpModel, def: &Definition, kind: &str, out: &mut String) {
+    out.push_str(&format!(
+        "{kind} id={} name={:?} group={} image={} faces={} instances={}\n",
+        def.id,
+        def.name,
+        def.is_group,
+        def.is_image,
+        def.faces.len(),
+        def.instances.len()
+    ));
+    for face in def.faces.values() {
+        let resolved = face
+            .layer_id
+            .and_then(|id| model.layer_by_id(id).map(|l| l.name.clone()))
+            .unwrap_or_else(|| face.layer.clone());
+        out.push_str(&format!(
+            "  FACE id={} raw_layer={:?} layer_id={:?} resolved={:?} hidden={}\n",
+            face.id, face.layer, face.layer_id, resolved, face.hidden
+        ));
+    }
+    for inst in &def.instances {
+        let resolved = resolve_layer_name(model, &inst.layer);
+        out.push_str(&format!(
+            "  {} id={:?} name={:?} ref={:?} raw_layer={:?} resolved={:?} hidden={} parent_def={}\n",
+            if inst.is_group { "GROUP" } else { "INSTANCE" },
+            inst.id,
+            inst.name,
+            inst.ref_idx,
+            inst.layer,
+            resolved,
+            inst.hidden,
+            def.id
+        ));
+    }
+}
+
+fn resolve_layer_name(model: &SkpModel, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(id) = trimmed.parse::<i64>() {
+        if let Some(layer) = model.layer_by_id(id) {
+            return layer.name.clone();
+        }
+    }
+    if let Some(layer) = model.layers.iter().find(|l| l.name.eq_ignore_ascii_case(trimmed)) {
+        return layer.name.clone();
+    }
+    trimmed.to_string()
 }
 
 pub fn peek_sketchup_version(bytes: &[u8]) -> Option<String> {
@@ -469,6 +544,7 @@ impl<'a> SceneBuilder<'a> {
             material_name: bucket.material_name.clone(),
             layer: bucket.layer.clone(),
             visible,
+            image: def.is_image,
             face_count,
             triangle_count,
         });
@@ -509,8 +585,9 @@ impl<'a> SceneBuilder<'a> {
 
     fn face_layer(&self, face: &Face, inherited_layer: &str) -> String {
         // SketchUp Layer0 / Untagged means the face follows its component or group tag.
-        if !is_default_tag(&face.layer) {
-            return face.layer.clone();
+        let face_name = resolve_layer_name(self.model, &face.layer);
+        if !is_default_tag(&face_name) {
+            return face_name;
         }
         if let Some(id) = face.layer_id {
             if let Some(layer) = self.model.layer_by_id(id) {
@@ -527,8 +604,9 @@ impl<'a> SceneBuilder<'a> {
     }
 
     fn instance_layer(&self, inst: &Instance, inherited_layer: &str) -> String {
-        if !is_default_tag(&inst.layer) {
-            inst.layer.clone()
+        let own = resolve_layer_name(self.model, &inst.layer);
+        if !is_default_tag(&own) {
+            own
         } else if !is_default_tag(inherited_layer) {
             inherited_layer.to_string()
         } else {

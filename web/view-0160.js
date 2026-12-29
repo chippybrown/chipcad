@@ -91,7 +91,7 @@
           const dx = part.bbox_max[0] - part.bbox_min[0];
           const dy = part.bbox_max[1] - part.bbox_min[1];
           const dz = part.bbox_max[2] - part.bbox_min[2];
-          radius = Math.max(Math.hypot(dx, dy, dz) * 0.55, 20);
+          radius = Math.max(Math.hypot(dx, dy, dz) * 0.85, Math.max(dx, dy, dz) * 0.75, 20);
         }
       } catch (_) {}
       finishReady(n, focus, radius);

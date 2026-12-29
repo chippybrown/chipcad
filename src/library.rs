@@ -374,7 +374,8 @@ fn meshes_from_path(path: &Path) -> Result<Vec<PackedMesh>, String> {
 }
 
 fn slim_preview_meshes(meshes: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
-    let mut tri_budget = 180_000usize;
+    let total: usize = meshes.iter().map(|m| m.get("indices").and_then(|v| v.as_array()).map(|a| a.len() / 3).unwrap_or(0)).sum();
+    let keep = if total > 180_000 { 180_000.0 / total as f64 } else { 1.0 };
     meshes.into_iter().map(|mut mesh| {
         if let Some(pos) = mesh.get_mut("positions").and_then(|v| v.as_array_mut()) {
             for n in pos.iter_mut() {
@@ -385,8 +386,8 @@ fn slim_preview_meshes(meshes: Vec<serde_json::Value>) -> Vec<serde_json::Value>
         }
         let indices = mesh.get("indices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         let tris = indices.len() / 3;
-        if tris > 0 && tri_budget < tris {
-            let step = ((tris + tri_budget.max(1) - 1) / tri_budget.max(1)).max(1);
+        if tris > 0 && keep < 1.0 {
+            let step = (1.0 / keep).ceil().max(1.0) as usize;
             let mut kept = Vec::new();
             for (i, tri) in indices.chunks(3).enumerate() {
                 if i % step == 0 && tri.len() == 3 {
@@ -395,17 +396,114 @@ fn slim_preview_meshes(meshes: Vec<serde_json::Value>) -> Vec<serde_json::Value>
             }
             mesh["indices"] = serde_json::json!(kept);
         }
-        tri_budget = tri_budget.saturating_sub((mesh.get("indices").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0)) / 3);
         mesh
     }).collect()
 }
 
 fn png_looks_blank(png: &[u8]) -> bool {
-    if png.len() < 64 {
+    let Some(pixels) = decode_png_rgba(png) else {
+        return png.len() < 64;
+    };
+    if pixels.is_empty() {
         return true;
     }
-    // Uniform or empty Fusion thumbnails compress to a tiny PNG.
-    png.len() < 2500
+    let bg = [pixels[0], pixels[1], pixels[2]];
+    let mut different = 0usize;
+    let total = pixels.len() / 4;
+    for px in pixels.chunks_exact(4) {
+        let dist = (px[0] as i16 - bg[0] as i16).unsigned_abs()
+            + (px[1] as i16 - bg[1] as i16).unsigned_abs()
+            + (px[2] as i16 - bg[2] as i16).unsigned_abs();
+        if dist > 18 || px[3] < 250 {
+            different += 1;
+        }
+    }
+    (different as f64) / (total as f64) < 0.01
+}
+
+fn decode_png_rgba(png: &[u8]) -> Option<Vec<u8>> {
+    if png.len() < 24 || !png.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return None;
+    }
+    let mut i = 8usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut bit_depth = 0u8;
+    let mut color_type = 0u8;
+    let mut idat = Vec::new();
+    while i + 12 <= png.len() {
+        let len = u32::from_be_bytes(png[i..i + 4].try_into().ok()?) as usize;
+        let kind = &png[i + 4..i + 8];
+        let start = i + 8;
+        let end = start.checked_add(len)?;
+        if end + 4 > png.len() {
+            return None;
+        }
+        if kind == b"IHDR" && len >= 13 {
+            width = u32::from_be_bytes(png[start..start + 4].try_into().ok()?);
+            height = u32::from_be_bytes(png[start + 4..start + 8].try_into().ok()?);
+            bit_depth = png[start + 8];
+            color_type = png[start + 9];
+        } else if kind == b"IDAT" {
+            idat.extend_from_slice(&png[start..end]);
+        } else if kind == b"IEND" {
+            break;
+        }
+        i = end + 4;
+    }
+    if width == 0 || height == 0 || bit_depth != 8 || idat.is_empty() {
+        return None;
+    }
+    let bpp = match color_type {
+        2 => 3,
+        6 => 4,
+        0 => 1,
+        _ => return None,
+    };
+    let mut decoder = flate2::read::ZlibDecoder::new(idat.as_slice());
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut raw).ok()?;
+    let stride = width as usize * bpp;
+    if raw.len() < (stride + 1) * height as usize {
+        return None;
+    }
+    let mut prev = vec![0u8; stride];
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height as usize {
+        let row = &raw[y * (stride + 1)..(y + 1) * (stride + 1)];
+        let filter = row[0];
+        let mut cur = row[1..].to_vec();
+        for x in 0..stride {
+            let a = if x >= bpp { cur[x - bpp] } else { 0 };
+            let b = prev[x];
+            let c = if x >= bpp { prev[x - bpp] } else { 0 };
+            cur[x] = match filter {
+                0 => cur[x],
+                1 => cur[x].wrapping_add(a),
+                2 => cur[x].wrapping_add(b),
+                3 => cur[x].wrapping_add(((a as u16 + b as u16) / 2) as u8),
+                4 => cur[x].wrapping_add(paeth(a, b, c)),
+                _ => return None,
+            };
+        }
+        for x in 0..width as usize {
+            match bpp {
+                1 => rgba.extend_from_slice(&[cur[x], cur[x], cur[x], 255]),
+                3 => rgba.extend_from_slice(&[cur[x * 3], cur[x * 3 + 1], cur[x * 3 + 2], 255]),
+                _ => rgba.extend_from_slice(&cur[x * 4..x * 4 + 4]),
+            }
+        }
+        prev = cur;
+    }
+    Some(rgba)
+}
+
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let p = a as i16 + b as i16 - c as i16;
+    let pa = (p - a as i16).abs();
+    let pb = (p - b as i16).abs();
+    let pc = (p - c as i16).abs();
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
 }
 
 fn mesh_from_3mf(bytes: &[u8]) -> Result<PackedMesh, String> {
@@ -518,7 +616,8 @@ fn preview_mesh_uncached(path: &Path) -> Result<serde_json::Value, String> {
                 "color": p.color,
                 "name": p.name,
                 "layer": p.layer,
-                "visible": p.visible && !layer_hidden,
+                "image": p.image || p.name.to_ascii_lowercase().starts_with("image"),
+                "visible": p.visible && !layer_hidden && !p.layer.eq_ignore_ascii_case("pictures"),
             })
         }).collect();
         if meshes.is_empty() {
@@ -794,6 +893,7 @@ fn insert_skp_bytes(
             material_name: None,
             layer: "Layer0".into(),
             visible: true,
+            image: false,
             face_count: parsed.face_count,
             triangle_count: parsed.triangle_count,
         }]

@@ -324,6 +324,11 @@ fn url_encode_simple(s: &str) -> String {
 }
 
 fn add_skp_mesh_to_state(state: &mut AppState, bytes: &[u8], filename: &str) -> Result<(String, skp::SkpImportResult), String> {
+    if std::env::var("CHIPCAD_SKP_DEBUG").ok().as_deref() == Some("1") {
+        if let Ok(text) = crate::skp_native::dump_skp_layers(bytes) {
+            eprint!("{text}");
+        }
+    }
     let res = skp::parse_skp_or_dae(bytes, filename)?;
     insert_skp_result(state, res, filename)
 }
@@ -352,6 +357,7 @@ fn insert_skp_result(state: &mut AppState, res: skp::SkpImportResult, filename: 
             material_name: None,
             layer: "Layer0".into(),
             visible: true,
+            image: false,
             face_count: res.face_count,
             triangle_count: res.triangle_count,
         }]

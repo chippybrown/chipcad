@@ -173,15 +173,21 @@ pub fn raster_meshes(meshes: &[PackedMesh], width: u32, height: u32) -> Vec<u8> 
     let project = |p: [f32; 3]| -> [f32; 2] {
         [p[0] - p[1] * 0.55, p[2] + p[1] * 0.35]
     };
-    for p in &pts {
-        let q = project(*p);
+    let mut projected: Vec<[f32; 2]> = pts.iter().map(|p| project(*p)).collect();
+    projected.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+    let lo = projected.len() / 50;
+    let hi = projected.len().saturating_sub(1).saturating_sub(lo);
+    for q in &projected[lo..=hi.max(lo)] {
         min[0] = min[0].min(q[0]);
-        min[1] = min[1].min(q[1]);
         max[0] = max[0].max(q[0]);
+    }
+    projected.sort_by(|a, b| a[1].partial_cmp(&b[1]).unwrap_or(std::cmp::Ordering::Equal));
+    for q in &projected[lo..=hi.max(lo)] {
+        min[1] = min[1].min(q[1]);
         max[1] = max[1].max(q[1]);
     }
-    let span_x = (max[0] - min[0]).max(1.0);
-    let span_y = (max[1] - min[1]).max(1.0);
+    let span_x = (max[0] - min[0]).max(1e-4);
+    let span_y = (max[1] - min[1]).max(1e-4);
     let sx = (width as f32 - 24.0) / span_x;
     let sy = (height as f32 - 24.0) / span_y;
     let s = sx.min(sy);
