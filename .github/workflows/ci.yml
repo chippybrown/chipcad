@@ -32,6 +32,8 @@ jobs:
         run: node --test tests/labels.test.js
       - name: Build release binary
         run: cargo build --release --locked
+      - name: Check license files for release packaging
+        run: bash scripts/package-windows-zip.sh
       - uses: actions/upload-artifact@v4
         with:
           name: chipcad-linux-x86_64
@@ -77,4 +79,12 @@ jobs:
         with:
           name: ChipCAD-Setup-v${{ steps.ver.outputs.version }}
           path: installer/output/ChipCAD-Setup-v${{ steps.ver.outputs.version }}.exe
+          if-no-files-found: error
+      - name: Package portable Windows zip with license files
+        shell: pwsh
+        run: powershell -File scripts/package-windows-zip.ps1 -Version "${{ steps.ver.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChipCAD-v${{ steps.ver.outputs.version }}-windows-x64
+          path: dist/ChipCAD-v${{ steps.ver.outputs.version }}-windows-x64.zip
           if-no-files-found: error

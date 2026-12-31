@@ -1,0 +1,19 @@
+# ChipCAD / ChipCAM funding links
+# These repos are 100% free and open-source. Tips are optional and never unlock features.
+#
+# To turn on the "Sponsor" button on GitHub:
+#   1. Copy this file to .github/FUNDING.yml in the repo.
+#   2. Remove the "#" in front of each line you want to use and fill in the username.
+#   3. Delete any lines you don't use.
+#
+# GitHub Sponsors username (without the @):
+# github: [YOUR-GITHUB-USERNAME]
+#
+# Ko-fi username (the part after ko-fi.com/):
+# ko_fi: YOUR-KOFI-USERNAME
+#
+# Other supported platforms, if ever wanted:
+# patreon: #YOUR-PATREON-USERNAME
+# buy_me_a_coffee: #YOUR-BMC-USERNAME
+# liberapay: #YOUR-LIBERAPAY-USERNAME
+custom: ["https://www.paypal.me/cormegbuilds"]

@@ -62,8 +62,12 @@ Source: "Start-ChipCAD.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Create-Desktop-Shortcut.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ChipCAD-Background.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
-Source: "{#SourceRoot}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#SourceRoot}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SourceRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\THIRD_PARTY_NOTICES"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\assets\fonts\OFL.txt"; DestDir: "{app}\assets\fonts"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\ChipCAD"; Filename: "{app}\Start-ChipCAD.bat"; WorkingDir: "{app}"; IconFilename: "{app}\chipcad.ico"; Comment: "Start ChipCAD"

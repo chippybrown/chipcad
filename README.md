@@ -1,93 +1,121 @@
 # ChipCAD
 
-A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, and CNC — designed to pair with **ChipCAM**.
-
 <p align="center">
-  <a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.29/ChipCAD-v0.1.29-windows-x64.zip"><img alt="Direct Download ChipCAD v0.1.27 for Windows" src="https://img.shields.io/badge/Direct_Download-ChipCAD_v0.1.14_for_Windows_(zip)-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/chippybrown/chipcad/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/chippybrown/chipcad?style=for-the-badge&logo=github&label=Latest%20release"></a>
+  <a href="LICENSE"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue?style=for-the-badge"></a>
+  <img alt="Built with Rust" src="https://img.shields.io/badge/Built%20with-Rust-orange?style=for-the-badge&logo=rust&logoColor=white">
+  <a href="https://github.com/chippybrown/chipcam"><img alt="Pairs with ChipCAM" src="https://img.shields.io/badge/Pairs%20with-ChipCAM-6f42c1?style=for-the-badge"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/chippybrown/chipcad/releases/download/v0.1.29/ChipCAD-v0.1.29-windows-x64.zip">⬇️ Direct Download: ChipCAD-v0.1.22-windows-x64.zip</a></b>
+  <b><a href="https://github.com/chippybrown/chipcad/releases/latest">⬇️ Download the latest ChipCAD for Windows</a></b>
   &nbsp;·&nbsp;
-  <a href="https://github.com/chippybrown/chipcad/releases/latest">Latest release page</a>
+  <a href="#build-from-source-linux-macos-or-windows">Build from source</a>
+  &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md">Contribute / fork</a>
 </p>
+
+**Free, open-source, local-first 3D CAD for makers, woodworkers, cabinetmakers and CNC shops.**
+
+ChipCAD runs on your own computer: a small Rust server built on [SolidCraft's](https://github.com/tangency-labs/solidcraft) open-source B-Rep kernel, with a browser UI you open at `http://127.0.0.1:7843`. No account, no cloud, no subscription, no paywall.
+
+It blends the parts people love from the big CAD apps and fixes the friction they live with:
+
+- **SketchUp-style speed:** click a face and Push/Pull it, with SketchUp-style snapping (inference) and direct edge and corner picking.
+- **Onshape / Fusion 360-style precision:** real B-Rep solids, typed exact dimensions, live previews computed by the kernel, and a per-part **Part Steps** history you can roll back and edit.
+- **Made for the shop:** CNC dogbone joinery, material swatches (birch ply, MDF, walnut…), scaled 2D drawing sheets with cut lists, and exports that drop straight into CAM and slicers.
+
+ChipCAD is part of **Cormeg's open-source shop software** and is designed to pair with **[ChipCAM](https://github.com/chippybrown/chipcam)**, our free CNC nesting and toolpath app.
+
+> **Early software.** ChipCAD is moving fast (v0.1.x; latest release **v0.1.42**). Save often, keep copies of important `.chipcad.json` projects, and please [report bugs](https://github.com/chippybrown/chipcad/issues).
+
+![ChipCAD with several projects open as tabs, showing a 28-part CNC shop cabinet with dogboned joinery](docs/screenshots/chipcad-project-tabs.png)
+*Several projects open side by side as tabs. Here: a 28-part CNC shop cabinet with dogboned joinery, dimensions and labels.*
 
 ## Screenshots
 
-![28-part CNC shop cabinet with dogboned joinery, built in ChipCAD](docs/screenshots/chipcad-cabinet-iso.png)
-*A 28-part CNC shop cabinet (900 × 600 × 900 mm) with two upper drawers, two lower swing doors, and dogboned joinery — modeled in ChipCAD.*
+| | |
+| --- | --- |
+| ![Right-hand View panel with labels, measurements, display options and saved scenes](docs/screenshots/chipcad-view-scenes.png) | ![Visual picture-card hardware catalog](docs/screenshots/chipcad-catalog-visual.png) |
+| **View & Scenes panel (right side):** show or hide labels, measurements, edges and the origin axes, jump to standard views, and save named scenes with **+ Capture**. | **Visual Hardware Catalog:** browse bolts, hinges, slides, knobs and more by picture, then insert a 3D model. |
+| ![Bolts and Screws category in the catalog](docs/screenshots/chipcad-catalog-bolts.png) | ![28-part cabinet with dogboned joinery](docs/screenshots/chipcad-cabinet-iso.png) |
+| **Catalog drill-down:** pick a hardware type such as Hex Head Bolt or Wood / Cabinet Screw. | **CNC cabinet:** 28 parts, two drawers, two swing doors and dogboned mortise slots. |
 
-![Dogbone relief detail on a CNC mortise slot](docs/screenshots/chipcad-cabinet-joinery.png)
-*Close-up of a middle divider's CNC dogboned mortise slots (Ø6.35 mm / 1/4" bit reliefs).*
+## Free to use
 
-![ChipCAD SketchUp-style workspace with icon docks and context action bar](docs/screenshots/chipcad-workspace-ui.png)
-*The SketchUp-style workspace: grouped top ribbon, colorized left icon dock, Parts panel, and the context-sensitive Face action bar.*
+ChipCAD is **free to download, use, modify, and fork**. The source is on GitHub under **MIT OR Apache-2.0**. There is no account, no trial clock, and no paid unlock. You may use it at home or in a shop, including commercial work.
 
-![ChipCAD in Dark theme](docs/screenshots/chipcad-theme-dark.png)
-*Dark theme — pick it from the Settings gear (⚙) → Theme.*
+You may redistribute ChipCAD if you keep the license files (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`) and the attribution in `NOTICE`.
 
-![ChipCAD in Slate Blue theme](docs/screenshots/chipcad-theme-blue.png)
-*Slate Blue theme — a cool, low-glare blue palette.*
+## CNC safety
 
-## How to Install (Windows)
+ChipCAD is provided **AS IS**, with **no warranty**. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
 
-### Option 1 (Recommended): Download & run `ChipCAD-Setup-vX.Y.Z.exe`
+ChipCAD is CAD software. It does not run your machine. If you export STEP, DXF, SVG, or other files for CNC, laser, or 3D printing:
 
-1. Download **`ChipCAD-Setup-vX.Y.Z.exe`** from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and double-click it.
-2. Click through the normal Windows setup wizard. It installs ChipCAD for your user account into `%LOCALAPPDATA%\ChipCAD` (no administrator prompt) and asks the usual questions:
-   - ☑ **Create a Desktop shortcut** (checked by default)
-   - ☐ **Start ChipCAD automatically when Windows starts** (optional; runs quietly in the background with no browser window)
-   - ☑ **Launch ChipCAD** on the final screen
-3. ChipCAD is added to the **Start Menu** (with **Uninstall ChipCAD**), and from then on the version button in ChipCAD checks **GitHub Releases** and updates itself with one click.
+- Always verify toolpaths in CAM (for example [ChipCAM](https://github.com/chippybrown/chipcam) or your usual CAM app) before cutting.
+- Air-cut or dry-run the first job with the spindle or laser off, or well clear of the work.
+- **You are responsible for machine safety**, workholding, feeds and speeds, and for checking that the exported geometry matches the part you intend to make.
+
+A bad export, a missed dogbone, or a units mix-up can crash a tool or scrap a sheet. Treat every first cut as a prove-out.
+
+## Quick Start (Windows)
+
+The latest release is **v0.1.42**. Always take files from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** page.
+
+### Option 1 (recommended): Setup installer
+
+1. Download **`ChipCAD-Setup-vX.Y.Z.exe`** from the latest release and double-click it.
+2. Click through the per-user setup wizard. It installs into `%LOCALAPPDATA%\ChipCAD` (no administrator prompt) and can:
+   - Create a Desktop shortcut (on by default)
+   - Start ChipCAD automatically when Windows starts (optional; runs quietly in the background)
+   - Launch ChipCAD on the final screen
+3. ChipCAD is added to the Start Menu, including **Uninstall ChipCAD**.
 
 To remove it later, use **Settings → Apps → Installed apps → ChipCAD → Uninstall**, or **Uninstall ChipCAD** in the Start Menu.
 
-### Option 2: Portable `.zip`
+### Option 2: Portable zip
 
-1. Download **[ChipCAD-v0.1.22-windows-x64.zip](https://github.com/chippybrown/chipcad/releases/download/v0.1.29/ChipCAD-v0.1.29-windows-x64.zip)** (or from the [Releases page](https://github.com/chippybrown/chipcad/releases/latest)).
-2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder containing `chipcad.exe`, the `web` folder, and the launchers.
-3. No installer, no admin rights, and no extra downloads are needed — ChipCAD is fully portable.
+1. Download the Windows zip (`ChipCAD-vX.Y.Z-windows-x64.zip`) from the latest release.
+2. Right-click the zip → **Extract All...** and unzip it anywhere, for example `C:\ChipCAD`. You get a `ChipCAD` folder with `chipcad.exe`, the `web` folder, the launchers, and the license files.
+3. Double-click **`Start-ChipCAD.bat`**. ChipCAD starts in a minimized window and opens in Chrome, Brave or Edge at `http://127.0.0.1:7843`.
+4. Optional: double-click **`Create-Desktop-Shortcut.bat`** once to put a ChipCAD icon on your Desktop.
 
-> **Windows SmartScreen:** because `chipcad.exe` is not code-signed yet, Windows may show *"Windows protected your PC"*. Click **More info → Run anyway**. If the zip itself was blocked, right-click the zip → **Properties** → tick **Unblock** → **OK** before extracting.
+The portable zip needs no installer and no admin rights, and writes nothing to the registry. Everything runs locally, so no internet connection is needed to model.
 
-## How to Launch & Add a Desktop Icon
+> **About the Windows "protected your PC" message:** ChipCAD is free open-source software and isn't code-signed yet, so Windows SmartScreen may warn you the first time. That's normal for unsigned open-source apps. Click **More info → Run anyway**. If Windows blocked the zip or installer itself, right-click the file → **Properties** → tick **Unblock** → **OK**, then run it.
 
-- **Launch:** Double-click **`Start-ChipCAD.bat`** in the `ChipCAD` folder. It starts `chipcad.exe` in a minimized window (or reuses it if it is already running) and opens ChipCAD at `http://127.0.0.1:7843`. It prefers **Chrome**, then **Brave**, then **Edge** if installed, and otherwise uses your default browser.
-- **Desktop icon:** Double-click **`Create-Desktop-Shortcut.bat`** once. It puts a **ChipCAD** shortcut with the ChipCAD icon on your Desktop; from then on, double-click that icon to start ChipCAD.
-- **Stop:** Close the minimized `chipcad.exe` console window (or end `chipcad.exe` in Task Manager).
+### Updating
 
-Everything runs locally on your PC at `http://127.0.0.1:7843` — no internet connection or account is required.
+Starting with **v0.1.40**, the version button in the top-right of ChipCAD shows the running version and checks **GitHub Releases** (on startup and every 30 minutes). When a newer release is published, it turns blue and reads **Update vX.Y.Z**. Click it, then **Install Update & Restart**. ChipCAD downloads the new Windows zip from GitHub, replaces `chipcad.exe` and the `web` folder (keeping backups as `chipcad.exe.bak` / `web.bak`), restarts, and reloads the browser tab.
 
-## Updating to a New Version
+If you are on a version before v0.1.40, install the latest Setup or zip once by hand. After that, updates are one click.
 
-1. Save your work (projects are `.chipcad.json` files in your Downloads folder).
+Portable installs can also be updated by hand:
+
+1. Save your work (projects are `.chipcad.json` files, normally in `Documents\ChipCAD`).
 2. Close ChipCAD (close the minimized `chipcad.exe` window).
-3. Download the newest zip from the **[latest release](https://github.com/chippybrown/chipcad/releases/latest)** and extract it over your existing `ChipCAD` folder (or into a new folder).
-4. Start ChipCAD again with `Start-ChipCAD.bat`. If you made a Desktop shortcut and moved to a new folder, run `Create-Desktop-Shortcut.bat` again.
+3. Download the newest zip from the [latest release](https://github.com/chippybrown/chipcad/releases/latest) and extract it over your `ChipCAD` folder.
+4. Start ChipCAD again with `Start-ChipCAD.bat`.
 
-Starting with **v0.1.40**, the version button in the top-right of ChipCAD shows the running version and checks **GitHub Releases** automatically (on startup and every 30 minutes). When a newer release is published, it turns blue and reads **Update vX.Y.Z**. Click it, then click **Install Update & Restart**: ChipCAD downloads the new Windows zip from GitHub, replaces `chipcad.exe` and the `web` folder (keeping backups as `chipcad.exe.bak` / `web.bak`), restarts, and reloads the browser tab. No account or connection to anyone else is needed, only internet access to GitHub. Versions before v0.1.40 need one manual download of the v0.1.40 zip; after that, updates are one click.
+### Uninstalling
 
-## How to Uninstall / Remove
+- **Setup install:** use Windows **Installed apps**, or **Uninstall ChipCAD** in the Start Menu.
+- **Portable zip:** close `chipcad.exe`, delete the Desktop shortcut if you made one, and delete the `ChipCAD` folder.
 
-ChipCAD is portable and writes nothing to the Windows registry.
-
-1. Stop ChipCAD: close the minimized `chipcad.exe` console window, or end **chipcad.exe** in Task Manager.
-2. Delete the **ChipCAD** shortcut from your Desktop (if you created one).
-3. Delete the extracted `ChipCAD` folder (for example `C:\ChipCAD`).
-
-**Keep your work:** projects are saved by your browser as `.chipcad.json` files, normally in your **Downloads** folder (`%USERPROFILE%\Downloads`). Copy any you want to keep before deleting things. ChipCAD also remembers a few display preferences inside your browser's local storage for `127.0.0.1:7843`.
+Copy any `.chipcad.json` projects you want to keep from `Documents\ChipCAD` (or the projects folder you chose in Settings) first.
 
 ## Platform Support
 
 | Platform | Status |
 | --- | --- |
-| **Windows (x64)** | ✅ Ready now — download the prebuilt zip above and run `Start-ChipCAD.bat`. |
-| **Linux** | 🚧 Prebuilt Linux packages are still being worked on. Build from source (below). |
-| **macOS (Apple Silicon & Intel)** | 🚧 Prebuilt macOS builds are still being worked on. Build from source (below). |
+| **Windows (x64)** | ✅ Ready: download the Setup installer or portable zip from the [latest release](https://github.com/chippybrown/chipcad/releases/latest). |
+| **Linux** | 🛠️ Build from source (below). |
+| **macOS (Apple Silicon & Intel)** | 🛠️ Build from source (below). |
 
 ### Build from source (Linux, macOS, or Windows)
 
-Requires [Rust](https://rustup.rs/) (stable; the pinned toolchain is in `rust-toolchain.toml`) and Git.
+You need [Rust](https://rustup.rs/) (the pinned toolchain is in `rust-toolchain.toml`) and Git.
 
 ```bash
 git clone https://github.com/chippybrown/chipcad.git
@@ -96,51 +124,78 @@ cargo build --release
 ./target/release/chipcad --web-dir web
 ```
 
-Then open `http://127.0.0.1:7843` in **Chrome, Brave, or Edge**. (`cargo run --release` also works and opens your browser automatically.)
-
-Feedback, bug reports, and feature ideas are very welcome — please [open an Issue](https://github.com/chippybrown/chipcad/issues)!
+Then open `http://127.0.0.1:7843` in Chrome, Brave or Edge. `cargo run --release` also works and opens your browser automatically.
 
 ## Features
 
-- **Direct modeling feel:** Click any planar face to Push / Pull or Cut a round hole or rectangular pocket — no forced multi-step sketch ceremony.
-- **SketchUp-style inference:** Origin, Endpoint, Midpoint, Center, Intersection, On Edge/Face, RGB axis locks, From Point, Parallel/Perpendicular, and Arrow-key / Shift locks.
-- **Sketching:** Line, Arc, Circle, Spline, Rectangle, Rotated Rectangle, Polygon, Slot, Offset, and true smooth B-Rep curves.
-- **3D tools:** Push/Pull (including through-cuts), Move with copies, Rotate, Scale, Mirror, Follow Me, Fillet/Chamfer, Shell, holes, and woodworking joints with dogbone reliefs.
-- **Dimensions & annotations:** Persistent 3D dimensions and 2D callout labels saved with the project, plus 2D shop drawings and cut lists.
-- **Self-contained parts:** Each part owns its own dimensions and optional step list (or freezes down to a plain solid with no history), avoiding fragile global timelines.
-- **Layers (new in v0.1.42):** The right-hand view panel has a **Layers** card next to Scenes. Layers work like SketchUp Tags: turn groups of Parts, Subparts, and faces on or off, pick a color, rename, add, or delete a layer (contents move to Default). Click a layer name to make it active so new geometry lands there. Use **Assign selection** to put the selected Parts, Subparts, or faces on the active layer. Scenes remember layer visibility. Layers are saved in the `.chipcad` file; older files open with everything on Default. SketchUp tags and DXF layers are mapped on import.
-- **Themes (new in v0.1.7):** Open the Settings gear (⚙) and choose **Light**, **Dark**, **Slate Blue**, or **System** (follows your computer's light/dark setting). The whole app and 3D viewport switch instantly, and your choice is remembered.
-- **Fillet/Chamfer inch fix (new in v0.1.10):** Fillet and Chamfer now start at a unit-aware default (3 mm, or 0.125 in = 1/8 in when working in inches), and a value you typed converts correctly when you switch mm/in. The live edge preview stays proportional to the part instead of ballooning, and turns red with an inline hint when the size is too big. If a fillet or chamfer is too large, the message is shown in your units (no raw error text) with a one-click **Use Max** button in the popover.
-- **Wheel-first Push/Pull & live parametric "Up To" links (new in v0.1.11):** Click any face once with Push/Pull to engage immediate mouse-wheel control (no camera zoom and no accidental height stretching from moving the mouse). Roll the wheel to step distance (**1 mm** / **Shift** 0.1 mm / **Ctrl** 10 mm, or **1/16"** / **1/32"** / **1/4"** in inches), drag an arrow handle explicitly, or hover any other face, edge, midpoint, or vertex to snap **Up To** it with a dashed amber guide. Snapping Up To another part's face records a live parametric link — moving that target face up or down later automatically moves linked follower faces along with it to stay flush.
-- **Simpler toolbar menus (new in v0.1.12):** The top menu groups are now **Select**, **Draw**, **Build**, **Modify**, **Transform**, **Measure**, and **I/O & Sheets**. The old "Draw 2D" and "Sketch" menus are merged into one **Draw** menu with *Lines & Shapes* and *Edit & Constrain* sections, and the "2D"/"3D" labels are gone since everything is drawn in 3D space.
-- **Edge & Corner selection, instant previews (new in v0.1.14):** In Select, click directly on an edge (generous ~15 px hit area, bright yellow hover highlight) or a corner (~12 px) to select it. **Shift+click**, **Ctrl+click** or **Cmd+click** adds or removes edges, and the bottom bar shows `EDGE`, `2 EDGES`, etc. with **Fillet**, **Chamfer**, **Measure / Dim** and **All Edges**. A selected corner shows a `CORNER` bar with **Move from Corner** (grabs the whole part from that exact corner), **Rotate here**, **Fillet Corner**, **Chamfer Corner** and **Measure**. Fillet and Chamfer from these bars start immediately with a live preview, a directional arrow showing the inward cut direction, and mouse-wheel control of the radius/distance (no need to click the number box; the camera does not zoom). From the Face bar, **Offset** immediately draws a live offset loop (`0.25"` / `5 mm` inward), **Hole** places a live hole at the face center (`0.25"` / `6 mm` diameter, click elsewhere on the face to move it) and **Draft** starts at `5°` on the clicked face, each with wheel control, Apply/Enter and Cancel/Esc. Fixed edge picking right on the edge line (perspective depth test) and cleared stale edge highlights after applying Fillet/Chamfer.
-- **Live Shell preview & site-wide wheel scrubbing (new in v0.1.14):** Clicking a face and choosing **Shell** now targets that part and face immediately (skipping the redundant Part picker), shows an instant live 3D hollow shell preview at a unit-aware default (`0.125"` in inches / `3 mm` in mm), and makes the mouse wheel immediately adjust wall thickness without moving the camera. In addition, focusing any dimension or number input anywhere in ChipCAD turns the mouse wheel into a smooth value scrubber (with `Shift` for fine and `Ctrl`/`Alt` for coarse steps) until you press `Esc` or click the canvas.
-- **Mouse-wheel Part History rollback (new in v0.1.16):** The **Part Steps** list shows a part's full construction history from Step 1 (the base Box / Cylinder / Sketch) through every feature step, with a rollback bar and a `Step N / M` badge. Hover over **Part Steps** and roll the mouse wheel up to step back through history or down to step forward; the 3D view rewinds and rebuilds live. Click any step to jump there, and use **Latest**, roll to the bottom, switch parts, or press `Esc` to return to the full part. Rollback is non-destructive: no steps are ever deleted. The old `Freeze (No History)` button is now a clear **History: ON / OFF** toggle, and the Measurements rows (`Size`, `Volume`, `Faces`) now have proper spacing between label and value.
-- **Customizable hotkeys (new in v0.1.16):** Open the Settings gear (⚙) and choose the **Hotkeys** tab to see and change every keyboard shortcut. Pick a one-click keymap preset: **ChipCAD Default** (`P` Push/Pull, `E` Eraser), **Fusion 360 / Classic CAD** (`E` Extrude / Push/Pull, `X` or `Delete` Erase, `F` Fillet, `O` Offset, `H` Hole), or **SketchUp Style**. Click any key pill and press a new key (`Esc` cancels, `Backspace` clears), and add an optional alternate key. If the key is already used, the two tools swap keys and a note explains what changed. Your keymap is saved in the browser, **Reset to Defaults** restores ChipCAD Default, and toolbar tooltips, shortcut badges, and the `?` shortcuts help window always show your chosen keys.
-- **Compact right-click context menu (new in v0.1.17):** Right-click a face, edge, or corner to open a small menu right under the cursor with that item's actions (for example **Push / Pull**, **Shell**, **Fillet**, **Chamfer**) plus **Zoom to Selection**, Rename, Hide, Duplicate, and Delete. Right-clicking empty space gives **Zoom to Fit All**, **Reset View**, **Toggle Grid**, **Undo**, and **Redo**. The menu only opens on a clean right-click, never after a right-drag orbit. **Zoom to Selection** smoothly frames the selected face, edge, or corner so it fills about 60% of the view. Left-click still shows the action bar at the bottom.
-- **Compact Part Steps, Edit Step pop-up & Rollback mode (new in v0.1.18):** Every row in **Part Steps** is now a single compact line (about 28 px) with the step number, a short label and a small inline x delete button, with no inline value boxes. With Rollback off, clicking a step opens an **Edit Step** pop-up with that step's values (Push/Pull distance, Fillet radius, Chamfer distance, Shell wall thickness, Base Box width/depth/height, and more), mouse-wheel scrubbing on the focused value, **Apply** and **Cancel / Esc**. A new **Rollback** toggle in Part Steps turns on Rollback mode (**Rollback: ON** with a banner, back/forward buttons and **Done**): while it is on, the mouse wheel over Part Steps or the 3D view scrubs backward and forward through history live in 3D, and clicking a step jumps there. **Done**, the toggle, or `Esc` exits and restores the full part with every step kept. With Rollback off, the wheel over Part Steps scrolls the list normally.
-- **Real B-Rep Push/Pull preview (new in v0.1.19):** While you roll the mouse wheel, drag the arrow, snap **Up To**, or type a **Dist** value, Push/Pull now shows the actual kernel result in place of the part, so the preview is identical to what **Apply** produces (for example, pulling the front face of a chamfered box extends the chamfer slope instead of showing a fake straight extrusion). The preview is read-only and adds nothing to undo history. If a distance would pinch a neighboring edge to zero, a plain-English warning with a **Use Max** button appears instead of a raw kernel error, and **Use Max** applies the largest distance that works. Also, when a closed profile (triangle, polygon, rectangle, circle) closes and the Push/Pull arrows appear, the mouse wheel is armed immediately, so rolling it pushes or pulls the profile with a live 3D preview instead of zooming the camera.
-- **Wheel-only Circle sizing (new in v0.1.21):** With the Circle tool, the first click places the center and starts a clean circle (`R 0.250"` / `Ø 0.500"` in inches, `R 5.0 mm` / `Ø 10.0 mm` in mm). Moving the mouse no longer changes the size. Only the mouse wheel resizes the circle, in fine steps of `1/32"` radius (`1/16"` diameter) or `0.5 mm` radius per notch, with `Shift`+wheel for ultra-fine (`0.005"` / `0.1 mm` radius) and `Alt`+wheel for coarse (`0.250"` / `5 mm` radius). The camera does not zoom while sizing. You can also type an exact radius to update the circle live. Click or `Enter` confirms and arms Push/Pull; `Esc` cancels.
-- **Visual Material Swatch Picker (new in v0.1.22):** The Inspector's Material dropdown is now a swatch button showing a miniature preview tile and the full material name. Clicking it opens a compact 2-column swatch grid with realistic preview tiles for every material (Maple, Walnut, Oak, Birch Ply, MDF, Aluminum, Steel, Black ABS, and Clear Acrylic over a checkerboard, plus None (use color) showing the part color). Hovering a swatch previews that material live on the 3D part without changing it; moving away, Esc, or clicking away restores the original, and clicking a swatch applies and saves it.
-- **Right-click Push/Pull Options Menu (new in v0.1.24):** While Push/Pull is active on a face or closed sketch profile (Circle, Rect, Polygon), a clean right-click (never after right-drag orbiting) opens a compact **Push / Pull Options** menu right at your cursor with **Up To Surface** (parametric face snap & link), **Up To Point / Inference** (snap signed distance to any corner or edge midpoint), **Through All (Cut)**, **Bidirectional (Symmetric)** (`±dist` live preview and symmetric extrusion), **Auto / Join / Cut / New Part** mode toggles with active checkmarks, and **Apply / Cancel**.
-- **Wheel-hover Rollback, docked Edit Step pop-up & Show Final (new in v0.1.25):** Rolling the mouse wheel while hovering over the **Part Steps** list automatically turns **Rollback** ON and scrubs history live in 3D (wheel up steps back, wheel down steps forward, same as before); afterwards the wheel keeps scrubbing anywhere, over Part Steps or the 3D view. `Shift`+wheel over Part Steps keeps normal sidebar scrolling, and `Esc`, **Done**, or clicking **Rollback: ON** exits and restores the full part. The **Edit Step** pop-up is now docked in the top-left of the 3D viewport and never auto-focuses an input, so the wheel keeps scrubbing history; while it is open, scrubbing or clicking through history keeps it open and updates its title and fields to the step you are on. Click into a field to edit it; then the wheel scrubs that value and **Apply** saves it. A new **Show Final** toggle in the Part Steps header keeps the 3D view showing the finished part while you are rolled back to or editing an earlier step, and switching it ON/OFF keeps your place and the docked pop-up. Also fixes leftover merge-conflict markers in `web/app.js` from v0.1.24 that stopped the app from loading.
-- **Professional viewport visuals & live B-Rep Fillet/Chamfer preview (new in v0.1.27):** Edge hover and selection highlights are now slim, crisp precision lines (about 30% of the old thickness) that no longer hide neighboring edges, and corner dots are smaller and sharper. The Push/Pull green/red arrows are refined CAD handles with a slim shaft and a smaller, sharper head. Fillet and Chamfer no longer draw fat translucent cyan/orange tubes or oversized arrows: instead the 3D solid itself shows the real filleted or chamfered geometry live (computed by the CAD kernel through a read-only preview, so nothing is changed until you Apply) as you roll the mouse wheel or type a value, and the preview matches Apply exactly. If the radius or distance is too large, the picked edges turn into thin red warning lines and a plain-English, unit-aware message offers **Use Max**.
-- **History Wheel hover-only scrubbing, slimmer drums, Part Steps sort & arrow keys (new in v0.1.42):** The docked **History Wheel** and **Build Wheel** drums are half as thick and stay centered and readable. Rolling the mouse wheel scrubs part history only while the pointer is directly over the History Wheel; hovering **Part Steps** or the rest of the UI no longer enters rollback, so the steps list and inspector scroll normally and the 3D view keeps zoom / Push-Pull wheel behavior. When the pointer is not over the wheel, **Up / Down** arrow keys step backward / forward through history, unless a text or number field has focus or an active tool already uses the arrows. The **Part Steps** header has a small sort arrow that shows steps oldest-first or newest-first; that choice is remembered and only changes display order, never the build order. Wheel and arrow stepping still move logically through history in either display order.
-- **Maker-first I/O:** Import STEP, 3MF, STL, and OBJ files (Import button or drag & drop onto the 3D view; 3MF units are converted to mm) and export STEP, STL, or 3MF in one click. Projects save as `.chipcad.json`.
+**Modeling**
+- **Direct Push/Pull:** click any planar face to push, pull or cut it. The mouse wheel steps the distance precisely, and the live preview is the real kernel result, so it matches what **Apply** produces.
+- **SketchUp-style inference:** origin, endpoints, midpoints, centers, intersections, on-edge/on-face, axis locks, parallel/perpendicular and more.
+- **Sketching:** Line, Arc, Circle (wheel-sized), Spline, Rectangle, Rotated Rectangle, Polygon, Slot and Offset, with smooth B-Rep curves.
+- **3D tools:** Move with copies, Rotate, Scale, Mirror, Follow Me, Fillet/Chamfer (with live B-Rep preview and auto-fit starting size), Shell, holes, pockets, PolyPipe, Artwork / V-carve, and woodworking joints with **dogbone** corner reliefs.
+- **Edge and corner picking:** click an edge or corner directly and use the bottom action bar for Fillet, Chamfer, Measure and more. Right-click opens a compact context menu.
+
+**Parts, history and projects**
+- **Parts & Subparts tree:** everything is a Part, and any Part can hold Subparts (Cabinet → Drawer → Sides, Front, Bottom, Pull).
+- **Part Steps history:** each part keeps its own step list. Roll back with the mouse wheel, edit any earlier step, and use **Show Final** to keep the finished part visible.
+- **Multi-project tabs:** keep several projects open as tabs, each with its own state and camera view.
+- **Layers:** SketchUp Tags-style layers for Parts, Subparts, and faces. Scenes remember layer visibility.
+- **Dimensions and labels:** persistent 3D dimensions and 2D callout labels saved with the project.
+- **Interact mode:** click doors and drawers to swing or slide them open, with Auto-Detect for hinges and drawer joints.
+
+**Shop output**
+- **Drawing sheets:** scaled 2D sheets (Letter, Tabloid, A4, A3) with Top/Front/Right/Isometric views, dimensions, a title block and an optional cut list, exported as vector PDF or SVG.
+- **Part labels:** printable labels from the cut list.
+- **Materials:** visual material swatches (Maple, Walnut, Oak, Birch Ply, MDF, Aluminum, Steel, ABS, Clear Acrylic).
+- **Hardware Catalog:** a picture-card catalog of bolts, nuts, hinges, slides, knobs, brackets, bearings and extrusions, plus import from McMaster-Carr, Thingiverse / Printables, Onshape and SketchUp (`.skp` / `.dae`).
+- **Import:** STEP, 3MF, STL, OBJ, SketchUp `.skp` / `.dae` (Import button or drag and drop), plus reference (trace) images.
+- **Export:** STEP, STL, 3MF, DXF and SVG.
+
+**Interface**
+- **Unified toolbar:** File, Catalog, Select, Draw, Build, Modify, Transform, Measure, I/O & Sheets and Interact.
+- **View & Scenes panel:** a right-hand panel for labels, measurements, edges, origin axes, display options, standard views, layers, and saved scenes.
+- **Settings:** one tabbed Settings window (Units, Mouse & Navigation, Display & Viewport, Files & Projects, Hotkeys) with search. Mouse presets match Fusion 360, SketchUp, Onshape, SolidWorks, Blender or FreeCAD, and every hotkey can be remapped.
+- **Themes:** Light, Dark, Slate Blue or System.
+- **Units:** switch between mm and inches at any time (stored internally in mm). Number boxes accept simple math.
 
 ## Options
 
-- `--port <PORT>` (or `CHIPCAD_PORT` env var): Listen on a custom port (default `7843`).
-- `--no-open`: Do not auto-open the browser on startup.
-- `--web-dir <DIR>`: Serve frontend files from disk instead of the embedded bundle (the Windows launcher uses `--web-dir web`).
+- `--port <PORT>` (or `CHIPCAD_PORT`): listen on a custom port (default `7843`).
+- `--no-open`: don't open the browser on startup.
+- `--web-dir <DIR>`: serve the UI files from disk instead of the embedded copy (the Windows launcher uses `--web-dir web`).
 
-## Controls
+## Pairs with ChipCAM
 
-- **Units:** Switch seamlessly between `mm` and `in` (stored internally in mm).
-- **Mouse modes:** Toggle between **SketchUp** (middle-drag orbit, Shift+middle pan) and **Fusion** (Shift+middle orbit, middle pan), plus right-drag orbit for 3-button mice.
+[ChipCAM](https://github.com/chippybrown/chipcam) is our free, open-source CAM app for CNC routers: it nests sheet-good parts onto 48×96 sheets, generates pockets, dados, rabbets and profile cut-outs with tabs, simulates the cut in 3D, and writes G-code for Masso, LinuxCNC, Mach3/4, GRBL, Fanuc-style controllers or your own custom post.
 
-## Credits & Licensing
+- ChipCAD's **I/O & Sheets → Export** menu offers **STEP (.step) — CAD / ChipCAM** for handing models to CAM, plus **DXF (.dxf) — 2D CNC / Laser** and **SVG** for 2D work.
+- ChipCAM reads SolidCraft `.sc` designs today. A direct ChipCAD → ChipCAM hand-off is on the roadmap, and help building it is very welcome (see [Contributing](CONTRIBUTING.md)).
 
-ChipCAD is dual-licensed under **MIT** and **Apache-2.0**.
+## Contributing and Forking
 
-ChipCAD's B-rep geometry, sketch solver, and CAD file I/O are powered by the open-source Rust crates from [tangency-labs/solidcraft](https://github.com/tangency-labs/solidcraft) (MIT / Apache-2.0). ChipCAD is an independent project with its own UI, icons, and branding.
+**Forks are welcome.** ChipCAD is MIT OR Apache-2.0, so you can fork it, change it, fix bugs and build your own version. If you make something useful, please send it back as a pull request so everyone benefits.
+
+- Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for how to build, test and submit changes.
+- Found a bug or have an idea? [Open an issue](https://github.com/chippybrown/chipcad/issues). Screenshots help a lot.
+- New to the code? Look for issues labeled [`good first issue`](https://github.com/chippybrown/chipcad/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+- Woodworkers and machinists: testing builds on real projects and real machines is a real contribution, even if you never write code.
+
+Business contact: [sales@cormeg.com](mailto:sales@cormeg.com). Bug reports and feature ideas go to [GitHub Issues](https://github.com/chippybrown/chipcad/issues).
+
+## Support the Project
+
+ChipCAD is **100% free and open-source, forever**. Nothing is behind a paywall, and there are no subscriptions or locked features.
+
+If ChipCAD saves you time and you'd like to help cover development (for example, a Windows code-signing certificate so the SmartScreen warning goes away), you can chip in here:
+
+- [Donate with PayPal](https://www.paypal.me/cormegbuilds)
+
+Starring the repo, sharing your builds, and reporting bugs help just as much.
+
+## Credits and Licensing
+
+ChipCAD is dual-licensed under **MIT** ([LICENSE-MIT](LICENSE-MIT)) and **Apache-2.0** ([LICENSE-APACHE](LICENSE-APACHE)), at your option. The short [LICENSE](LICENSE) file points at both.
+
+Third-party notices, including SolidCraft, solidcore / NVIDIA USD BRep, three.js, and the bundled fonts, are in [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+
+ChipCAD's B-Rep geometry, sketch solver and CAD file I/O are powered by the open-source Rust crates from [tangency-labs/solidcraft](https://github.com/tangency-labs/solidcraft) (MIT / Apache-2.0). ChipCAD is an independent project with its own UI, icons and branding. SketchUp, Onshape, Fusion 360, SolidWorks, Blender, FreeCAD, McMaster-Carr, Thingiverse and Printables are trademarks of their respective owners and are named only to describe compatibility.
