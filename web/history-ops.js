@@ -7,7 +7,7 @@
     'select', 'eraser', 'paint', 'line', 'rect', 'rot_rect', 'rounded_rect', 'circle', 'polygon',
     'arc', 'spline', 'slot', 'ellipse', 'offset', 'sketch_fillet', 'mirror_2d', 'sketch_pattern',
     'construction_toggle', 'constraints', 'project_intersect', 'push_pull', 'follow_me', 'revolve',
-    'loft', 'text_tool', 'artwork_vcarve', 'fillet', 'chamfer', 'shell', 'hole_wizard',
+    'loft', 'text_tool', 'artwork_vcarve', 'picture_relief', 'fillet', 'chamfer', 'shell', 'hole_wizard',
     'woodwork_joints', 'boolean_combine', 'split_body', 'rib_emboss', 'draft', 'thread',
     'direct_face', 'move', 'rotate', 'scale', 'mirror_3d', 'pattern_3d', 'align', 'copy',
     'tape', 'dim', 'protractor', 'construction_geom', 'section', 'mass_props', 'dxf_svg',

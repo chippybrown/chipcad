@@ -73,6 +73,7 @@ pub const TOOL_REGISTRY: &[ToolSpec] = &[
     ToolSpec { id: "loft", records_history: true },
     ToolSpec { id: "text_tool", records_history: true },
     ToolSpec { id: "artwork_vcarve", records_history: true },
+    ToolSpec { id: "picture_relief", records_history: true },
     ToolSpec { id: "fillet", records_history: true },
     ToolSpec { id: "chamfer", records_history: true },
     ToolSpec { id: "shell", records_history: true },
@@ -264,6 +265,19 @@ fn base_history(part: &Part) -> (&'static str, &'static str, String, Value) {
             "text3d",
             format!("Text {text}"),
             json!({ "text": text, "height": height, "depth": depth, "origin": origin }),
+        ),
+        PartBase::Relief { source_name, settings, .. } => (
+            "picture_relief",
+            "relief",
+            format!("Relief {}", part.name),
+            json!({
+                "source_name": source_name,
+                "width_mm": settings.width_mm,
+                "height_mm": settings.height_mm,
+                "max_depth_mm": settings.max_depth_mm,
+                "base_thickness_mm": settings.base_thickness_mm,
+                "mode": settings.mode,
+            }),
         ),
     }
 }
@@ -597,6 +611,18 @@ mod tests {
             }
             "text_tool" => {
                 app.add_text_3d("Hi".into(), 8.0, 2.0, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+            }
+            "picture_relief" => {
+                let png = crate::relief::encode_gray_png(8, 8, &crate::relief::medallion_heightmap(8)).unwrap();
+                use base64::Engine as _;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+                app.add_relief_part(Some("Relief".into()), b64, "medallion.png".into(), crate::relief::ReliefSettings {
+                    width_mm: 40.0,
+                    height_mm: 40.0,
+                    resolution: 16,
+                    blur: 0.0,
+                    ..crate::relief::ReliefSettings::default()
+                }).unwrap();
             }
             "artwork_vcarve" => {
                 let id = app.add_box(None, 40.0, 30.0, 8.0, [0.0, 0.0, 0.0]).unwrap();

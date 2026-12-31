@@ -29,6 +29,9 @@ A clean, fast, browser-based 3D CAD app for makers, woodworkers, 3D printing, an
 ![ChipCAD in Slate Blue theme](docs/screenshots/chipcad-theme-blue.png)
 *Slate Blue theme — a cool, low-glare blue palette.*
 
+![Carved medallion relief on a maple board](docs/screenshots/chipcad-relief-preview.png)
+*Picture to Relief: a grayscale medallion height map turned into a raised 3D carving on a board face.*
+
 ## How to Install (Windows)
 
 ### Option 1 (Recommended): Download & run `ChipCAD-Setup-vX.Y.Z.exe`
@@ -127,6 +130,7 @@ Feedback, bug reports, and feature ideas are very welcome — please [open an Is
 - **Professional viewport visuals & live B-Rep Fillet/Chamfer preview (new in v0.1.27):** Edge hover and selection highlights are now slim, crisp precision lines (about 30% of the old thickness) that no longer hide neighboring edges, and corner dots are smaller and sharper. The Push/Pull green/red arrows are refined CAD handles with a slim shaft and a smaller, sharper head. Fillet and Chamfer no longer draw fat translucent cyan/orange tubes or oversized arrows: instead the 3D solid itself shows the real filleted or chamfered geometry live (computed by the CAD kernel through a read-only preview, so nothing is changed until you Apply) as you roll the mouse wheel or type a value, and the preview matches Apply exactly. If the radius or distance is too large, the picked edges turn into thin red warning lines and a plain-English, unit-aware message offers **Use Max**.
 - **History Wheel hover-only scrubbing, slimmer drums, Part Steps sort & arrow keys (new in v0.1.42):** The docked **History Wheel** and **Build Wheel** drums are half as thick and stay centered and readable. Rolling the mouse wheel scrubs part history only while the pointer is directly over the History Wheel; hovering **Part Steps** or the rest of the UI no longer enters rollback, so the steps list and inspector scroll normally and the 3D view keeps zoom / Push-Pull wheel behavior. When the pointer is not over the wheel, **Up / Down** arrow keys step backward / forward through history, unless a text or number field has focus or an active tool already uses the arrows. The **Part Steps** header has a small sort arrow that shows steps oldest-first or newest-first; that choice is remembered and only changes display order, never the build order. Wheel and arrow stepping still move logically through history in either display order.
 - **Maker-first I/O:** Import STEP, 3MF, STL, and OBJ files (Import button or drag & drop onto the 3D view; 3MF units are converted to mm) and export STEP, STL, or 3MF in one click. Projects save as `.chipcad.json`.
+- **Picture to Relief (new in v0.1.43):** Build → Picture to Relief turns a grayscale height map (PNG/JPG/BMP, 8 or 16 bit) into a raised or recessed 3D carving on a board face or as its own part. Set size, max depth, base thickness, invert, smoothing, and detail, with a live 3D preview. Ordinary photos use an offline luminance + edge-aware depth fallback (clearly labeled). Reliefs save in the `.chipcad` project, export as STL/3MF, and ChipCAM can read the height map from `/api/chipcam/relief/{part_id}` (see `docs/chipcam-relief.md`).
 
 ## Options
 
