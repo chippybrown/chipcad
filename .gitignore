@@ -6,3 +6,5 @@ Thumbs.db
 *.bundle
 
 run/
+dist/
+installer/output/
