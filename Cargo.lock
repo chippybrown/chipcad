@@ -588,6 +588,7 @@ version = "0.1.43"
 dependencies = [
  "base64 0.22.1",
  "earcutr",
+ "flate2",
  "image",
  "serde",
  "serde_json",

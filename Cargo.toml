@@ -12,6 +12,7 @@ solidcraft-geom   = { git = "https://github.com/tangency-labs/solidcraft", rev =
 solidcraft-io     = { git = "https://github.com/tangency-labs/solidcraft", rev = "e9b7d4e95d5f8b7b14340bd4392707bfa109b595", default-features = false, features = ["solidcore"] }
 serde             = { version = "1", features = ["derive"] }
 serde_json        = "1"
+flate2            = "1.1"
 base64            = "0.22"
 tiny_http         = "0.12"
 ttf-parser        = "0.25"

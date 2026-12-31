@@ -35,7 +35,9 @@ const HK_DEFS = [
   ['follow_me', 'Follow Me / Sweep', 'Build', 'shift+f', 'sweep'],
   ['revolve', 'Revolve', 'Build', '', ''],
   ['loft', 'Loft', 'Build', '', ''],
-  ['text_tool', 'Text', 'Build', '', '3d text'],
+  ['text_tool', 'Leader Label', 'Measure', '', 'leader label note callout text'],
+  ['text_screen', 'Screen Text', 'Measure', '', 'screen text note'],
+  ['text_3d', '3D Text', 'Measure', '', 'extruded solid text'],
   ['fillet', 'Fillet', 'Modify', 'g', 'round edge'],
   ['chamfer', 'Chamfer', 'Modify', 'shift+g', 'bevel'],
   ['shell', 'Shell / Thicken', 'Modify', '', 'hollow'],
@@ -64,6 +66,7 @@ const HK_DEFS = [
   ['mesh_slicer', 'Mesh & Slicer', 'I/O & Sheets', '', 'stl 3mf obj'],
   ['parameters', 'Parameters & Configs', 'I/O & Sheets', '', ''],
   ['drawings', 'Shop Drawings', 'I/O & Sheets', '', ''],
+  ['part_labels', 'Part Labels', 'I/O & Sheets', '', 'labels print qr'],
   ['view_home', 'Home View', 'View', 'h', 'iso'],
   ['view_fit', 'Fit All in View', 'View', 'shift+z', 'zoom extents'],
 ];

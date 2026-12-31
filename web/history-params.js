@@ -407,7 +407,7 @@
     if (f.kind === 'text') {
       return '<div class="hud-row"><label class="hud-label">' + esc(f.label) + '</label><input class="hud-input hp-txt" type="text" data-key="' + f.key + '" value="' + esc(f.value) + '"' + (f.readonly ? ' readonly' : '') + ' /></div>';
     }
-    return '<div class="hud-row"><label class="hud-label">' + esc(f.label) + '</label><input class="hud-input hist-edit-inp" type="number" step="any" data-key="' + f.key + '" data-kind="' + f.kind + '" value="' + esc(f.value) + '" /></div>';
+    return '<div class="hud-row"><label class="hud-label">' + esc(f.label) + '</label><input class="hud-input hist-edit-inp" type="text" inputmode="decimal" data-key="' + f.key + '" data-kind="' + f.kind + '" value="' + esc(f.value) + '" /></div>';
   }
 
   function renderPop(pop, part, n) {
@@ -430,7 +430,7 @@
       }
       body = groups.map(g => g.g
         ? '<div class="hud-row hp-xyz"><label class="hud-label">' + esc(g.items[0].label.replace(/ [XYZ] \(.*\)$/, '')) + ' (' + unitLbl() + ')</label><div class="hp-xyz-ins">'
-          + g.items.map(f => '<label class="hp-xyz-i"><span>' + f.key.slice(-1).toUpperCase() + '</span><input class="hud-input hist-edit-inp" type="number" step="any" data-key="' + f.key + '" data-kind="len" value="' + esc(f.value) + '" /></label>').join('')
+          + g.items.map(f => '<label class="hp-xyz-i"><span>' + f.key.slice(-1).toUpperCase() + '</span><input class="hud-input hist-edit-inp" type="text" inputmode="decimal" data-key="' + f.key + '" data-kind="len" value="' + esc(f.value) + '" /></label>').join('')
           + '</div></div>'
         : fieldHtml(g.f)).join('');
       if (model.blocked && model.mode === 'prim') note = '<div class="hist-edit-hint hp-warn">' + esc(model.blocked) + '</div>';
@@ -514,8 +514,8 @@
   function syncPrimFromInputs() {
     if (!model || !model.prim) return;
     const P = model.prim;
-    const get = (k) => { const f = model.fields.find(x => x.key === k); if (!f) return undefined; const v = parseFloat(f.value); return Number.isFinite(v) ? v : NaN; };
-    const getLen = (k) => { const f = model.fields.find(x => x.key === k); if (!f) return undefined; const v = parseFloat(f.value); if (!Number.isFinite(v)) return NaN; if (f.mm !== undefined && String(f.value) === num(f.mm)) return f.mm; return toMm(v); };
+    const get = (k) => { const f = model.fields.find(x => x.key === k); if (!f) return undefined; const v = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(f.value) : parseFloat(f.value); return Number.isFinite(v) ? v : NaN; };
+    const getLen = (k) => { const f = model.fields.find(x => x.key === k); if (!f) return undefined; if (f.mm !== undefined && String(f.value) === num(f.mm)) return f.mm; const mm = C().parseLenMm ? C().parseLenMm(f.value) : NaN; if (Number.isFinite(mm)) return mm; const v = parseFloat(f.value); if (!Number.isFinite(v)) return NaN; return toMm(v); };
     const setIf = (v, fn) => { if (v !== undefined && Number.isFinite(v)) fn(v); };
     setIf(getLen('diameter'), v => { P.diameter = v; if (P.shape && P.shape.kind === 'circle') P.shape.radius = v / 2; });
     setIf(getLen('height'), v => { P.length = v; });
@@ -692,9 +692,16 @@
       if (f.kind === 'bool') F[f.key] = !!f.value;
       else if (f.kind === 'choice' || f.kind === 'text') F[f.key] = f.value;
       else {
-        const v = parseFloat(f.value);
-        if (!Number.isFinite(v)) throw new Error('Enter a valid number for ' + f.label);
-        F[f.key] = f.kind === 'len' ? ((f.mm !== undefined && String(f.value) === num(f.mm)) ? f.mm : toMm(v)) : v;
+        if (f.kind === 'len') {
+          if (f.mm !== undefined && String(f.value) === num(f.mm)) { F[f.key] = f.mm; continue; }
+          const mm = C().parseLenMm ? C().parseLenMm(f.value) : NaN;
+          if (!Number.isFinite(mm)) throw new Error('Enter a valid expression for ' + f.label);
+          F[f.key] = mm;
+          continue;
+        }
+        const v = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(f.value) : parseFloat(f.value);
+        if (!Number.isFinite(v)) throw new Error('Enter a valid expression for ' + f.label);
+        F[f.key] = v;
       }
     }
     const setXYZ = (obj, prefix) => { if (!obj) return; ['x', 'y', 'z'].forEach((a, i) => { if (F[prefix + '_' + a] !== undefined) obj[i] = F[prefix + '_' + a]; }); };

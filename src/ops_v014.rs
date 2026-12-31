@@ -754,6 +754,7 @@ impl AppState {
             replica_pose: None,
         });
         self.cache.insert(id.clone(), Ok(ev));
+        self.record_history("revolve", "revolve", "Revolve", serde_json::json!({ "angle_deg": angle_deg }), Some(id.clone()), None, None);
         Ok(id)
     }
 
@@ -782,6 +783,7 @@ impl AppState {
             replica_pose: None,
         });
         self.cache.insert(id.clone(), Ok(ev));
+        self.record_history("loft", "loft", "Loft", serde_json::json!({ "section_count": self.project.parts.iter().find(|p| p.id == id).map(|p| match &p.base { crate::model::PartBase::Loft { sections } => sections.len(), _ => 0 }).unwrap_or(0) }), Some(id.clone()), None, None);
         Ok(id)
     }
 
@@ -966,8 +968,35 @@ impl AppState {
                 .ok_or_else(|| format!("Boolean {op} produced no overlapping/remaining solid"))?;
         }
 
+        let mut tool_steps = Vec::new();
+        for tid in tool_ids {
+            if tid == target_id {
+                continue;
+            }
+            let tool = self.get_solid_body(tid)?;
+            tool_steps.push(crate::io::export_step(&[&tool], tid)?);
+        }
         self.push_undo();
-        replace_part_with_baked_body(self, target_id, cur)?;
+        let idx = self.project.parts.iter().position(|p| p.id == target_id).ok_or("Target part not found")?;
+        if self.project.parts[idx].history_enabled {
+            let op_id = self.project.alloc_id("op");
+            let op = PartOp::Boolean {
+                id: op_id,
+                op: op.to_string(),
+                tool_ids: tool_ids.to_vec(),
+                tool_steps,
+                keep_tools,
+            };
+            self.project.parts[idx].steps.push(op.clone());
+            if let Err(e) = self.rebuild_part(target_id) {
+                self.undo().ok();
+                return Err(e);
+            }
+            self.record_part_op(target_id, &op);
+        } else {
+            replace_part_with_baked_body(self, target_id, cur)?;
+            self.record_history("boolean_combine", "boolean", format!("Boolean {op}"), serde_json::json!({ "op": op, "tool_ids": tool_ids, "keep_tools": keep_tools }), Some(target_id.to_string()), None, None);
+        }
         if !keep_tools {
             for tid in tool_ids {
                 if tid != target_id {
@@ -1039,12 +1068,33 @@ impl AppState {
         self.push_undo();
         let mut ids = Vec::new();
         let mut it = pieces.into_iter();
-        if let Some(first) = it.next() {
+        let idx = self.project.parts.iter().position(|p| p.id == part_id).ok_or("Part not found")?;
+        if self.project.parts[idx].history_enabled {
+            let op_id = self.project.alloc_id("op");
+            let op = PartOp::Split {
+                id: op_id,
+                plane_origin,
+                plane_normal: n,
+                keep_first: true,
+            };
+            self.project.parts[idx].steps.push(op.clone());
+            if let Some(p) = self.project.parts.iter_mut().find(|p| p.id == part_id) {
+                p.name = format!("{base_name} A");
+            }
+            if let Err(e) = self.rebuild_part(part_id) {
+                self.undo().ok();
+                return Err(e);
+            }
+            self.record_part_op(part_id, &op);
+            ids.push(part_id.to_string());
+            let _ = it.next(); // first piece is the kept history result
+        } else if let Some(first) = it.next() {
             replace_part_with_baked_body(self, part_id, first)?;
             if let Some(p) = self.project.parts.iter_mut().find(|p| p.id == part_id) {
                 p.name = format!("{base_name} A");
             }
             ids.push(part_id.to_string());
+            self.record_history("split_body", "split", "Split Body", serde_json::json!({ "plane_origin": plane_origin, "plane_normal": n }), Some(part_id.to_string()), None, None);
         }
         for (i, piece) in it.enumerate() {
             let suffix = (b'B' + (i as u8).min(24)) as char;
@@ -1056,6 +1106,7 @@ impl AppState {
                 if i == 0 { new_color } else { color.clone() },
                 mat.clone(),
             )?;
+            self.record_history("split_body", "split", format!("Split Body {suffix}"), serde_json::json!({ "plane_origin": plane_origin, "plane_normal": n, "piece": suffix.to_string() }), Some(nid.clone()), None, None);
             ids.push(nid);
         }
         Ok(ids)
@@ -1114,6 +1165,7 @@ impl AppState {
                 out_ids.push(pid.clone());
             }
         }
+        self.record_history("mirror_3d", "mirror", "Mirror", serde_json::json!({ "part_ids": part_ids, "plane_origin": plane_origin, "plane_normal": n, "keep_original": keep_original }), out_ids.first().cloned(), None, None);
         Ok(out_ids)
     }
 
@@ -1225,6 +1277,12 @@ impl AppState {
             }
             created.push(new_id);
         }
+        self.record_history("pattern_3d", "pattern", "Pattern", serde_json::json!({
+            "part_id": part_id, "mode": mode, "count_x": count_x, "spacing_x": spacing_x,
+            "count_y": count_y, "spacing_y": spacing_y, "count_z": count_z, "spacing_z": spacing_z,
+            "axis_origin": axis_origin, "axis_dir": axis_dir, "total_angle_deg": total_angle_deg,
+            "path_points": path_points,
+        }), Some(part_id.to_string()), None, None);
         Ok(created)
     }
 
@@ -1272,6 +1330,10 @@ impl AppState {
         let dy = target_point[1] - moved_src[1];
         let dz = target_point[2] - moved_src[2];
         self.transform_part(source_id, dx, dy, dz, rot_spec, false)?;
+        self.record_history("align", "align", "Align", serde_json::json!({
+            "source_id": source_id, "source_point": source_point, "source_normal": source_normal,
+            "target_point": target_point, "target_normal": target_normal, "flip": flip,
+        }), Some(source_id.to_string()), None, None);
         Ok(())
     }
 
@@ -1287,39 +1349,118 @@ impl AppState {
         edge_axis: &str,
         corner_points: &[[f64; 3]],
     ) -> Result<Vec<String>, String> {
-        match joint_type {
-            "dovetail" | "through_dovetail" | "half_blind_dovetail" | "sliding_dovetail" => {
-                let bid = part_b_id.ok_or_else(|| "Dovetail needs a mating board".to_string())?;
-                let mut opts = crate::dovetail::DovetailOpts::default();
-                opts.count = tooth_count.clamp(1, 16);
-                opts.bit_diameter = bit_diameter;
-                if joint_type == "half_blind_dovetail" {
-                    opts.variant = "half_blind".into();
-                } else if joint_type == "sliding_dovetail" {
-                    opts.variant = "sliding".into();
-                }
-                // CNC-realistic dovetails default to Chip's 14° / 1/2" bit when the bit is a dovetail size.
-                if bit_diameter >= 12.0 {
-                    opts.cnc = true;
-                    opts.bit_diameter = bit_diameter;
-                }
-                self.joinery(
-                    "dovetail",
-                    part_a_id,
-                    bid,
-                    clearance,
-                    tooth_depth,
-                    false,
-                    bit_diameter,
-                    tooth_count,
-                    None,
-                    &opts,
-                    false,
-                )?;
-                Ok(vec![part_a_id.to_string(), bid.to_string()])
+        if matches!(joint_type, "dovetail" | "through_dovetail" | "half_blind_dovetail" | "sliding_dovetail") {
+            let bid = part_b_id.ok_or_else(|| "Dovetail needs a mating board".to_string())?;
+            let mut opts = crate::dovetail::DovetailOpts::default();
+            opts.count = tooth_count.clamp(1, 16);
+            opts.bit_diameter = bit_diameter;
+            if joint_type == "half_blind_dovetail" {
+                opts.variant = "half_blind".into();
+            } else if joint_type == "sliding_dovetail" {
+                opts.variant = "sliding".into();
             }
+            // CNC-realistic dovetails default to Chip's 14° / 1/2" bit when the bit is a dovetail size.
+            if bit_diameter >= 12.0 {
+                opts.cnc = true;
+                opts.bit_diameter = bit_diameter;
+            }
+            self.joinery(
+                "dovetail",
+                part_a_id,
+                bid,
+                clearance,
+                tooth_depth,
+                false,
+                bit_diameter,
+                tooth_count,
+                None,
+                &opts,
+                false,
+            )?;
+            return Ok(vec![part_a_id.to_string(), bid.to_string()]);
+        }
+        let body = self.get_solid_body(part_a_id)?;
+        let next = apply_woodwork_to_body(&body, joint_type, bit_diameter, tooth_count, tooth_depth, clearance, edge_axis, corner_points, "a")?;
+        self.push_undo();
+        let mut touched = vec![part_a_id.to_string()];
+        let idx = self.project.parts.iter().position(|p| p.id == part_a_id).ok_or("Part not found")?;
+        if self.project.parts[idx].history_enabled {
+            let op_id = self.project.alloc_id("op");
+            let op = PartOp::Woodwork {
+                id: op_id,
+                joint_type: joint_type.to_string(),
+                bit_diameter,
+                tooth_count,
+                tooth_depth,
+                clearance,
+                edge_axis: edge_axis.to_string(),
+                corner_points: corner_points.to_vec(),
+                role: "a".into(),
+            };
+            self.project.parts[idx].steps.push(op.clone());
+            if let Err(e) = self.rebuild_part(part_a_id) {
+                self.undo().ok();
+                return Err(e);
+            }
+            self.record_part_op(part_a_id, &op);
+        } else {
+            replace_part_with_baked_body(self, part_a_id, next)?;
+            self.record_history("woodwork_joints", "woodwork", format!("Woodwork {joint_type}"), serde_json::json!({ "joint_type": joint_type, "bit_diameter": bit_diameter }), Some(part_a_id.to_string()), None, None);
+        }
+        if let Some(bid) = part_b_id {
+            if bid != part_a_id {
+                if let Ok(body_b) = self.get_solid_body(bid) {
+                    if let Ok(next_b) = apply_woodwork_to_body(&body_b, joint_type, bit_diameter, tooth_count, tooth_depth, clearance, edge_axis, corner_points, "b") {
+                        let bidx = self.project.parts.iter().position(|p| p.id == bid);
+                        if let Some(bidx) = bidx {
+                            if self.project.parts[bidx].history_enabled {
+                                let op_id = self.project.alloc_id("op");
+                                let op = PartOp::Woodwork {
+                                    id: op_id,
+                                    joint_type: joint_type.to_string(),
+                                    bit_diameter,
+                                    tooth_count,
+                                    tooth_depth,
+                                    clearance,
+                                    edge_axis: edge_axis.to_string(),
+                                    corner_points: corner_points.to_vec(),
+                                    role: "b".into(),
+                                };
+                                self.project.parts[bidx].steps.push(op.clone());
+                                if self.rebuild_part(bid).is_ok() {
+                                    self.record_part_op(bid, &op);
+                                    touched.push(bid.to_string());
+                                }
+                            } else if replace_part_with_baked_body(self, bid, next_b).is_ok() {
+                                touched.push(bid.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(touched)
+    }
+}
+
+/// Re-apply a stored woodwork joint onto the current body.
+pub fn apply_woodwork_to_body(
+    body: &Body,
+    joint_type: &str,
+    bit_diameter: f64,
+    tooth_count: usize,
+    tooth_depth: f64,
+    clearance: f64,
+    edge_axis: &str,
+    corner_points: &[[f64; 3]],
+    role: &str,
+) -> Result<Body, String> {
+    let mut body = body.clone();
+    match joint_type {
             "dogbone" => {
-                let mut body = self.get_solid_body(part_a_id)?;
+                if role == "b" {
+                    return Ok(body);
+                }
                 let m = measure(&body).map_err(|e| format!("Measure failed: {e:?}"))?;
                 let r = (bit_diameter.max(1.0)) * 0.5;
                 let z0 = m.bbox.min.z - 1.0;
@@ -1327,7 +1468,6 @@ impl AppState {
                 let pts: Vec<[f64; 3]> = if !corner_points.is_empty() {
                     corner_points.to_vec()
                 } else {
-                    // Default to 4 inside-offset corners of the part's XY bbox
                     let inset = r * 2.5;
                     vec![
                         [m.bbox.min.x + inset, m.bbox.min.y + inset, z0],
@@ -1343,132 +1483,132 @@ impl AppState {
                         body = next;
                     }
                 }
-                self.push_undo();
-                replace_part_with_baked_body(self, part_a_id, body)?;
-                Ok(vec![part_a_id.to_string()])
+                Ok(body)
             }
             "finger_joint" => {
-                let mut body_a = self.get_solid_body(part_a_id)?;
-                let ma = measure(&body_a).map_err(|e| format!("Measure A failed: {e:?}"))?;
+                let m = measure(&body).map_err(|e| format!("Measure failed: {e:?}"))?;
                 let n = tooth_count.clamp(2, 30);
                 let depth = tooth_depth.max(2.0);
                 let tol = clearance.clamp(0.0, 2.0);
-                let (min_x, max_x) = (ma.bbox.min.x, ma.bbox.max.x);
-                let (min_y, max_y) = (ma.bbox.min.y, ma.bbox.max.y);
-                let (min_z, max_z) = (ma.bbox.min.z, ma.bbox.max.z);
+                let (min_x, max_x) = (m.bbox.min.x, m.bbox.max.x);
+                let (min_y, max_y) = (m.bbox.min.y, m.bbox.max.y);
+                let (min_z, max_z) = (m.bbox.min.z, m.bbox.max.z);
                 let span = if edge_axis == "y" { max_y - min_y } else { max_x - min_x };
                 let tooth_w = span / (n as f64);
-
+                let odd = role != "b";
                 for i in 0..n {
-                    if i % 2 == 1 {
-                        let (a, b) = if edge_axis == "y" {
+                    let take = if odd { i % 2 == 1 } else { i % 2 == 0 };
+                    if !take { continue; }
+                    let (a, b) = if role == "b" {
+                        if edge_axis == "y" {
                             (
-                                Vec3::new(max_x - depth, min_y + i as f64 * tooth_w - tol * 0.5, min_z - 1.0),
-                                Vec3::new(max_x + 1.0, min_y + (i + 1) as f64 * tooth_w + tol * 0.5, max_z + 1.0),
+                                Vec3::new(m.bbox.min.x - 1.0, min_y + i as f64 * tooth_w - tol * 0.5, m.bbox.min.z - 1.0),
+                                Vec3::new(m.bbox.min.x + depth, min_y + (i + 1) as f64 * tooth_w + tol * 0.5, m.bbox.max.z + 1.0),
                             )
                         } else {
                             (
-                                Vec3::new(min_x + i as f64 * tooth_w - tol * 0.5, max_y - depth, min_z - 1.0),
-                                Vec3::new(min_x + (i + 1) as f64 * tooth_w + tol * 0.5, max_y + 1.0, max_z + 1.0),
+                                Vec3::new(min_x + i as f64 * tooth_w - tol * 0.5, m.bbox.min.y - 1.0, m.bbox.min.z - 1.0),
+                                Vec3::new(min_x + (i + 1) as f64 * tooth_w + tol * 0.5, m.bbox.min.y + depth, m.bbox.max.z + 1.0),
                             )
-                        };
-                        if let Ok(slot) = box_solid(a, b) {
-                            if let Ok(Some(next)) = boolean(&body_a, &slot, BoolOp::Cut) {
-                                body_a = next;
-                            }
+                        }
+                    } else if edge_axis == "y" {
+                        (
+                            Vec3::new(max_x - depth, min_y + i as f64 * tooth_w - tol * 0.5, min_z - 1.0),
+                            Vec3::new(max_x + 1.0, min_y + (i + 1) as f64 * tooth_w + tol * 0.5, max_z + 1.0),
+                        )
+                    } else {
+                        (
+                            Vec3::new(min_x + i as f64 * tooth_w - tol * 0.5, max_y - depth, min_z - 1.0),
+                            Vec3::new(min_x + (i + 1) as f64 * tooth_w + tol * 0.5, max_y + 1.0, max_z + 1.0),
+                        )
+                    };
+                    if let Ok(slot) = box_solid(a, b) {
+                        if let Ok(Some(next)) = boolean(&body, &slot, BoolOp::Cut) {
+                            body = next;
                         }
                     }
                 }
-
-                self.push_undo();
-                replace_part_with_baked_body(self, part_a_id, body_a)?;
-                let mut touched = vec![part_a_id.to_string()];
-
-                if let Some(bid) = part_b_id {
-                    if bid != part_a_id {
-                        if let Ok(mut body_b) = self.get_solid_body(bid) {
-                            if let Ok(mb) = measure(&body_b) {
-                                for i in 0..n {
-                                    if i % 2 == 0 {
-                                        let (a, b) = if edge_axis == "y" {
-                                            (
-                                                Vec3::new(mb.bbox.min.x - 1.0, min_y + i as f64 * tooth_w - tol * 0.5, mb.bbox.min.z - 1.0),
-                                                Vec3::new(mb.bbox.min.x + depth, min_y + (i + 1) as f64 * tooth_w + tol * 0.5, mb.bbox.max.z + 1.0),
-                                            )
-                                        } else {
-                                            (
-                                                Vec3::new(min_x + i as f64 * tooth_w - tol * 0.5, mb.bbox.min.y - 1.0, mb.bbox.min.z - 1.0),
-                                                Vec3::new(min_x + (i + 1) as f64 * tooth_w + tol * 0.5, mb.bbox.min.y + depth, mb.bbox.max.z + 1.0),
-                                            )
-                                        };
-                                        if let Ok(slot) = box_solid(a, b) {
-                                            if let Ok(Some(next)) = boolean(&body_b, &slot, BoolOp::Cut) {
-                                                body_b = next;
-                                            }
-                                        }
-                                    }
-                                }
-                                let _ = replace_part_with_baked_body(self, bid, body_b);
-                                touched.push(bid.to_string());
-                            }
-                        }
-                    }
-                }
-                Ok(touched)
+                Ok(body)
             }
             "tab_slot" => {
-                let mut body_a = self.get_solid_body(part_a_id)?;
-                let ma = measure(&body_a).map_err(|e| format!("Measure A failed: {e:?}"))?;
+                let m = measure(&body).map_err(|e| format!("Measure failed: {e:?}"))?;
                 let n = tooth_count.clamp(1, 12);
                 let tab_len = tooth_depth.max(2.0);
                 let tol = clearance.clamp(0.0, 2.0);
-                let span_x = ma.bbox.max.x - ma.bbox.min.x;
+                let span_x = m.bbox.max.x - m.bbox.min.x;
                 let tab_w = (span_x / ((2 * n + 1) as f64)).max(3.0);
-                let thick = (ma.bbox.max.z - ma.bbox.min.z).max(2.0);
-
-                let mut slots = Vec::new();
+                let thick = (m.bbox.max.z - m.bbox.min.z).max(2.0);
                 for i in 0..n {
-                    let x0 = ma.bbox.min.x + ((2 * i + 1) as f64) * tab_w;
+                    let x0 = m.bbox.min.x + ((2 * i + 1) as f64) * tab_w;
                     let x1 = x0 + tab_w;
-                    let tab = box_solid(
-                        Vec3::new(x0, ma.bbox.max.y - 0.5, ma.bbox.min.z),
-                        Vec3::new(x1, ma.bbox.max.y + tab_len, ma.bbox.min.z + thick),
-                    )
-                    .map_err(|e| format!("Tab box failed: {e:?}"))?;
-                    if let Ok(Some(next)) = boolean(&body_a, &tab, BoolOp::Union) {
-                        body_a = next;
-                    }
-                    slots.push((x0 - tol, x1 + tol));
-                }
-
-                self.push_undo();
-                replace_part_with_baked_body(self, part_a_id, body_a)?;
-                let mut touched = vec![part_a_id.to_string()];
-
-                if let Some(bid) = part_b_id {
-                    if bid != part_a_id {
-                        if let Ok(mut body_b) = self.get_solid_body(bid) {
-                            for (x0, x1) in slots {
-                                if let Ok(mortise) = box_solid(
-                                    Vec3::new(x0, ma.bbox.max.y - 0.5, ma.bbox.min.z - tol),
-                                    Vec3::new(x1, ma.bbox.max.y + tab_len + 1.0, ma.bbox.min.z + thick + tol),
-                                ) {
-                                    if let Ok(Some(next)) = boolean(&body_b, &mortise, BoolOp::Cut) {
-                                        body_b = next;
-                                    }
-                                }
+                    if role == "b" {
+                        if let Ok(mortise) = box_solid(
+                            Vec3::new(x0 - tol, m.bbox.max.y - 0.5, m.bbox.min.z - tol),
+                            Vec3::new(x1 + tol, m.bbox.max.y + tab_len + 1.0, m.bbox.min.z + thick + tol),
+                        ) {
+                            if let Ok(Some(next)) = boolean(&body, &mortise, BoolOp::Cut) {
+                                body = next;
                             }
-                            let _ = replace_part_with_baked_body(self, bid, body_b);
-                            touched.push(bid.to_string());
+                        }
+                    } else {
+                        let tab = box_solid(
+                            Vec3::new(x0, m.bbox.max.y - 0.5, m.bbox.min.z),
+                            Vec3::new(x1, m.bbox.max.y + tab_len, m.bbox.min.z + thick),
+                        )
+                        .map_err(|e| format!("Tab box failed: {e:?}"))?;
+                        if let Ok(Some(next)) = boolean(&body, &tab, BoolOp::Union) {
+                            body = next;
                         }
                     }
                 }
-                Ok(touched)
+                Ok(body)
             }
-            _ => Err(format!("Unknown woodwork joint type: {joint_type}")),
+            other => Err(format!("Unknown woodwork joint type: {other}")),
         }
-    }
+}
 
+/// Split `body` and keep the first or second piece.
+pub fn apply_split_keep(body: &Body, plane_origin: [f64; 3], plane_normal: [f64; 3], keep_first: bool) -> Result<Body, String> {
+    let n = normalize3(plane_normal)?;
+    let plane = plane_from_point_normal(plane_origin, n)?;
+    let pieces: Vec<Body> = match split_by_plane(body, &plane) {
+        Ok(v) if v.len() >= 2 => v,
+        _ => {
+            let sz = body_diag(body) * 3.0 + 100.0;
+            let half_reg = Region2 {
+                outer: Loop2 {
+                    segs: vec![
+                        Seg2::Line { a: Vec2::new(-sz, -sz), b: Vec2::new(sz, -sz) },
+                        Seg2::Line { a: Vec2::new(sz, -sz), b: Vec2::new(sz, sz) },
+                        Seg2::Line { a: Vec2::new(sz, sz), b: Vec2::new(-sz, sz) },
+                        Seg2::Line { a: Vec2::new(-sz, sz), b: Vec2::new(-sz, -sz) },
+                    ],
+                },
+                holes: vec![],
+            };
+            let half_box = extrude(&plane, &[half_reg], 0.0, sz)
+                .map_err(|e| format!("Split half-space failed: {e:?}"))?
+                .into_iter()
+                .next()
+                .ok_or_else(|| "Split half-space empty".to_string())?;
+            let side_a = boolean(body, &half_box, BoolOp::Intersect)
+                .map_err(|e| format!("Split side A failed: {e:?}"))?;
+            let side_b = boolean(body, &half_box, BoolOp::Cut)
+                .map_err(|e| format!("Split side B failed: {e:?}"))?;
+            let mut out = Vec::new();
+            if let Some(a) = side_a { out.push(a); }
+            if let Some(b) = side_b { out.push(b); }
+            out
+        }
+    };
+    if pieces.len() < 2 {
+        return Err("Split plane did not divide the part into two pieces".into());
+    }
+    let idx = if keep_first { 0 } else { 1.min(pieces.len() - 1) };
+    pieces.into_iter().nth(idx).ok_or_else(|| "Split produced no piece".into())
+}
+
+impl AppState {
     pub fn add_text_3d(
         &mut self,
         text: String,
@@ -1479,11 +1619,37 @@ impl AppState {
         v_axis: [f64; 3],
         normal: [f64; 3],
     ) -> Result<String, String> {
-        let body = build_text_3d_body(&text, height, depth, origin, u_axis, v_axis, normal)?;
+        let _ = build_text_3d_body(&text, height, depth, origin, u_axis, v_axis, normal)?;
         self.push_undo();
+        let id = self.project.alloc_id("part");
         let color = self.project.next_color();
         let name = format!("Text: {}", text.trim().chars().take(18).collect::<String>());
-        bake_body_part(self, body, name, color, None)
+        self.project.parts.push(Part {
+            id: id.clone(),
+            name,
+            visible: true,
+            color,
+            material: None,
+            history_enabled: true,
+            base: PartBase::Text3d {
+                text: text.clone(),
+                height,
+                depth,
+                origin,
+                u_axis,
+                v_axis,
+                normal,
+            },
+            steps: Vec::new(),
+            replica_group: None,
+            replica_pose: None,
+        });
+        if let Err(e) = self.rebuild_part(&id) {
+            self.undo().ok();
+            return Err(e);
+        }
+        self.record_history("text_tool", "text3d", format!("Text {text}"), serde_json::json!({ "text": text, "height": height, "depth": depth, "origin": origin }), Some(id.clone()), None, None);
+        Ok(id)
     }
 
     pub fn import_mesh_bytes(&mut self, bytes: &[u8], filename: &str) -> Result<String, String> {
@@ -1526,6 +1692,7 @@ impl AppState {
             replica_pose: None,
         });
         self.rebuild_part(&id)?;
+        self.record_history("mesh_slicer", "mesh", format!("Import {filename}"), serde_json::json!({ "filename": filename }), Some(id.clone()), None, None);
         Ok(id)
     }
 

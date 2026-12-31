@@ -467,6 +467,24 @@ impl AppState {
                 return Err(e);
             }
         }
+        self.record_history(
+            "joinery",
+            "joinery",
+            plan.label.clone(),
+            serde_json::json!({
+                "joint_type": joint_type,
+                "host_id": host_id,
+                "mating_id": mating_id,
+                "glue_clearance": glue_clearance,
+                "depth": depth,
+                "dogbones": dogbones,
+                "bit_diameter": bit_diameter,
+                "tab_count": tab_count,
+            }),
+            Some(host_id.to_string()),
+            None,
+            None,
+        );
         Ok(serde_json::json!({
             "preview": false,
             "label": plan.label,

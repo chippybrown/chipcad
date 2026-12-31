@@ -724,6 +724,15 @@ impl AppState {
             replica_pose: None,
         });
         self.rebuild_part(&id)?;
+        self.record_history(
+            "picture_relief",
+            "relief",
+            format!("Relief {}", self.project.parts.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| "Relief".into())),
+            serde_json::json!({ "source_name": self.project.parts.iter().find(|p| p.id == id).and_then(|p| match &p.base { PartBase::Relief { source_name, .. } => Some(source_name.clone()), _ => None }) }),
+            Some(id.clone()),
+            None,
+            None,
+        );
         Ok(id)
     }
 
@@ -767,7 +776,17 @@ impl AppState {
             image_height_px: sh,
             settings,
         };
-        self.rebuild_part(part_id)
+        self.rebuild_part(part_id)?;
+        self.record_history(
+            "picture_relief",
+            "relief",
+            "Update Relief",
+            serde_json::json!({ "part_id": part_id }),
+            Some(part_id.to_string()),
+            None,
+            None,
+        );
+        Ok(())
     }
 
     pub fn chipcam_reliefs(&self) -> serde_json::Value {

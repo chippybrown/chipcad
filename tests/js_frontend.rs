@@ -16,6 +16,11 @@ fn length_parser_accepts_feet_inches_and_metric() {
 }
 
 #[test]
+fn shared_expression_and_length_evaluator() {
+    run_node_test("web/expr.test.mjs");
+}
+
+#[test]
 fn rectangle_corner_and_center_geometry() {
     run_node_test("web/rect-geom.test.mjs");
 }

@@ -264,7 +264,7 @@
       + '<div class="cj-row"><span>Slot Depth</span><span class="cj-seg"><button type="button" class="cj-segb' + (S.cut === 'blind' ? ' on' : '') + '" data-act="blind" title="Blind: hidden / non-seeing joint, default half the Host thickness">Blind</button><button type="button" class="cj-segb' + (S.cut === 'through' ? ' on' : '') + '" data-act="through" title="Through: cut all the way through the Host panel">Through</button><button type="button" class="cj-segb' + (S.cut === 'custom' ? ' on' : '') + '" data-act="custom" title="Use the Joint Depth typed below">Custom</button></span></div>'
       + row('Joint Depth', 'cj-depth', fmtNum(effectiveDepth()), S.cut === 'through' ? 'disabled' : '')
       + row('Bit Dia', 'cj-bit', fmtNum(S.bit))
-      + (isDovetail() ? dovetailRows() : '<label class="cj-row"><span>Tab Count</span><span class="cj-inwrap cj-tabwrap"><button type="button" class="cj-auto' + (S.autoTabs ? ' on' : '') + '" data-act="auto_tabs" title="Auto: odd tab count with balanced ~1.5-3 inch tabs, equally distributed. Type a count for manual.">Auto</button><input id="cj-tabs" class="cj-in cj-tabin" type="number" min="1" max="24" step="1" value="' + effectiveTabs() + '"/></span></label>')
+      + (isDovetail() ? dovetailRows() : '<label class="cj-row"><span>Tab Count</span><span class="cj-inwrap cj-tabwrap"><button type="button" class="cj-auto' + (S.autoTabs ? ' on' : '') + '" data-act="auto_tabs" title="Auto: odd tab count with balanced ~1.5-3 inch tabs, equally distributed. Type a count for manual.">Auto</button><input id="cj-tabs" class="cj-in cj-tabin" type="text" inputmode="decimal" min="1" max="24" step="1" value="' + effectiveTabs() + '"/></span></label>')
       + (S.type === 'tab_slot' && seamInfo() ? '<div class="cj-status">Tabs: ' + effectiveTabs() + ' × ' + fmtNum(seamInfo().seamLen / (2 * effectiveTabs() + 1)) + ' ' + unitLbl() + ' · seam ' + fmtNum(seamInfo().seamLen) + ' ' + unitLbl() + (S.autoTabs ? ' · Auto' : ' · Manual') + '</div>' : '')
       + (S.cnc && isDovetail() ? '<div class="cj-status">CNC: rough with 1/4&quot; end mill, finish with 14° dovetail bit (1/2&quot; or 17/32&quot; dia, 1/2&quot; cut). Sockets and inside radii match that bit.</div>' : '')
       + status;
@@ -297,7 +297,7 @@
       ? '<div class="cj-row"><span>Variant</span><span class="cj-seg"><button type="button" class="cj-segb' + (S.variant === 'through' ? ' on' : '') + '" data-act="var_through">Through</button><button type="button" class="cj-segb' + (S.variant === 'half_blind' ? ' on' : '') + '" data-act="var_half">Half-blind</button></span></div>'
       : '')
       + '<div class="cj-row"><span>Angle</span><span class="cj-seg">' + ang('1:6', '1:6') + ang('1:8', '1:8') + ang('7', '7°') + ang('9.5', '9.5°') + ang('14', '14°') + '</span></div>'
-      + (S.type === 'dovetail' ? '<label class="cj-row"><span>Tail Count</span><span class="cj-inwrap"><input id="cj-tails" class="cj-in" type="number" min="1" max="16" step="1" value="' + S.tails + '"/></span></label>' : '')
+      + (S.type === 'dovetail' ? '<label class="cj-row"><span>Tail Count</span><span class="cj-inwrap"><input id="cj-tails" class="cj-in" type="text" inputmode="decimal" min="1" max="16" step="1" value="' + S.tails + '"/></span></label>' : '')
       + (S.type === 'dovetail' ? '<label class="cj-row"><span>Spacing</span><span class="cj-inwrap"><input id="cj-spacing" class="cj-in" value="' + (S.spacing > 0 ? fmtNum(S.spacing) : '') + '" placeholder="Auto"/><i>' + unitLbl() + '</i></span></label>' : '')
       + (S.type === 'dovetail' ? '<label class="cj-row"><span>Half-pins at ends</span><input id="cj-halfpins" type="checkbox"' + (S.halfPins ? ' checked' : '') + '/></label>' : '')
       + '<label class="cj-row"><span>CNC-realistic</span><input id="cj-cnc" type="checkbox"' + (S.cnc ? ' checked' : '') + '/></label>'
@@ -345,8 +345,8 @@
     const el = e.target;
     if (el.id === 'cj-host') { S.host = el.value || null; if (S.host && S.host === S.mating) S.mating = null; S.axis = null; highlight(); return refreshPreview(); }
     if (el.id === 'cj-mate') { S.mating = el.value || null; if (S.mating && S.mating === S.host) S.host = null; S.axis = null; highlight(); return refreshPreview(); }
-    if (el.id === 'cj-tabs') { S.tabs = Math.max(1, Math.min(24, parseInt(el.value, 10) || 3)); S.autoTabs = false; saveParams(); return refreshPreview(); }
-    if (el.id === 'cj-tails') { S.tails = Math.max(1, Math.min(16, parseInt(el.value, 10) || 4)); saveParams(); return refreshPreview(); }
+    if (el.id === 'cj-tabs') { const n = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(el.value) : parseInt(el.value, 10); S.tabs = Math.max(1, Math.min(24, Math.round(n) || 3)); S.autoTabs = false; saveParams(); return refreshPreview(); }
+    if (el.id === 'cj-tails') { const n = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(el.value) : parseInt(el.value, 10); S.tails = Math.max(1, Math.min(16, Math.round(n) || 4)); saveParams(); return refreshPreview(); }
     if (el.id === 'cj-spacing') { const sp = parseLen(el.value); S.spacing = Number.isFinite(sp) && sp > 0 ? sp : 0; saveParams(); return refreshPreview(); }
     if (el.id === 'cj-halfpins') { S.halfPins = !!el.checked; saveParams(); return refreshPreview(); }
     if (el.id === 'cj-cnc') {

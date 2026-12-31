@@ -3,7 +3,7 @@
 export const DEFAULT_PINNED = [
   'select', 'line', 'rect', 'circle',
   'push_pull', 'offset', 'move', 'rotate', 'scale',
-  'tape', 'dim', 'eraser',
+  'tape', 'dim', 'text_tool', 'eraser',
 ];
 
 export const TOOL_FAMILIES = [
@@ -15,7 +15,7 @@ export const TOOL_FAMILIES = [
   { id: 'mirror_2d', label: 'Mirror Profile', members: ['mirror_2d', 'sketch_pattern'] },
   { id: 'construction_toggle', label: 'Construction', members: ['construction_toggle', 'project_intersect'] },
   { id: 'scale', label: 'Scale', members: ['scale', 'mirror_3d'] },
-  { id: 'text_tool', label: 'Text', members: ['text_tool', 'artwork_vcarve'] },
+  { id: 'text_tool', label: 'Text', members: ['text_tool', 'text_screen', 'text_3d'] },
 ];
 
 export function familyOf(toolId) {
