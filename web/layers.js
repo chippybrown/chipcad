@@ -419,23 +419,39 @@ function init(C) {
 
   async function ingestImportedTags(tags, partIds) {
     const names = Array.isArray(tags) ? tags : [];
-    const next = layersState();
-    let firstCustom = null;
-    for (const name of names) {
-      const id = ensureNamedLayer(name);
-      if (id !== DEFAULT_ID && !firstCustom) firstCustom = id;
-    }
+    const st = C.getState();
+    const parts = (st && st.parts) || [];
+    const hier = st && st.scene_meta && st.scene_meta.partHierarchy;
+    const assemblies = hier && Array.isArray(hier.assemblies) ? hier.assemblies : [];
+    for (const name of names) ensureNamedLayer(name);
+    for (const part of parts) if (part && part.layer) ensureNamedLayer(part.layer);
+    for (const asm of assemblies) if (asm && asm.layer) ensureNamedLayer(asm.layer);
     const after = layersState();
-    const ids = Array.isArray(partIds) ? partIds : (partIds ? [partIds] : []);
-    if (ids.length && firstCustom && names.filter(n => {
-      const s = String(n || '').trim().toLowerCase();
-      return s && s !== '0' && s !== 'layer0' && s !== 'untagged' && s !== 'default';
-    }).length === 1) {
-      for (const pid of ids) after.assign.parts[String(pid)] = firstCustom;
-    } else {
-      for (const pid of ids) if (!after.assign.parts[String(pid)]) after.assign.parts[String(pid)] = DEFAULT_ID;
+    const wanted = new Set((Array.isArray(partIds) ? partIds : (partIds ? [partIds] : [])).map(String));
+    let mapped = 0;
+    for (const part of parts) {
+      if (!part || !part.id || !part.layer) continue;
+      if (wanted.size && !wanted.has(String(part.id))) continue;
+      after.assign.parts[String(part.id)] = ensureNamedLayer(part.layer);
+      mapped += 1;
     }
-    await writeLayers(after, true);
+    for (const asm of assemblies) {
+      if (!asm || !asm.id || !asm.layer) continue;
+      after.assign.subparts[String(asm.id)] = ensureNamedLayer(asm.layer);
+    }
+    if (!mapped) {
+      const ids = Array.isArray(partIds) ? partIds : (partIds ? [partIds] : []);
+      const custom = names.map(n => ensureNamedLayer(n)).filter(id => id !== DEFAULT_ID);
+      const latest = layersState();
+      if (ids.length && custom.length === 1) {
+        for (const pid of ids) latest.assign.parts[String(pid)] = custom[0];
+      } else {
+        for (const pid of ids) if (!latest.assign.parts[String(pid)]) latest.assign.parts[String(pid)] = DEFAULT_ID;
+      }
+      await writeLayers(latest, true);
+    } else {
+      await writeLayers(after, true);
+    }
     if (names.length && C.showToast) C.showToast('Mapped ' + names.length + ' imported tag' + (names.length === 1 ? '' : 's') + ' to Layers');
   }
 

@@ -876,6 +876,7 @@ fn polypipe_part(st: &mut AppState, req: PolyPipeReq, name: String) -> Result<St
         steps: Vec::new(),
         replica_group: None,
         replica_pose: None,
+        layer: None,
     });
     st.rebuild_part(&id)?;
     st.record_history(

@@ -665,6 +665,7 @@ fn bake_body_part(
         steps: Vec::new(),
         replica_group: None,
         replica_pose: None,
+        layer: None,
     });
     st.cache.insert(id.clone(), Ok(ev));
     Ok(id)
@@ -752,6 +753,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         self.cache.insert(id.clone(), Ok(ev));
         self.record_history("revolve", "revolve", "Revolve", serde_json::json!({ "angle_deg": angle_deg }), Some(id.clone()), None, None);
@@ -781,6 +783,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         self.cache.insert(id.clone(), Ok(ev));
         self.record_history("loft", "loft", "Loft", serde_json::json!({ "section_count": self.project.parts.iter().find(|p| p.id == id).map(|p| match &p.base { crate::model::PartBase::Loft { sections } => sections.len(), _ => 0 }).unwrap_or(0) }), Some(id.clone()), None, None);
@@ -1643,6 +1646,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         if let Err(e) = self.rebuild_part(&id) {
             self.undo().ok();
@@ -1690,6 +1694,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         self.rebuild_part(&id)?;
         self.record_history("mesh_slicer", "mesh", format!("Import {filename}"), serde_json::json!({ "filename": filename }), Some(id.clone()), None, None);

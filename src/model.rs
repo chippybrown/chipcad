@@ -545,6 +545,9 @@ pub struct Part {
     /// Rigid placement of this replica relative to the group's definition frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replica_pose: Option<ReplicaPose>,
+    /// SketchUp tag / ChipCAD layer name, when the part came from a layered import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
 }
 
 /// Rigid transform: x' = R * x + t, with R stored row-major.
@@ -790,6 +793,8 @@ pub struct PartStateDto {
     pub replica_group: Option<String>,
     /// Number of parts in this part's replica group (0 when not linked).
     pub replica_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
     pub volume: f64,
     pub bbox_min: [f64; 3],
     pub bbox_max: [f64; 3],
@@ -860,6 +865,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         s.rebuild_all();
         s
@@ -979,6 +985,7 @@ impl AppState {
                         .as_ref()
                         .map(|g| self.project.parts.iter().filter(|q| q.replica_group.as_ref() == Some(g)).count())
                         .unwrap_or(0),
+                    layer: p.layer.clone(),
                     volume: ev.volume,
                     bbox_min: ev.bbox_min,
                     bbox_max: ev.bbox_max,
@@ -1002,6 +1009,7 @@ impl AppState {
                         .as_ref()
                         .map(|g| self.project.parts.iter().filter(|q| q.replica_group.as_ref() == Some(g)).count())
                         .unwrap_or(0),
+                    layer: p.layer.clone(),
                     volume: 0.0,
                     bbox_min: [0.0; 3],
                     bbox_max: [0.0; 3],
@@ -1025,6 +1033,7 @@ impl AppState {
                         .as_ref()
                         .map(|g| self.project.parts.iter().filter(|q| q.replica_group.as_ref() == Some(g)).count())
                         .unwrap_or(0),
+                    layer: p.layer.clone(),
                     volume: 0.0,
                     bbox_min: [0.0; 3],
                     bbox_max: [0.0; 3],
@@ -1066,6 +1075,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         if let Err(e) = self.rebuild_part(&id) {
             self.undo().ok();
@@ -1094,6 +1104,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         if let Err(e) = self.rebuild_part(&id) {
             self.undo().ok();
@@ -1126,6 +1137,7 @@ impl AppState {
                 steps: Vec::new(),
                 replica_group: None,
                 replica_pose: None,
+                layer: None,
             });
             self.cache.insert(id.clone(), Ok(ev));
             ids.push(id.clone());
@@ -1577,6 +1589,7 @@ impl AppState {
                     steps: Vec::new(),
                     replica_group: None,
                     replica_pose: None,
+                    layer: None,
 
                 });
                 if let Err(e) = self.rebuild_part(&id) {
@@ -2043,6 +2056,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         if let Err(e) = self.rebuild_part(&id) {
             self.undo().ok();

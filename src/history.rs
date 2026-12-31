@@ -432,6 +432,7 @@ impl AppState {
             steps: Vec::new(),
             replica_group: None,
             replica_pose: None,
+            layer: None,
         });
         self.rebuild_part(&id)?;
         self.record_history("import_skp", "mesh", "Import model.skp", json!({ "filename": "model.skp" }), Some(id.clone()), None, None);

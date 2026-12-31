@@ -11056,6 +11056,7 @@ function renderInspector() {
         <input id="insp-color" type="color" value="${part.color || '#4f86c6'}" class="color-picker-inp" title="Part color" />
         ${(() => { const md = MATERIAL_DEFS.find(m => m.id === part.material); const mid = md ? md.id : null; const mname = md ? md.name : 'None (use color)'; return `<button type="button" id="insp-material" class="insp-mat-trigger" data-mat="${mid || ''}" title="Part material: ${escapeHtml(mname)} — click to choose a material" aria-haspopup="listbox" aria-expanded="false"><span class="insp-mat-tile insp-mat-trigger-tile" style="background-image:url(${materialSwatchUrl(mid, part.color || '#4f86c6')})"></span><span class="insp-mat-trigger-name">${escapeHtml(mname)}</span><span class="insp-mat-chevron" aria-hidden="true"><svg viewBox="0 0 12 12" width="10" height="10"><path d="M2.5 4.5 L6 8 L9.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>`; })()}
       </div>
+      ${part.layer ? `<div class="stat-row" style="margin-top:6px"><span>Layer</span><span>${escapeHtml(part.layer)}</span></div>` : ''}
     </div>
 
     ${baseHtml}
@@ -11813,6 +11814,8 @@ async function importCadFile(file) {
         await window.__chipcadImportSkpFile(file);
         return;
       }
+      showToast(`Could not import ${file.name}: the SketchUp importer did not load (catalog.js). Restart ChipCAD, then try again or export COLLADA (.dae), OBJ, or 3MF.`, true);
+      return;
     }
     if (lower.endsWith('.stl') || lower.endsWith('.obj')) {
       const res = await importMeshBytes(file.name, new Uint8Array(await file.arrayBuffer()));
