@@ -47,7 +47,7 @@ function init(C) {
     '  <button type="button" class="cvp-collapse" id="cvp-collapse" title="Collapse / expand View panel">&#9662;</button>',
     '</div>',
     '<div class="cvp-body" id="cvp-body">',
-    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="labels" title="Labels: show or hide all part labels / callouts (click to toggle)"><span class="cvp-name">Labels</span><span class="cvp-eye-wrap"></span></div>',
+    '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="labels" title="Labels: show or hide part labels, balloons, and leader text notes (click to toggle)"><span class="cvp-name">Labels</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="measurements" title="Measurements: show or hide dimension lines and measurement badges (click to toggle)"><span class="cvp-name">Measurements</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="hideBack" title="Hide Back Labels: hide labels whose anchor is behind solid parts (click to toggle)"><span class="cvp-name">Hide Back Labels</span><span class="cvp-eye-wrap"></span></div>',
     '<div class="cvp-row" role="switch" tabindex="0" data-cv-toggle="grid" title="Grid: show or hide the grid (click to toggle)"><span class="cvp-name">Grid</span><span class="cvp-eye-wrap"></span></div>',
@@ -379,8 +379,12 @@ function init(C) {
   }
 
   function labelEls() {
+    const out = [];
     const g = document.getElementById('v014-2d-labels');
-    return g ? Array.from(g.children) : [];
+    if (g) out.push(...g.children);
+    const t = document.getElementById('chipcad-text-labels');
+    if (t) out.push(...t.querySelectorAll('.ctl-box'));
+    return out;
   }
 
   function updateOcclusion(force) {
@@ -418,6 +422,12 @@ function init(C) {
   if (labelRoot) {
     new MutationObserver(() => { updateOcclusion(true); updateHiddenPartAnnotations(); }).observe(labelRoot, { childList: true });
   }
+  const watchTextLabels = () => {
+    const textRoot = document.getElementById('chipcad-text-labels');
+    if (!textRoot) { setTimeout(watchTextLabels, 80); return; }
+    new MutationObserver(() => { updateOcclusion(true); updateHiddenPartAnnotations(); }).observe(textRoot, { childList: true });
+  };
+  watchTextLabels();
 
 
 
@@ -685,7 +695,7 @@ function init(C) {
       }
       return '<div class="cvp-saved-row" draggable="true" data-cv-scene-id="' + esc(v.id) + '" data-cv-index="' + i + '">' +
         '<span class="cvp-drag-handle" title="Drag to reorder (or right-click for scene options)" aria-hidden="true">&#8942;&#8942;</span>' +
-        '<button type="button" class="cvp-saved-name" data-cv-restore="' + esc(v.id) + '" title="Restore this scene (camera, eye toggles, part visibility). Double-click to rename. Right-click for more options.">' + esc(v.name) + '</button>' +
+        '<button type="button" class="cvp-saved-name" data-cv-restore="' + esc(v.id) + '" title="Restore this scene (camera, eye toggles, part visibility, layer visibility). Double-click to rename. Right-click for more options.">' + esc(v.name) + '</button>' +
         '<button type="button" class="cvp-saved-act" data-cv-rename="' + esc(v.id) + '" title="Edit scene (name, View toggles, camera)">' + ICON_RENAME + '</button>' +
         '</div>';
     }).join('');
@@ -720,6 +730,8 @@ function init(C) {
       // CC-166: Interact joint positions (door hinge angles, drawer slide extension)
       // so the scene comes back exactly as it was captured.
       interact: captureInteractJoints(),
+      // Layers: remember which layers were visible when this scene was captured.
+      layers: window.ChipCADLayers ? window.ChipCADLayers.captureVisibility() : undefined,
     };
   }
 
@@ -835,6 +847,9 @@ function init(C) {
     // (scenes without saved joint positions restore fully closed). Applied after the
     // Exploded View restore; explode offsets are composed on top at render time.
     restoreInteractJoints(v);
+    if (v.layers && window.ChipCADLayers) {
+      try { await window.ChipCADLayers.restoreVisibility(v.layers); } catch (_) {}
+    }
     if (v.camera && Array.isArray(v.camera.position) && Array.isArray(v.camera.target)) {
       animateCamera(new THREE.Vector3().fromArray(v.camera.position), new THREE.Vector3().fromArray(v.camera.target),
         Array.isArray(v.camera.up) ? new THREE.Vector3().fromArray(v.camera.up) : new THREE.Vector3(0, 0, 1));

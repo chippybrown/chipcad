@@ -603,7 +603,7 @@
       }
     }
     const hwOn = !!(window.ChipCADHistoryWheel && window.ChipCADHistoryWheel.isOn());
-    const v = (active || hwOn) ? '56px' : '0px';
+    const v = (active || hwOn) ? '36px' : '0px';
     if (document.documentElement.style.getPropertyValue('--cc-wheel-offset') !== v) {
       document.documentElement.style.setProperty('--cc-wheel-offset', v);
       try { window.ChipCADUpperLeftHud?.layout?.(); } catch (_) {}

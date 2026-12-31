@@ -25,6 +25,8 @@ pub struct SkpImportResult {
     pub parts: Vec<SkpScenePart>,
     pub groups: Vec<SkpSceneGroup>,
     pub layers: Vec<SkpSceneLayer>,
+    /// SketchUp tag / layer names discovered in the file (Layer0 / Untagged omitted).
+    pub tags: Vec<String>,
 }
 
 /// Entry point for importing a SketchUp .skp or COLLADA .dae byte buffer.
@@ -71,6 +73,7 @@ fn scene_to_result(scene: NativeSkpScene) -> Result<SkpImportResult, String> {
     } else {
         scene.format
     };
+    let tags = tags_from_scene(&scene.parts, &scene.groups, &scene.layers);
     Ok(SkpImportResult {
         mesh,
         format,
@@ -80,6 +83,7 @@ fn scene_to_result(scene: NativeSkpScene) -> Result<SkpImportResult, String> {
         parts: scene.parts,
         groups: scene.groups,
         layers: scene.layers,
+        tags,
     })
 }
 
@@ -94,6 +98,67 @@ fn combine_part_meshes(parts: &[SkpScenePart]) -> Result<ImportedMesh, String> {
         indices.extend(part.mesh.indices.iter().map(|i| i + base));
     }
     mesh_io::finalize_mesh(positions, normals, indices)
+}
+
+fn push_tag_name(tags: &mut Vec<String>, raw: &str) {
+    let name = raw.trim();
+    if name.is_empty() {
+        return;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower == "layer0" || lower == "untagged" || lower == "layer 0" || lower == "default" || lower == "0" {
+        return;
+    }
+    if !tags.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+        tags.push(name.to_string());
+    }
+}
+
+fn tags_from_scene(parts: &[SkpScenePart], groups: &[SkpSceneGroup], layers: &[SkpSceneLayer]) -> Vec<String> {
+    let mut tags = Vec::new();
+    for layer in layers {
+        push_tag_name(&mut tags, &layer.name);
+    }
+    for part in parts {
+        push_tag_name(&mut tags, &part.layer);
+    }
+    for group in groups {
+        push_tag_name(&mut tags, &group.layer);
+    }
+    tags
+}
+
+fn extract_dae_tag_names(xml: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = xml[pos..].find("layer=") {
+        let start = pos + rel + 6;
+        let rest = &xml[start..];
+        let quote = rest.chars().next();
+        if quote == Some('"') || quote == Some('\'') {
+            let q = quote.unwrap();
+            if let Some(end) = rest[1..].find(q) {
+                push_tag_name(&mut tags, &rest[1..1 + end]);
+                pos = start + 1 + end;
+                continue;
+            }
+        }
+        pos = start;
+    }
+    pos = 0;
+    while let Some(rel) = xml[pos..].find("<layer") {
+        let start = pos + rel;
+        if let Some(gt) = xml[start..].find('>') {
+            let body_start = start + gt + 1;
+            if let Some(end) = xml[body_start..].find("</layer>") {
+                push_tag_name(&mut tags, xml[body_start..body_start + end].trim());
+                pos = body_start + end;
+                continue;
+            }
+        }
+        pos = start + 6;
+    }
+    tags
 }
 
 // ---------------------------------------------------------------------------
@@ -276,6 +341,7 @@ pub fn parse_dae(xml: &str) -> Result<SkpImportResult, String> {
     }
     let triangle_count = indices.len() / 3;
     let mesh = mesh_io::finalize_mesh(positions, normals, indices)?;
+    let tags = extract_dae_tag_names(xml);
     Ok(SkpImportResult {
         mesh: mesh.clone(),
         format: "dae".into(),
@@ -289,17 +355,28 @@ pub fn parse_dae(xml: &str) -> Result<SkpImportResult, String> {
             mesh,
             color: "#d6d3c9".into(),
             material_name: None,
-            layer: "Layer0".into(),
+            layer: tags.first().cloned().unwrap_or_else(|| "Layer0".into()),
             visible: true,
             face_count,
             triangle_count,
         }],
         groups: Vec::new(),
-        layers: vec![crate::skp_native::SkpSceneLayer {
-            name: "Layer0".into(),
-            visible: true,
-            color: "#d6d3c9".into(),
-        }],
+        layers: {
+            let mut layers = vec![crate::skp_native::SkpSceneLayer {
+                name: "Layer0".into(),
+                visible: true,
+                color: "#d6d3c9".into(),
+            }];
+            for tag in &tags {
+                layers.push(crate::skp_native::SkpSceneLayer {
+                    name: tag.clone(),
+                    visible: true,
+                    color: "#d6d3c9".into(),
+                });
+            }
+            layers
+        },
+        tags,
     })
 }
 
@@ -558,6 +635,7 @@ mod tests {
             classic.layers.iter().map(|l| &l.name).collect::<Vec<_>>(),
             classic.parts.iter().map(|p| &p.layer).collect::<Vec<_>>()
         );
+        assert!(classic.tags.iter().any(|t| t == "Wall"), "2017 tags {:?}", classic.tags);
         let modern = parse_fixture("color_by_tag_2021.skp");
         assert!(
             modern.parts.iter().any(|p| p.layer == "Wall"),
@@ -666,6 +744,37 @@ mod tests {
         assert!((res.mesh.bbox_max[0] - 50.8).abs() < 1e-3);
         assert!((res.mesh.bbox_max[1] - 25.4).abs() < 1e-3);
         assert_eq!(res.parts.len(), 1);
+    }
+
+    #[test]
+    fn test_dae_maps_sketchup_tags() {
+        let dae = r##"<?xml version="1.0" encoding="utf-8"?>
+<COLLADA version="1.4.1">
+  <asset><unit meter="0.0254" name="inch"/></asset>
+  <library_visual_scenes>
+    <visual_scene id="s1">
+      <node id="n1" name="Panel" layer="Casework">
+        <instance_geometry url="#g1"/>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <library_geometries>
+    <geometry id="g1">
+      <mesh>
+        <source id="pos-src">
+          <float_array id="pos-arr" count="12">0 0 0  2 0 0  2 1 0  0 1 0</float_array>
+        </source>
+        <vertices id="verts"><input semantic="POSITION" source="#pos-src"/></vertices>
+        <triangles count="2">
+          <input semantic="VERTEX" source="#verts" offset="0"/>
+          <p>0 1 2 0 2 3</p>
+        </triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+</COLLADA>"##;
+        let res = parse_dae(dae).expect("tagged COLLADA should parse");
+        assert_eq!(res.tags, vec!["Casework".to_string()]);
     }
 }
 

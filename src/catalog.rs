@@ -384,7 +384,17 @@ fn add_skp_mesh_to_state(state: &mut AppState, bytes: &[u8], filename: &str) -> 
     }
 
     merge_skp_hierarchy(state, &res, &key_to_part_id, &mut key_to_group_id);
-    Ok((first_id.unwrap(), res))
+    let id = first_id.unwrap();
+    state.record_history(
+        "import_skp",
+        "mesh",
+        format!("Import {fallback_name}"),
+        serde_json::json!({ "filename": fallback_name, "part_count": imported }),
+        Some(id.clone()),
+        None,
+        None,
+    );
+    Ok((id, res))
 }
 
 fn merge_skp_hierarchy(
@@ -515,23 +525,145 @@ fn merge_skp_hierarchy(
     }
 
     obj.insert("partHierarchy".into(), hier);
+    merge_skp_layers(obj, res, key_to_part_id, key_to_group_id);
+    state.project.scene_meta = Some(meta);
+}
 
-    let mut layers = obj
-        .get("layers")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    for layer in &res.layers {
-        if !layers.iter().any(|l| l.get("name").and_then(|n| n.as_str()) == Some(layer.name.as_str())) {
-            layers.push(serde_json::json!({
-                "name": layer.name,
-                "visible": layer.visible,
-                "color": layer.color,
-            }));
+fn is_default_skp_tag(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower == "0"
+        || lower == "layer0"
+        || lower == "layer 0"
+        || lower == "untagged"
+        || lower == "default"
+}
+
+fn ensure_skp_layer(
+    items: &mut Vec<serde_json::Value>,
+    name_to_id: &mut std::collections::HashMap<String, String>,
+    name: &str,
+    visible: bool,
+    color: &str,
+) -> String {
+    const DEFAULT_ID: &str = "layer_default";
+    if is_default_skp_tag(name) {
+        return DEFAULT_ID.to_string();
+    }
+    let key = name.trim().to_ascii_lowercase();
+    if let Some(id) = name_to_id.get(&key) {
+        return id.clone();
+    }
+    let mut n = 1usize;
+    let id = loop {
+        let candidate = format!("ly_skp_{n}");
+        if !items.iter().any(|l| l.get("id").and_then(|v| v.as_str()) == Some(candidate.as_str())) {
+            break candidate;
+        }
+        n += 1;
+    };
+    items.push(serde_json::json!({
+        "id": id,
+        "name": name.trim(),
+        "color": if color.is_empty() { "#94a3b8" } else { color },
+        "visible": visible,
+    }));
+    name_to_id.insert(key, id.clone());
+    id
+}
+
+fn merge_skp_layers(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    res: &skp::SkpImportResult,
+    key_to_part_id: &std::collections::HashMap<String, String>,
+    key_to_group_id: &std::collections::HashMap<String, String>,
+) {
+    const DEFAULT_ID: &str = "layer_default";
+    let mut items = Vec::new();
+    let mut active = DEFAULT_ID.to_string();
+    let mut assign_parts = serde_json::Map::new();
+    let mut assign_subparts = serde_json::Map::new();
+    let mut assign_faces = serde_json::Map::new();
+
+    if let Some(existing) = obj.get("layers") {
+        if let Some(arr) = existing.as_array() {
+            for layer in arr {
+                if let Some(name) = layer.get("name").and_then(|v| v.as_str()) {
+                    items.push(serde_json::json!({
+                        "id": layer.get("id").and_then(|v| v.as_str()).unwrap_or(name),
+                        "name": name,
+                        "color": layer.get("color").and_then(|v| v.as_str()).unwrap_or("#94a3b8"),
+                        "visible": layer.get("visible").and_then(|v| v.as_bool()).unwrap_or(true),
+                    }));
+                }
+            }
+        } else if let Some(map) = existing.as_object() {
+            if let Some(arr) = map.get("items").and_then(|v| v.as_array()) {
+                items = arr.clone();
+            }
+            if let Some(a) = map.get("active").and_then(|v| v.as_str()) {
+                active = a.to_string();
+            }
+            if let Some(assign) = map.get("assign").and_then(|v| v.as_object()) {
+                if let Some(parts) = assign.get("parts").and_then(|v| v.as_object()) {
+                    assign_parts = parts.clone();
+                }
+                if let Some(subparts) = assign.get("subparts").and_then(|v| v.as_object()) {
+                    assign_subparts = subparts.clone();
+                }
+                if let Some(faces) = assign.get("faces").and_then(|v| v.as_object()) {
+                    assign_faces = faces.clone();
+                }
+            }
         }
     }
-    obj.insert("layers".into(), serde_json::Value::Array(layers));
-    state.project.scene_meta = Some(meta);
+    if !items.iter().any(|l| l.get("id").and_then(|v| v.as_str()) == Some(DEFAULT_ID)) {
+        items.insert(0, serde_json::json!({
+            "id": DEFAULT_ID,
+            "name": "Default",
+            "color": "#94a3b8",
+            "visible": true,
+        }));
+    }
+
+    let mut name_to_id = std::collections::HashMap::new();
+    for item in &items {
+        if let (Some(id), Some(name)) = (
+            item.get("id").and_then(|v| v.as_str()),
+            item.get("name").and_then(|v| v.as_str()),
+        ) {
+            name_to_id.insert(name.to_ascii_lowercase(), id.to_string());
+        }
+    }
+
+    for layer in &res.layers {
+        ensure_skp_layer(&mut items, &mut name_to_id, &layer.name, layer.visible, &layer.color);
+    }
+    for part in &res.parts {
+        let layer_id = ensure_skp_layer(&mut items, &mut name_to_id, &part.layer, true, "");
+        if let Some(pid) = key_to_part_id.get(&part.key) {
+            assign_parts.insert(pid.clone(), serde_json::Value::String(layer_id));
+        }
+    }
+    for group in &res.groups {
+        let layer_id = ensure_skp_layer(&mut items, &mut name_to_id, &group.layer, group.visible, "");
+        if let Some(gid) = key_to_group_id.get(&group.key) {
+            assign_subparts.insert(gid.clone(), serde_json::Value::String(layer_id));
+        }
+    }
+
+    obj.insert(
+        "layers".into(),
+        serde_json::json!({
+            "items": items,
+            "active": active,
+            "assign": {
+                "parts": assign_parts,
+                "subparts": assign_subparts,
+                "faces": assign_faces,
+            }
+        }),
+    );
 }
 
 #[derive(Deserialize)]
@@ -610,6 +742,7 @@ pub fn handle(
             match add_skp_mesh_to_state(&mut st, &bytes, &body.name) {
                 Ok((id, info)) => Some(crate::json_ok(&serde_json::json!({
                     "id": id,
+                    "part_ids": st.project.parts.iter().filter(|p| p.layer.is_some()).map(|p| p.id.clone()).collect::<Vec<_>>(),
                     "part_count": info.parts.len(),
                     "state": st.state_dto(),
                     "info": {
@@ -619,6 +752,7 @@ pub fn handle(
                         "triangle_count": info.triangle_count,
                         "part_count": info.parts.len(),
                         "layer_count": info.layers.len(),
+                        "tags": info.tags,
                     }
                 }))),
                 Err(e) => Some(crate::json_err(400, e)),
@@ -1278,7 +1412,16 @@ mod tests {
         assert!(!state.project.parts.is_empty());
         assert!(state.project.parts.iter().all(|p| p.layer.is_some()));
         let meta = state.project.scene_meta.as_ref().expect("scene meta");
-        assert!(meta.get("layers").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false));
+        let layers = meta.get("layers").expect("layers");
+        let items = layers.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        assert!(!items.is_empty(), "imported tags should become Layers");
+        let assigned = layers
+            .get("assign")
+            .and_then(|v| v.get("parts"))
+            .and_then(|v| v.as_object())
+            .map(|m| !m.is_empty())
+            .unwrap_or(false);
+        assert!(assigned, "imported parts should be assigned to Layers");
         if !info.groups.is_empty() {
             let hier = meta.get("partHierarchy").expect("hierarchy");
             let assemblies = hier.get("assemblies").and_then(|v| v.as_array()).cloned().unwrap_or_default();

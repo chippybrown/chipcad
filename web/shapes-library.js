@@ -820,7 +820,7 @@
             q.options.map(([v, l]) => '<option value="' + v + '"' + (p[q.key] === v ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label>';
         }
         if (q.type === 'int') {
-          return '<label class="shp-row"><span>' + esc(q.label) + '</span><input class="shp-in" type="number" step="1" min="' + q.min + '" max="' + q.max + '" data-shp-param="' + q.key + '" value="' + p[q.key] + '" /></label>';
+          return '<label class="shp-row"><span>' + esc(q.label) + '</span><input class="shp-in" type="text" inputmode="decimal" step="1" min="' + q.min + '" max="' + q.max + '" data-shp-param="' + q.key + '" value="' + p[q.key] + '" /></label>';
         }
         return '<label class="shp-row"><span>' + esc(q.label) + '</span><span class="shp-inwrap"><input class="shp-in" type="text" inputmode="decimal" data-shp-param="' + q.key + '" data-len="1" value="' + fmtDisp(p[q.key]) + '" /><em>' + uu + '</em></span></label>';
       }).join('');
@@ -852,7 +852,7 @@
           const key = el.dataset.shpParam;
           const q = shape.params.find((x) => x.key === key);
           if (q.type === 'choice') out[key] = el.value;
-          else if (q.type === 'int') out[key] = Math.max(q.min, Math.min(q.max, Math.round(Number(el.value) || q.def)));
+          else if (q.type === 'int') { const n = window.ChipCADExpr?.evalNumberOrNaN ? window.ChipCADExpr.evalNumberOrNaN(el.value) : Number(el.value); out[key] = Math.max(q.min, Math.min(q.max, Math.round(Number.isFinite(n) ? n : q.def))); }
           else { const v = parseLen(el.value); if (Number.isFinite(v)) out[key] = v; }
         });
         uiState.values[shape.id] = out;

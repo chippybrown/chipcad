@@ -533,7 +533,59 @@
       views: { front, top, right, iso },
       isoTris,
       parts: sheetParts,
+      cx, cy, cz,
+      textLabels: Array.isArray(st?.scene_meta?.textLabels) ? st.scene_meta.textLabels : [],
     };
+  }
+
+  function sheetLabels() {
+    const api = window.ChipCAD;
+    const st = api?.getState?.();
+    const list = (window.ChipCADTextLabels && window.ChipCADTextLabels.getLabels)
+      ? window.ChipCADTextLabels.getLabels()
+      : (Array.isArray(st?.scene_meta?.textLabels) ? st.scene_meta.textLabels : []);
+    return (list || []).filter(l => l && l.text);
+  }
+
+  function projectSheetLabel(label, viewName, model) {
+    const core = window.ChipCADTextLabelsCore;
+    if (core && core.projectLabelForSheet) return core.projectLabelForSheet(label, viewName, model);
+    const p = label.anchor || [0, 0, 0];
+    if (viewName === 'front') return [p[0] - (model.cx || 0), p[2] - (model.cz || 0)];
+    if (viewName === 'top') return [p[0] - (model.cx || 0), p[1] - (model.cy || 0)];
+    if (viewName === 'right') return [p[1] - (model.cy || 0), p[2] - (model.cz || 0)];
+    return [p[0] - (model.cx || 0), p[2] - (model.cz || 0)];
+  }
+
+  function drawSheetTextLabels(ctx, model, viewName, cx, cy, k) {
+    const labels = sheetLabels();
+    if (!labels.length) return;
+    let screenSlot = 0;
+    for (const lab of labels) {
+      const screenOnly = lab.kind === 'screen' || lab.leader === false;
+      if (screenOnly && viewName !== 'top') continue;
+      const uv = projectSheetLabel(lab, viewName, model);
+      const ax = cx + uv[0] * k;
+      const ay = cy - uv[1] * k;
+      const lines = String(lab.text || '').split(/\n/);
+      let tx = screenOnly ? (cx - 28) : (ax + 8);
+      let ty = screenOnly ? (cy - 18 + screenSlot * 4) : (ay - 8);
+      if (screenOnly) screenSlot += 1;
+      if (lab.leader !== false && lab.kind !== 'screen') {
+        ctx.line(ax, ay, tx, ty, { stroke: '#0f172a', strokeWidth: 0.22 });
+        const arrow = lab.arrow || 'closed';
+        if (arrow === 'dot') ctx.rect(ax - 0.6, ay - 0.6, 1.2, 1.2, { fill: '#0f172a' });
+        else if (arrow !== 'none') {
+          ctx.line(ax, ay, ax + 2.2, ay - 1.1, { stroke: '#0f172a', strokeWidth: 0.22 });
+          ctx.line(ax, ay, ax + 2.2, ay + 1.1, { stroke: '#0f172a', strokeWidth: 0.22 });
+        }
+      } else {
+        tx = ax; ty = ay;
+      }
+      lines.forEach((line, i) => {
+        ctx.text(line, tx + 1.2, ty + i * 3.1, { sizePt: 7, color: '#0f172a' });
+      });
+    }
   }
 
   // =========================================================================
@@ -823,6 +875,8 @@
       // View title badge below view
       const labelY = cy + boxH / 2 + (cfg.showDims && (label === 'FRONT' || label === 'RIGHT') ? 11.5 : 5.5);
       ctx.text(label, cx, labelY, { sizePt: 7, bold: true, align: 'center', color: '#475569' });
+      const viewKey = label === 'TOP' ? 'top' : (label === 'RIGHT' ? 'right' : 'front');
+      drawSheetTextLabels(ctx, model, viewKey, cx, cy, k);
     }
 
     drawOrthoView(model.views.top,   topCx,   topCy,   'TOP',   fw, td);
@@ -907,6 +961,7 @@
         isoCy - (g[3] - isoMidV) * isoK,
       ]);
       ctx.segments(isoSegs, { stroke: '#0f172a', strokeWidth: 0.24 });
+      drawSheetTextLabels(ctx, model, 'iso', isoCx - isoMidU * isoK, isoCy + isoMidV * isoK, isoK);
       ctx.popClip();
       ctx.text('ISOMETRIC', isoCx, isoBoxY + isoBoxH + 3.4, { sizePt: 7, bold: true, align: 'center', color: '#475569' });
     }
@@ -1414,6 +1469,8 @@
       ctx.segments(segs, { stroke: '#0f172a', strokeWidth: 0.28 });
       const labelY = cy + bh / 2 + (cfg.showDims && (label === 'FRONT' || label === 'RIGHT') ? 11.5 : 5.5);
       ctx.text(label, cx, labelY, { sizePt: 7, bold: true, align: 'center', color: '#475569' });
+      const viewKey = label === 'TOP' ? 'top' : (label === 'RIGHT' ? 'right' : 'front');
+      drawSheetTextLabels(ctx, model, viewKey, cx, cy, k);
     };
     ctx.pushClip(region.x, region.y, region.w, region.h);
     view(model.views.top, topCx, topCy, 'TOP', fw, td);
@@ -1449,6 +1506,7 @@
       const cx = (inner.x0 + inner.x1) / 2, cy = (inner.y0 + inner.y1) / 2;
       if (cfg.shadedIso !== false) for (const t of model.isoTris) ctx.polygon(t.pts.map(p => [cx + (p[0] - mu) * isoK, cy - (p[1] - mv) * isoK]), { fill: t.fill });
       ctx.segments(v.segs.map(g => [cx + (g[0] - mu) * isoK, cy - (g[1] - mv) * isoK, cx + (g[2] - mu) * isoK, cy - (g[3] - mv) * isoK]), { stroke: '#0f172a', strokeWidth: 0.24 });
+      drawSheetTextLabels(ctx, model, 'iso', cx - mu * isoK, cy + mv * isoK, isoK);
       return;
     }
     const exK = Math.min((inner.x1 - inner.x0) / Math.max(1, ex.uMax - ex.uMin), (inner.y1 - inner.y0) / Math.max(1, ex.vMax - ex.vMin));
