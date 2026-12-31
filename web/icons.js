@@ -4,6 +4,8 @@ export const ICONS = {
   // Select & Erase
   select: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 8-6.2 1.8L11 19 5 3z" fill="currentColor" fill-opacity="0.14"/></svg>',
   eraser: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 4.5l4 4-8.5 8.5H6l-2.5-2.5 12-10z" fill="currentColor" fill-opacity="0.14"/><path d="M11 8.5l4.5 4.5"/><path d="M3 20h18"/></svg>',
+  trim: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18L14 8"/><path d="M10 4l10 10"/><path d="M14 8l-3 3" /><circle cx="14" cy="8" r="1.6" fill="currentColor"/></svg>',
+  extend: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 12h11"/><path d="M15 12l5 0"/><path d="M17 9l3 3-3 3"/><path d="M20 5v14" stroke-dasharray="2 2"/></svg>',
   paint: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l7-7 7 7-7 7-7-7z" fill="currentColor" fill-opacity="0.14"/><path d="M11 5V2"/><path d="M19 14c1.2 1.5 2 2.8 2 4a2 2 0 1 1-4 0c0-1.2.8-2.5 2-4z" fill="currentColor" fill-opacity="0.28"/></svg>',
 
   // Draw 2D

@@ -1104,6 +1104,12 @@
       unlockAll,
       clearWoken,
       getLockState,
+      getLastSnap: () => lastSnap ? {
+        kind: lastSnap.kind || null,
+        label: lastSnap.label || lastSnap.kind || null,
+        axis: lastSnap.axis || null,
+        partId: lastSnap.partId || null,
+      } : null,
       getFaceEdges,
       getPartEdges,
       getCache: () => ({ endpoints, segments, centers, intersections }),

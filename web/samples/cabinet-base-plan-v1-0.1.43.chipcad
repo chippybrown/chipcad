@@ -1,0 +1,1949 @@
+{
+  "name": "cabinet-base-plan-v1-0.1.43",
+  "parts": [
+    {
+      "id": "part_9",
+      "name": "Part 1",
+      "visible": true,
+      "color": "#4f86c6",
+      "material": null,
+      "history_enabled": true,
+      "base": {
+        "kind": "sketch_extrude",
+        "shape": {
+          "kind": "polygon",
+          "points": [
+            [
+              19.049999999999997,
+              19.049999999999997
+            ],
+            [
+              895.35,
+              19.049999999999997
+            ],
+            [
+              895.35,
+              590.55
+            ],
+            [
+              19.049999999999997,
+              590.55
+            ]
+          ]
+        },
+        "plane_origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "u_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "v_axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 101.6
+      },
+      "steps": []
+    }
+  ],
+  "next_id": 13,
+  "scene_meta": {
+    "guides": [
+      {
+        "dir": [
+          1,
+          0,
+          0
+        ],
+        "id": "g_39",
+        "offset": 19.049999999999997,
+        "origin": [
+          234.68597066290027,
+          19.049999999999997,
+          0
+        ],
+        "perpDir": [
+          0,
+          1,
+          0
+        ],
+        "refPt": [
+          234.68597066290027,
+          0,
+          0
+        ]
+      },
+      {
+        "dir": [
+          0,
+          -1,
+          0
+        ],
+        "id": "g_40",
+        "offset": 19.049999999999997,
+        "origin": [
+          19.049999999999997,
+          203.41811121357762,
+          0
+        ],
+        "perpDir": [
+          1,
+          0,
+          0
+        ],
+        "refPt": [
+          0,
+          203.41811121357762,
+          0
+        ]
+      }
+    ],
+    "layers": {
+      "active": "layer_default",
+      "assign": {
+        "faces": {},
+        "parts": {
+          "part_9": "layer_default"
+        },
+        "subparts": {}
+      },
+      "items": [
+        {
+          "color": "#94a3b8",
+          "id": "layer_default",
+          "name": "Default",
+          "visible": true
+        }
+      ]
+    },
+    "partHierarchy": {
+      "assemblies": [],
+      "collapsed": {},
+      "hidden": {},
+      "parents": {}
+    },
+    "placedDims": [
+      {
+        "a1n": [
+          -0.021739130434782556,
+          -0.03333333333333326,
+          0
+        ],
+        "a2n": [
+          1.0217391304347825,
+          -0.03333333333333326,
+          0
+        ],
+        "id": "dim_60",
+        "label": null,
+        "leaderEnd": null,
+        "leaderN": null,
+        "mode": "driving",
+        "normal": null,
+        "offsetVec": [
+          0,
+          -51.03760068484712,
+          -25.91234222079936
+        ],
+        "oriented": false,
+        "p1": [
+          0,
+          0,
+          0
+        ],
+        "p2": [
+          914.3999999999999,
+          0,
+          0
+        ],
+        "partId": "part_9",
+        "radial": false,
+        "radialMode": null
+      }
+    ]
+  },
+  "history": [
+    {
+      "id": "hist_1",
+      "tool": "rect",
+      "kind": "client",
+      "label": "Rectangle · Ground",
+      "params": {
+        "guides": [],
+        "label": "Rectangle",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "ground",
+          "label": "Ground",
+          "partId": null
+        },
+        "snapLabel": "Ground",
+        "tool": "rect"
+      }
+    },
+    {
+      "id": "hist_2",
+      "tool": "tape",
+      "kind": "client",
+      "label": "Tape guide 19.05 mm · On Edge",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          }
+        ],
+        "label": "Tape guide 19.05 mm",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "edge",
+          "label": "On Edge",
+          "partId": null
+        },
+        "snapLabel": "On Edge",
+        "tool": "tape"
+      }
+    },
+    {
+      "id": "hist_3",
+      "tool": "tape",
+      "kind": "client",
+      "label": "Tape guide 19.05 mm · On Edge",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          },
+          {
+            "dir": [
+              0,
+              -1,
+              0
+            ],
+            "id": "g_40",
+            "offset": 19.049999999999997,
+            "origin": [
+              19.049999999999997,
+              203.41811121357762,
+              0
+            ],
+            "perpDir": [
+              1,
+              0,
+              0
+            ],
+            "refPt": [
+              0,
+              203.41811121357762,
+              0
+            ]
+          }
+        ],
+        "label": "Tape guide 19.05 mm",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "edge",
+          "label": "On Edge",
+          "partId": null
+        },
+        "snapLabel": "On Edge",
+        "tool": "tape"
+      }
+    },
+    {
+      "id": "hist_4",
+      "tool": "offset",
+      "kind": "client",
+      "label": "Offset · Ground",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          },
+          {
+            "dir": [
+              0,
+              -1,
+              0
+            ],
+            "id": "g_40",
+            "offset": 19.049999999999997,
+            "origin": [
+              19.049999999999997,
+              203.41811121357762,
+              0
+            ],
+            "perpDir": [
+              1,
+              0,
+              0
+            ],
+            "refPt": [
+              0,
+              203.41811121357762,
+              0
+            ]
+          }
+        ],
+        "label": "Offset",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          },
+          {
+            "closed": true,
+            "id": "sk_55",
+            "kind": "polygon",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "points": [
+              [
+                19.049999999999997,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                590.55
+              ],
+              [
+                19.049999999999997,
+                590.55
+              ]
+            ],
+            "targetPartId": null,
+            "tool": "polygon",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ]
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "ground",
+          "label": "Ground",
+          "partId": null
+        },
+        "snapLabel": "Ground",
+        "tool": "offset"
+      }
+    },
+    {
+      "id": "hist_5",
+      "tool": "line",
+      "kind": "client",
+      "label": "Line chain · Ground",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          },
+          {
+            "dir": [
+              0,
+              -1,
+              0
+            ],
+            "id": "g_40",
+            "offset": 19.049999999999997,
+            "origin": [
+              19.049999999999997,
+              203.41811121357762,
+              0
+            ],
+            "perpDir": [
+              1,
+              0,
+              0
+            ],
+            "refPt": [
+              0,
+              203.41811121357762,
+              0
+            ]
+          }
+        ],
+        "label": "Line chain",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          },
+          {
+            "closed": true,
+            "id": "sk_55",
+            "kind": "polygon",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "points": [
+              [
+                19.049999999999997,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                590.55
+              ],
+              [
+                19.049999999999997,
+                590.55
+              ]
+            ],
+            "targetPartId": null,
+            "tool": "polygon",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ]
+          },
+          {
+            "closed": false,
+            "id": "sk_56",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "pathSegs": [
+              {
+                "a": [
+                  0,
+                  304.79999999999995,
+                  0
+                ],
+                "b": [
+                  1099.999968566403,
+                  304.79999999999995,
+                  0
+                ],
+                "kind": "line"
+              }
+            ],
+            "planeOrigin": [
+              0,
+              304.79999999999995,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                0,
+                304.79999999999995,
+                0
+              ],
+              [
+                1099.999968566403,
+                304.79999999999995,
+                0
+              ]
+            ]
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "ground",
+          "label": "Ground",
+          "partId": null
+        },
+        "snapLabel": "Ground",
+        "tool": "line"
+      }
+    },
+    {
+      "id": "hist_6",
+      "tool": "trim",
+      "kind": "client",
+      "label": "Trim · Ground",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          },
+          {
+            "dir": [
+              0,
+              -1,
+              0
+            ],
+            "id": "g_40",
+            "offset": 19.049999999999997,
+            "origin": [
+              19.049999999999997,
+              203.41811121357762,
+              0
+            ],
+            "perpDir": [
+              1,
+              0,
+              0
+            ],
+            "refPt": [
+              0,
+              203.41811121357762,
+              0
+            ]
+          }
+        ],
+        "label": "Trim",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          },
+          {
+            "closed": true,
+            "id": "sk_55",
+            "kind": "polygon",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "points": [
+              [
+                19.049999999999997,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                590.55
+              ],
+              [
+                19.049999999999997,
+                590.55
+              ]
+            ],
+            "targetPartId": null,
+            "tool": "polygon",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ]
+          },
+          {
+            "closed": false,
+            "id": "sk_57",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              304.79999999999995,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                0,
+                304.79999999999995,
+                0
+              ],
+              [
+                914.3999999999999,
+                304.79999999999995,
+                0
+              ]
+            ]
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "ground",
+          "label": "Ground",
+          "partId": null
+        },
+        "snapLabel": "Ground",
+        "tool": "trim"
+      }
+    },
+    {
+      "id": "hist_7",
+      "tool": "line",
+      "kind": "client",
+      "label": "Line chain · From Point · On Green Axis",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          },
+          {
+            "dir": [
+              0,
+              -1,
+              0
+            ],
+            "id": "g_40",
+            "offset": 19.049999999999997,
+            "origin": [
+              19.049999999999997,
+              203.41811121357762,
+              0
+            ],
+            "perpDir": [
+              1,
+              0,
+              0
+            ],
+            "refPt": [
+              0,
+              203.41811121357762,
+              0
+            ]
+          }
+        ],
+        "label": "Line chain",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          },
+          {
+            "closed": true,
+            "id": "sk_55",
+            "kind": "polygon",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "points": [
+              [
+                19.049999999999997,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                590.55
+              ],
+              [
+                19.049999999999997,
+                590.55
+              ]
+            ],
+            "targetPartId": null,
+            "tool": "polygon",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ]
+          },
+          {
+            "closed": false,
+            "id": "sk_57",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              304.79999999999995,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                0,
+                304.79999999999995,
+                0
+              ],
+              [
+                914.3999999999999,
+                304.79999999999995,
+                0
+              ]
+            ]
+          },
+          {
+            "closed": false,
+            "id": "sk_58",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "pathSegs": [
+              {
+                "a": [
+                  457.2,
+                  0,
+                  0
+                ],
+                "b": [
+                  457.2,
+                  219.9999998649305,
+                  0
+                ],
+                "kind": "line"
+              }
+            ],
+            "planeOrigin": [
+              457.2,
+              0,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                457.2,
+                0,
+                0
+              ],
+              [
+                457.2,
+                219.9999998649305,
+                0
+              ]
+            ]
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "ground",
+          "label": "From Point · On Green Axis",
+          "partId": null
+        },
+        "snapLabel": "From Point · On Green Axis",
+        "tool": "line"
+      }
+    },
+    {
+      "id": "hist_8",
+      "tool": "extend",
+      "kind": "client",
+      "label": "Extend · From Point · On Green Axis",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          },
+          {
+            "dir": [
+              0,
+              -1,
+              0
+            ],
+            "id": "g_40",
+            "offset": 19.049999999999997,
+            "origin": [
+              19.049999999999997,
+              203.41811121357762,
+              0
+            ],
+            "perpDir": [
+              1,
+              0,
+              0
+            ],
+            "refPt": [
+              0,
+              203.41811121357762,
+              0
+            ]
+          }
+        ],
+        "label": "Extend",
+        "partIds": [],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          },
+          {
+            "closed": true,
+            "id": "sk_55",
+            "kind": "polygon",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "points": [
+              [
+                19.049999999999997,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                19.049999999999997
+              ],
+              [
+                895.35,
+                590.55
+              ],
+              [
+                19.049999999999997,
+                590.55
+              ]
+            ],
+            "targetPartId": null,
+            "tool": "polygon",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ]
+          },
+          {
+            "closed": false,
+            "id": "sk_57",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              304.79999999999995,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                0,
+                304.79999999999995,
+                0
+              ],
+              [
+                914.3999999999999,
+                304.79999999999995,
+                0
+              ]
+            ]
+          },
+          {
+            "closed": false,
+            "id": "sk_59",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              457.2,
+              0,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                457.2,
+                0,
+                0
+              ],
+              [
+                457.20000000000005,
+                304.79999999999995,
+                0
+              ]
+            ]
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "ground",
+          "label": "From Point · On Green Axis",
+          "partId": null
+        },
+        "snapLabel": "From Point · On Green Axis",
+        "tool": "extend"
+      }
+    },
+    {
+      "id": "hist_10",
+      "tool": "push_pull",
+      "kind": "sketch_extrude",
+      "label": "Sketch Extrude",
+      "params": {
+        "distance": 101.6,
+        "mode": "new"
+      },
+      "part_id": "part_9"
+    },
+    {
+      "id": "hist_11",
+      "tool": "push_pull",
+      "kind": "client",
+      "label": "Push/Pull 101.6 mm · Endpoint",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          },
+          {
+            "dir": [
+              0,
+              -1,
+              0
+            ],
+            "id": "g_40",
+            "offset": 19.049999999999997,
+            "origin": [
+              19.049999999999997,
+              203.41811121357762,
+              0
+            ],
+            "perpDir": [
+              1,
+              0,
+              0
+            ],
+            "refPt": [
+              0,
+              203.41811121357762,
+              0
+            ]
+          }
+        ],
+        "label": "Push/Pull 101.6 mm",
+        "partIds": [
+          "part_9"
+        ],
+        "placedDims": [],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          },
+          {
+            "closed": false,
+            "id": "sk_57",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              304.79999999999995,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                0,
+                304.79999999999995,
+                0
+              ],
+              [
+                914.3999999999999,
+                304.79999999999995,
+                0
+              ]
+            ]
+          },
+          {
+            "closed": false,
+            "id": "sk_59",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              457.2,
+              0,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                457.2,
+                0,
+                0
+              ],
+              [
+                457.20000000000005,
+                304.79999999999995,
+                0
+              ]
+            ]
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "endpoint",
+          "label": "Endpoint",
+          "partId": null
+        },
+        "snapLabel": "Endpoint",
+        "tool": "push_pull"
+      }
+    },
+    {
+      "id": "hist_12",
+      "tool": "dim",
+      "kind": "client",
+      "label": "Dimension · From Point · On Green Axis",
+      "params": {
+        "guides": [
+          {
+            "dir": [
+              1,
+              0,
+              0
+            ],
+            "id": "g_39",
+            "offset": 19.049999999999997,
+            "origin": [
+              234.68597066290027,
+              19.049999999999997,
+              0
+            ],
+            "perpDir": [
+              0,
+              1,
+              0
+            ],
+            "refPt": [
+              234.68597066290027,
+              0,
+              0
+            ]
+          },
+          {
+            "dir": [
+              0,
+              -1,
+              0
+            ],
+            "id": "g_40",
+            "offset": 19.049999999999997,
+            "origin": [
+              19.049999999999997,
+              203.41811121357762,
+              0
+            ],
+            "perpDir": [
+              1,
+              0,
+              0
+            ],
+            "refPt": [
+              0,
+              203.41811121357762,
+              0
+            ]
+          }
+        ],
+        "label": "Dimension",
+        "partIds": [
+          "part_9"
+        ],
+        "placedDims": [
+          {
+            "a1n": [
+              -0.021739130434782556,
+              -0.03333333333333326,
+              0
+            ],
+            "a2n": [
+              1.0217391304347825,
+              -0.03333333333333326,
+              0
+            ],
+            "id": "dim_60",
+            "label": null,
+            "leaderEnd": null,
+            "leaderN": null,
+            "mode": "driving",
+            "normal": null,
+            "offsetVec": [
+              0,
+              -51.03760068484712,
+              -25.91234222079936
+            ],
+            "oriented": false,
+            "p1": [
+              0,
+              0,
+              0
+            ],
+            "p2": [
+              914.3999999999999,
+              0,
+              0
+            ],
+            "partId": "part_9",
+            "radial": false,
+            "radialMode": null
+          }
+        ],
+        "sketches": [
+          {
+            "closed": true,
+            "id": "sk_38",
+            "kind": "rect",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              0,
+              0
+            ],
+            "targetPartId": null,
+            "tool": "rect",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "uMax": 914.4,
+            "uMin": 0,
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "vMax": 609.5999999999999,
+            "vMin": 0
+          },
+          {
+            "closed": false,
+            "id": "sk_57",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              0,
+              304.79999999999995,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                0,
+                304.79999999999995,
+                0
+              ],
+              [
+                914.3999999999999,
+                304.79999999999995,
+                0
+              ]
+            ]
+          },
+          {
+            "closed": false,
+            "id": "sk_59",
+            "kind": "polyline",
+            "layerId": "layer_default",
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "planeOrigin": [
+              457.2,
+              0,
+              0
+            ],
+            "tool": "polyline",
+            "uAxis": [
+              1,
+              0,
+              0
+            ],
+            "vAxis": [
+              0,
+              1,
+              0
+            ],
+            "worldPoints": [
+              [
+                457.2,
+                0,
+                0
+              ],
+              [
+                457.20000000000005,
+                304.79999999999995,
+                0
+              ]
+            ]
+          }
+        ],
+        "snap": {
+          "axis": null,
+          "kind": "ground",
+          "label": "From Point · On Green Axis",
+          "partId": null
+        },
+        "snapLabel": "From Point · On Green Axis",
+        "tool": "dim"
+      }
+    }
+  ],
+  "sketches": [
+    {
+      "id": "sk_38",
+      "tool": "rect",
+      "kind": "rect",
+      "closed": true,
+      "layerId": "layer_default",
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "planeOrigin": [
+        0,
+        0,
+        0
+      ],
+      "targetPartId": null,
+      "uAxis": [
+        1,
+        0,
+        0
+      ],
+      "uMax": 914.4,
+      "uMin": 0,
+      "vAxis": [
+        0,
+        1,
+        0
+      ],
+      "vMax": 609.5999999999999,
+      "vMin": 0
+    },
+    {
+      "id": "sk_57",
+      "tool": "polyline",
+      "kind": "polyline",
+      "closed": false,
+      "layerId": "layer_default",
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "planeOrigin": [
+        0,
+        304.79999999999995,
+        0
+      ],
+      "uAxis": [
+        1,
+        0,
+        0
+      ],
+      "vAxis": [
+        0,
+        1,
+        0
+      ],
+      "worldPoints": [
+        [
+          0,
+          304.79999999999995,
+          0
+        ],
+        [
+          914.3999999999999,
+          304.79999999999995,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "sk_59",
+      "tool": "polyline",
+      "kind": "polyline",
+      "closed": false,
+      "layerId": "layer_default",
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "planeOrigin": [
+        457.2,
+        0,
+        0
+      ],
+      "uAxis": [
+        1,
+        0,
+        0
+      ],
+      "vAxis": [
+        0,
+        1,
+        0
+      ],
+      "worldPoints": [
+        [
+          457.2,
+          0,
+          0
+        ],
+        [
+          457.20000000000005,
+          304.79999999999995,
+          0
+        ]
+      ]
+    }
+  ]
+}
