@@ -30,6 +30,10 @@ jobs:
         run: node --test tests/pick.test.js tests/curve-edit.test.js
       - name: Run part label tests
         run: node --test tests/labels.test.js
+      - name: Check release version strings match
+        run: |
+          node scripts/check-versions.js
+          node --test tests/version-sync.test.js
       - name: Build release binary
         run: cargo build --release --locked
       - name: Check license files for release packaging
